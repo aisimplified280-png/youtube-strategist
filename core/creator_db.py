@@ -19,10 +19,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 import logging
 
-from core.supabase_creator_memory import (
-    CreatorMemoryStoreError,
-    get_creator_memory_store,
-)
+from core.supabase_creator_memory import get_creator_memory_store
 
 from core.demo_data import (
     DEMO_CREATOR_PREFERENCES,
@@ -807,9 +804,16 @@ def _ready_creator_memory_store(owner_id: Optional[str]):
     """Return the durable store only after the owner-scoped SQLite import is complete."""
     try:
         store = get_creator_memory_store(owner_id)
-        if store and store.is_backfilled():
+        if store is None:
+            return None
+        if store.is_backfilled():
             return store
+        # The app will retry a not-yet-complete import on a later session.
+        _mark_creator_memory_sync_pending()
     except Exception:
+        # Keep the local write as recovery, but remember that it may not have
+        # reached Supabase so the next app session retries reconciliation.
+        _mark_creator_memory_sync_pending()
         logging.getLogger(__name__).warning(
             "Creator memory cloud store is unavailable; using local recovery data.",
             exc_info=True,
