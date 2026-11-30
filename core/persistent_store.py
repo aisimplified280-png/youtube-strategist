@@ -12,6 +12,8 @@ from urllib.parse import quote
 
 import requests
 
+from core.http import create_pooled_session
+
 
 class PersistentStoreError(RuntimeError):
     pass
@@ -24,7 +26,8 @@ class SupabasePersistentStore:
         self.url = url.rstrip("/")
         self.key = service_role_key
         self.owner_key = hashlib.sha256(owner_subject.encode("utf-8")).hexdigest()
-        self.timeout = timeout
+        self.timeout = max(3, min(int(timeout), 30))
+        self.session = create_pooled_session()
 
     def _request(self, method: str, path: str, *, params=None, payload=None, prefer=None):
         headers = {
@@ -35,7 +38,7 @@ class SupabasePersistentStore:
         if prefer:
             headers["Prefer"] = prefer
         try:
-            response = requests.request(
+            response = self.session.request(
                 method, f"{self.url}/rest/v1/{path}", headers=headers,
                 params=params, json=payload, timeout=self.timeout,
             )
