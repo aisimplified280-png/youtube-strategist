@@ -117,6 +117,52 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         self.assertEqual(params["limit"], "50")
         self.assertEqual(params["order"], "created_at.desc")
 
+    def test_pending_counts_use_head_content_range_without_fetching_ids(self):
+        def head_response(content_range):
+            response = Mock()
+            response.headers = {"Content-Range": content_range}
+            response.content = b""
+            response.raise_for_status.return_value = None
+            return response
+
+        with patch.object(
+            self.store.session,
+            "request",
+            side_effect=[head_response("*/1007"), head_response("0-0/3")],
+        ) as request:
+            strategy_count = self.store.count_pending_strategy_actions()
+            audit_count = self.store.count_pending_metadata_editor_audits()
+
+        self.assertEqual(strategy_count, 1007)
+        self.assertEqual(audit_count, 3)
+        self.assertEqual(request.call_count, 2)
+        for call in request.call_args_list:
+            method, url = call.args
+            self.assertEqual(method, "HEAD")
+            self.assertTrue(url.endswith("/rest/v1/channel_strategy_actions") or
+                            url.endswith("/rest/v1/metadata_editor_audits"))
+            self.assertEqual(call.kwargs["headers"]["Prefer"], "count=exact")
+            self.assertEqual(call.kwargs["headers"]["Range-Unit"], "items")
+            self.assertEqual(call.kwargs["headers"]["Range"], "0-0")
+            self.assertNotIn("select", call.kwargs.get("params", {}))
+            self.assertEqual(
+                call.kwargs["params"]["owner_key"],
+                f"eq.{self.store.owner_key}",
+            )
+            self.assertEqual(
+                call.kwargs["params"]["status"],
+                "eq.pending_review",
+            )
+            
+    def test_pending_count_fails_closed_without_exact_content_range(self):
+        response = Mock()
+        response.headers = {"Content-Range": "0-0/*"}
+        response.content = b""
+        response.raise_for_status.return_value = None
+        with patch.object(self.store.session, "request", return_value=response):
+            with self.assertRaisesRegex(PersistentStoreError, "exact count"):
+                self.store.count_pending_strategy_actions()
+
     def test_create_metadata_editor_audit_is_owner_scoped(self):
         created = {"id": "audit-1", "status": "pending_review"}
         with patch(
