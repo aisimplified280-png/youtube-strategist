@@ -204,7 +204,10 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
         self.assertEqual(prefs["voice_tone"], "Cloud voice")
         self.assertTrue(any(row[0] == "preference" and row[1] == "target_audience" for row in remote.upserts))
         self.assertEqual(history[0]["video_id"], "video-cloud")
-        self.assertTrue(any(row[0] == "proposal_history" for row in remote.upserts))
+        proposal_writes = [row for row in remote.upserts if row[0] == "proposal_history"]
+        self.assertTrue(proposal_writes)
+        self.assertIn(":", proposal_writes[-1][1])
+        self.assertTrue(proposal_writes[-1][2]["local_database_instance_id"])
 
     def test_demo_mode_never_uses_supabase_creator_memory(self):
         with patch.object(
