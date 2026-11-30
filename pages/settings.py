@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 import streamlit as st
 
 from core.oauth import create_purpose_state, build_flow, YOUTUBE_SCOPES, MEMORY_SCOPES
+from core.llm import resolve_ai_profile
 from ui.components import status_pill
 
 
@@ -133,21 +134,31 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
         st.markdown("### 4. AI Providers Configuration")
         st.caption("Keys are stored strictly in Streamlit Secrets and never displayed.")
 
-        ai_cols = st.columns(2)
-        groq_cfg = secrets.get("groq", {})
-        gemini_cfg = secrets.get("gemini", {})
-
-        with ai_cols[0]:
-            st.markdown("**Fallback: Groq**")
-            has_groq = bool(groq_cfg.get("api_key"))
-            st.markdown(f"Status: {'✅ Configured' if has_groq else '⚠️ Missing api_key'}")
-            st.caption(f"Model: `{groq_cfg.get('model', 'openai/gpt-oss-120b')}`")
-
-        with ai_cols[1]:
-            st.markdown("**Primary: Gemini reasoning**")
-            has_gemini = bool(gemini_cfg.get("api_key"))
-            st.markdown(f"Status: {'✅ Configured' if has_gemini else '⚠️ Missing api_key'}")
-            st.caption(f"Model: `{gemini_cfg.get('model', 'gemini-3.1-pro-preview')}`")
+        try:
+            ai_profile = resolve_ai_profile(secrets, task="metadata_editor")
+            selected_provider = ai_profile["provider"]
+            selected_model = (
+                ai_profile["gemini_model"] if selected_provider == "gemini"
+                else ai_profile["groq_model"]
+            )
+            selected_key = (
+                ai_profile["gemini_key"] if selected_provider == "gemini"
+                else ai_profile["groq_key"]
+            )
+            st.markdown(f"**Selected provider: {selected_provider.title()}**")
+            st.markdown(f"Status: {'✅ Configured' if selected_key else '⚠️ Missing API key'}")
+            st.caption(f"Model: `{selected_model}`")
+            st.caption(
+                "Model fallback: "
+                + ("enabled by owner policy" if ai_profile["allow_model_fallbacks"] else "disabled")
+            )
+            st.caption(
+                "Cross-provider fallback: "
+                + ("enabled by owner policy" if ai_profile["allow_cross_provider_fallback"] else "disabled")
+            )
+        except Exception as error:
+            st.error(f"AI routing policy is invalid: {type(error).__name__}")
+            st.caption("AI features will remain unavailable until the selected provider/model settings are corrected.")")
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
