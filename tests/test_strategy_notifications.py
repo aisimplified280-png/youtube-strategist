@@ -60,9 +60,12 @@ class TestStrategyNotifications(unittest.TestCase):
         response.raise_for_status.return_value = None
         response.json.return_value = {"candidates": [{"content": {"parts": [{"text": '{"decision":"PASS","confidence":0.94,"human_judgment_required":false,"factual_support":true,"reasons":["Supported by source metadata."]}'}]}}]}
         post.return_value = response
-        verdict = evaluate_metadata_gatekeeper(candidate, before, proposed, api_key="test")
+        verdict = evaluate_metadata_gatekeeper(
+            candidate, before, proposed, api_key="test", model="critic-selected-model"
+        )
         self.assertEqual(verdict["decision"], "PASS")
         self.assertEqual(post.call_count, 1)
+        self.assertIn("/models/critic-selected-model:generateContent", post.call_args.args[0])
 
     @patch("core.metadata_gatekeeper.requests.post", side_effect=RuntimeError("network down"))
     def test_gatekeeper_fails_closed_when_gemini_unavailable(self, post):
