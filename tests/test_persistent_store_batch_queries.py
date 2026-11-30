@@ -78,16 +78,29 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
             "lt.2026-11-18T10:00:00Z",
         )
 
-    def test_append_message_updates_last_message_timestamp(self):
+    def test_append_message_uses_trigger_and_performs_one_insert_request(self):
+        created = {"id": "message-1", "role": "user", "content": "Hello"}
         with patch(
             "core.persistent_store.requests.Session.request",
-            side_effect=[self._response([{"id": "message-1"}]), self._response()],
+            return_value=self._response([created]),
         ) as request:
-            self.store.append_message("conversation-1", "user", "Hello")
-        self.assertEqual(request.call_count, 2)
-        update = request.call_args.kwargs["json"]
-        self.assertIn("last_message_at", update)
-        self.assertEqual(update["last_message_at"], update["updated_at"])
+            result = self.store.append_message(
+                "conversation-1", "user", "Hello", metadata={"source": "test"}
+            )
+
+        self.assertEqual(result, created)
+        self.assertEqual(request.call_count, 1)
+        args, kwargs = request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertTrue(args[1].endswith("/rest/v1/copilot_messages"))
+        self.assertEqual(kwargs["json"], {
+            "conversation_id": "conversation-1",
+            "owner_key": self.store.owner_key,
+            "role": "user",
+            "content": "Hello",
+            "metadata": {"source": "test"},
+        })
+        self.assertEqual(kwargs["headers"]["Prefer"], "return=representation")
 
     def test_message_loader_fetches_newest_page_then_restores_chronology(self):
         rows = [
