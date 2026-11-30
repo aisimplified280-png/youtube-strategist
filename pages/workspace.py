@@ -248,7 +248,7 @@ def render_video_optimizer(
         with col_g1:
             if st.button("⚡ Generate AI Concepts", key=f"{key_prefix}_btn_gen_ai", use_container_width=True, type="primary"):
                 with st.spinner("Generating evidence-grounded options..."):
-                    router = LLMRouter(secrets=secrets)
+                    router = LLMRouter(secrets=secrets, task="metadata_editor")
                     prefs = get_creator_preferences(owner_id=subject, is_demo=is_demo)
                     prompt = build_strategist_prompt(
                         target_snippet=current_snippet,
