@@ -179,7 +179,7 @@ def render_strategist(youtube=None, secrets=None):
                     st.rerun()
                 else:
                     try:
-                        router = LLMRouter(secrets)
+                        router = LLMRouter(secrets, task="metadata_editor")
                         prompt = build_strategist_prompt(
                             target_snippet=target_snippet,
                             instruction=active_instruction,
