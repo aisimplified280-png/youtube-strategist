@@ -2,7 +2,7 @@
 
 Required environment:
 SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, YOUTUBE_STRATEGIST_STATE_SECRET,
-GROQ_API_KEY (primary), GEMINI_API_KEY (batch fallback).
+GEMINI_API_KEY (selected batch provider by default).
 This worker prepares metadata proposals for owner review and processes explicitly approved full-metadata editor audits. It never publishes unapproved batch proposals.
 """
 from __future__ import annotations
@@ -146,7 +146,7 @@ def process_one_job(store, cipher, groq_key, gemini_key):
                     m.strip()
                     for m in os.getenv(
                         "GEMINI_FALLBACK_MODELS",
-                        "gemini-3.5-flash,gemini-3.6-flash",
+                        "",
                     ).split(",")
                     if m.strip()
                 ],
