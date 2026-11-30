@@ -55,6 +55,37 @@ class SupabasePersistentStore:
         except ValueError:
             return []
 
+    def _count_rows(self, path: str, *, params: Dict[str, str]) -> int:
+        """Count matching rows from PostgREST headers without downloading row data."""
+        headers = {
+            "apikey": self.key,
+            "Authorization": f"Bearer {self.key}",
+            "Range-Unit": "items",
+            "Range": "0-0",
+            "Prefer": "count=exact",
+        }
+        try:
+            response = self.session.request(
+                "HEAD", f"{self.url}/rest/v1/{path}", headers=headers,
+                params=params, timeout=self.timeout,
+            )
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            detail = ""
+            if getattr(exc, "response", None) is not None:
+                detail = (exc.response.text or "")[:500]
+            raise PersistentStoreError(
+                f"Supabase count request failed: {detail or type(exc).__name__}"
+            ) from exc
+
+        content_range = str(response.headers.get("Content-Range") or "")
+        total = content_range.rsplit("/", 1)[-1].strip()
+        if not total.isdigit():
+            raise PersistentStoreError(
+                f"Supabase did not return an exact count for {path}."
+            )
+        return int(total)
+
     def create_conversation(self, title: str = "New chat") -> Dict[str, Any]:
         rows = self._request("POST", "copilot_conversations",
             payload={"owner_key": self.owner_key, "title": (title or "New chat")[:160]},
@@ -402,24 +433,18 @@ class SupabasePersistentStore:
         return self._request("GET", "channel_strategy_actions", params=params)
 
     def count_pending_strategy_actions(self) -> int:
-        """Count pending strategist proposals with a lightweight ID-only query."""
-        rows = self._request("GET", "channel_strategy_actions", params={
+        """Count pending strategist proposals without downloading row payloads."""
+        return self._count_rows("channel_strategy_actions", params={
             "owner_key": f"eq.{self.owner_key}",
             "status": "eq.pending_review",
-            "select": "id",
-            "limit": "1000",
         })
-        return len(rows or [])
 
     def count_pending_metadata_editor_audits(self) -> int:
-        """Count pending full-metadata drafts without downloading their JSON payloads."""
-        rows = self._request("GET", "metadata_editor_audits", params={
+        """Count pending full-metadata drafts without downloading row payloads."""
+        return self._count_rows("metadata_editor_audits", params={
             "owner_key": f"eq.{self.owner_key}",
             "status": "eq.pending_review",
-            "select": "id",
-            "limit": "1000",
         })
-        return len(rows or [])
 
     # --- Strategy action evaluations ---------------------------------------------------
 
