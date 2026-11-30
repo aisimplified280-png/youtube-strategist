@@ -754,9 +754,9 @@ Evidence:
 }, ensure_ascii=False)}
 """
     requested_models = [model]
-    configured_fallbacks = (
-        DEFAULT_STRATEGY_FALLBACKS if fallback_models is None else fallback_models
-    )
+    # Alternate model IDs are never attempted implicitly. Callers must
+    # pass an explicit list after the owner enables the fallback policy.
+    configured_fallbacks = list(fallback_models or [])
     requested_models.extend(configured_fallbacks)
     candidates = []
     for candidate in requested_models:
