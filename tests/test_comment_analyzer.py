@@ -81,26 +81,22 @@ class CommentAnalyzerTests(unittest.TestCase):
         self.assertIsNone(_parse_analysis(json.dumps(valid_analysis(suggested_reply="word " * 36))))
         self.assertIsNone(_parse_analysis("not json"))
 
-    def test_groq_is_primary_and_gemini_is_fallback(self):
+    def test_gemini_is_selected_even_when_groq_credentials_exist(self):
         router = Mock()
-        router.groq_key = "groq-key"
-        router.groq_model = "groq-model"
-        router.groq_fallbacks = []
-        router.gemini_key = "gemini-key"
-        router.gemini_model = "gemini-model"
-        router.gemini_fallbacks = []
-        with patch("core.comments.analyzer.LLMRouter", return_value=router), patch(
-            "core.comments.analyzer.call_groq_api",
-            side_effect=LLMError("rate limited", provider="groq", recoverable=True),
-        ) as groq, patch(
-            "core.comments.analyzer.call_gemini_api",
-            return_value="{}",
-        ) as gemini:
+        router.generate.return_value = ("{}", "Gemini", "gemini-model")
+        with patch("core.comments.analyzer.LLMRouter", return_value=router) as create_router:
             from core.comments.analyzer import _generate_groq_first
-            result = _generate_groq_first({}, "prompt")
+            result = _generate_groq_first(
+                {
+                    "groq": {"api_key": "groq-key"},
+                    "gemini": {"api_key": "gemini-key", "model": "gemini-model"},
+                },
+                "prompt",
+            )
         self.assertEqual(result, ("{}", "Gemini", "gemini-model"))
-        groq.assert_called_once_with("groq-key", "groq-model", "prompt")
-        gemini.assert_called_once_with("gemini-key", "gemini-model", "prompt")
+        create_router.assert_called_once()
+        self.assertEqual(create_router.call_args.kwargs["task"], "comments")
+        router.generate.assert_called_once_with("prompt")
 
     def test_analyze_selected_thread_uses_router_and_returns_provider_metadata(self):
         raw = json.dumps(valid_analysis())
