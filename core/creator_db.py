@@ -688,27 +688,40 @@ def sync_creator_memory_to_supabase(
             counts[record_type] = counts.get(record_type, 0) + 1
 
         if is_ready:
-            # Repair writes that were saved to local recovery storage during a brief
-            # cloud outage. Existing remote rows are never overwritten by the bulk import.
-            remote_preferences = {
-                row.get("record_key"): row
-                for row in store.list_records("preference", limit=1000)
-            }
-            repaired_preferences = 0
+            # Reconcile offline/local recovery writes across every durable record type.
+            # Cloud metadata timestamps are updated on successful upsert; a newer local
+            # timestamp therefore identifies a write that missed Supabase.
+            remote_by_type: Dict[str, Dict[str, dict]] = {}
+            for record_type in {item["record_type"] for item in records}:
+                remote_by_type[record_type] = {
+                    row.get("record_key"): row
+                    for row in store.list_records(record_type, limit=1000)
+                }
+
             missing_records = []
+            repaired_records = 0
             for item in records:
-                if item["record_type"] == "preference":
-                    remote = remote_preferences.get(item["record_key"])
-                    local_value = str((item.get("payload") or {}).get("updated_at_utc") or "")
-                    remote_payload = (remote or {}).get("payload") or {}
-                    remote_value = str(remote_payload.get("updated_at_utc") or "")
-                    if not remote or local_value > remote_value:
-                        store.upsert_record("preference", item["record_key"], item["payload"])
-                        repaired_preferences += 1
-                else:
+                record_type = item["record_type"]
+                record_key = item["record_key"]
+                remote = remote_by_type.get(record_type, {}).get(record_key)
+                if remote is None:
                     missing_records.append(item)
-            attempted = store.insert_records_ignoring_existing(missing_records)
-            attempted += repaired_preferences
+                    continue
+
+                local_updated = str(
+                    item.get("updated_at")
+                    or item.get("created_at")
+                    or (item.get("payload") or {}).get("updated_at_utc")
+                    or (item.get("payload") or {}).get("updated_at")
+                    or ""
+                )
+                remote_updated = str(remote.get("updated_at") or "")
+                if local_updated and remote_updated and local_updated > remote_updated:
+                    store.upsert_record(record_type, record_key, item.get("payload") or {})
+                    repaired_records += 1
+
+            inserted_attempts = store.insert_records_ignoring_existing(missing_records)
+            attempted = inserted_attempts + repaired_records
         else:
             attempted = store.insert_records_ignoring_existing(records)
 
