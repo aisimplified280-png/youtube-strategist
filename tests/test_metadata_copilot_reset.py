@@ -18,7 +18,7 @@ Verifies all 20 acceptance criteria specified in Section 11 of the reset specifi
 15. Validation enforcement (Title <=100, Desc <=5000, Tags <=500).
 16. Pre-write stale check prevents overwriting modified YouTube metadata.
 17. Post-write verification retry loop.
-18. Fail-safe LLM fallback (Groq / Gemini / heuristic).
+18. Fail-safe LLM routing: Gemini-only by default, explicit opt-in for any fallback.
 19. Owner-isolated proposal history and owner-only access.
 20. Responsive layout (max-width 880px, min 44px touch targets).
 """
@@ -572,42 +572,25 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
             )
         self.assertEqual(result.get("result"), "success")
 
-    # Criterion 18: Fail-safe Gemini model fallback
-    @patch("strategist_chat.requests.post")
-    def test_18_fail_safe_llm_fallback(self, mock_post):
-        """Falls back to the next configured Gemini model when the primary model is unavailable."""
-        primary_response = Mock(status_code=429)
-        fallback_response = Mock(status_code=200)
-        fallback_response.json.return_value = {
-            "candidates": [{
-                "content": {
-                    "parts": [{
-                        "text": json.dumps({
-                            "assistant_message": "Gemini fallback recommendation",
-                            "title": "Fallback Title",
-                            "description": "Fallback description",
-                            "tags": ["fallback"],
-                            "rationale": ["Handled by configured Gemini fallback model"],
-                        })
-                    }]
-                }
-            }]
-        }
-        mock_post.side_effect = [primary_response, fallback_response]
+    # Criterion 18: Fail-safe single-model Gemini routing
+    @patch("strategist_chat._gemini_generate")
+    def test_18_no_implicit_model_or_provider_fallback(self, generate):
+        """A quota error from the selected Gemini model fails closed without Groq/model switching."""
+        generate.side_effect = RuntimeError("Gemini quota exhausted")
+        with self.assertRaisesRegex(RuntimeError, "cross_provider_fallback=False"):
+            strategist_chat._generate_with_fallbacks(
+                groq_key="groq-key",
+                groq_model="groq-model",
+                groq_fallbacks=[],
+                gemini_key="gemini-key",
+                gemini_model="gemini-selected-model",
+                gemini_fallbacks=[],
+                prompt="Optimize video",
+                primary_provider="gemini",
+                allow_cross_provider_fallback=False,
+            )
+        generate.assert_called_once_with("gemini-key", "gemini-selected-model", "prompt", [])
 
-        result, provider, model = strategist_chat._generate_with_fallbacks(
-            groq_key="groq-key",
-            groq_model="groq-model",
-            groq_fallbacks=[],
-            gemini_key="gemini-key",
-            gemini_model="gemini-3.1-pro-preview",
-            gemini_fallbacks=["gemini-3.8-flash"],
-            prompt="Optimize video",
-        )
-        self.assertEqual(provider, "Gemini")
-        self.assertEqual(model, "gemini-3.8-flash")
-        self.assertEqual(result["title"], "Fallback Title")
-        self.assertEqual(mock_post.call_count, 2)
 
     # Criterion 19: Owner-isolated proposal history
     def test_19_owner_isolation_for_proposal_history(self):
