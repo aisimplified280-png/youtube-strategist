@@ -609,7 +609,7 @@ Parsing rules:
         routing_profile = resolve_ai_profile({
             "ai": {
                 "provider": "gemini",
-                "allow_model_fallbacks": bool(gemini_fallback_models),
+                "allow_model_fallbacks": False,
                 "allow_cross_provider_fallback": False,
             },
             "gemini": {
