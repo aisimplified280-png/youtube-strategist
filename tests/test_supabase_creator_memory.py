@@ -210,6 +210,23 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
         self.assertIn(":", proposal_writes[-1][1])
         self.assertTrue(proposal_writes[-1][2]["local_database_instance_id"])
 
+
+    def test_cloud_unavailable_marks_local_memory_for_reconciliation(self):
+        with patch.object(
+            creator_db,
+            "get_creator_memory_store",
+            side_effect=RuntimeError("temporary connection failure"),
+        ):
+            self.assertIsNone(creator_db._ready_creator_memory_store("verified-owner"))
+        conn = creator_db.get_db_connection()
+        try:
+            row = conn.execute(
+                "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_sync_pending'"
+            ).fetchone()
+            self.assertEqual(row[0], "1")
+        finally:
+            conn.close()
+
     def test_demo_mode_never_uses_supabase_creator_memory(self):
         with patch.object(
             creator_db, "get_creator_memory_store",
