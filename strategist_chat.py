@@ -1992,8 +1992,12 @@ def render_batch_metadata_import(youtube, subject=None, secrets=None):
                             owner_id=subject,
                             is_demo=False,
                         )
-                    except Exception:
-                        pass
+                    except Exception as memory_error:
+                        st.warning(
+                            "The YouTube metadata update was verified, but its creator-memory "
+                            "history is currently saved only in the local recovery database. "
+                            f"Cloud sync will retry on your next app session. ({type(memory_error).__name__})"
+                        )
 
                 batch["rows"] = rows
                 st.session_state["batch_metadata_review"] = batch
