@@ -674,16 +674,19 @@ class SupabasePersistentStore:
         return rows[0] if rows else None
 
     def list_comment_reply_drafts(
-        self, *, status: Optional[str] = None, limit: int = 20
+        self, *, status: Optional[str] = None, limit: int = 20,
+        created_after: Optional[str] = None,
     ) -> list[Dict[str, Any]]:
         params = {
             "owner_key": f"eq.{self.owner_key}",
-            "select": "id,video_id,video_title,thread_id,parent_comment_id,comment_text_snapshot,comment_author_display_name,can_reply,draft_text,approval_digest,status,approved_at,published_comment_id,published_at,error,updated_at",
-            "order": "updated_at.desc",
+            "select": "id,video_id,video_title,thread_id,parent_comment_id,comment_text_snapshot,comment_author_display_name,can_reply,draft_text,approval_digest,status,approved_at,published_comment_id,published_at,error,created_at,updated_at",
+            "order": "created_at.desc",
             "limit": str(max(1, min(int(limit), 100))),
         }
         if status:
             params["status"] = f"eq.{status}"
+        if created_after:
+            params["created_at"] = f"gte.{created_after}"
         return self._request("GET", "comment_reply_drafts", params=params)
 
     def update_comment_reply_draft(
