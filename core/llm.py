@@ -344,14 +344,12 @@ class LLMRouter:
             order.append(other)
 
         errors = []
-        attempted = 0
         for provider_key in order:
             provider_name, api_key, primary_model, fallbacks, call = providers[provider_key]
             if not api_key:
                 errors.append(f"{provider_name}: No API key configured.")
                 continue
             for model in [primary_model, *[item for item in fallbacks if item != primary_model]]:
-                attempted += 1
                 started = time.monotonic()
                 try:
                     response = call(api_key, model, prompt)
