@@ -133,8 +133,26 @@ def render_app():
             # Retry on a later run if the migration call failed.
             pass
 
-    # Use the last selected workspace to avoid initializing unrelated API clients.
-    active_workspace_hint = st.session_state.get("active_workspace", "Metadata Copilot")
+    # Workspace navigation is persistent and lives above recent conversations.
+    # Render only the selected workspace so unrelated API calls and UI components stay idle.
+    workspace_options = [
+        "Metadata Copilot",
+        "Metadata Editor",
+        "Comments Inbox",
+        "Channel Strategist",
+    ]
+    with st.sidebar:
+        st.markdown("### Workspace")
+        active_workspace = st.radio(
+            "Choose workspace",
+            options=workspace_options,
+            index=0,
+            key="active_workspace",
+            label_visibility="collapsed",
+        )
+        st.divider()
+
+    active_workspace_hint = active_workspace
 
     # Vault & Token Management
     state_secret = secrets.get("security", {}).get("state_secret", "")
@@ -454,16 +472,8 @@ def render_app():
                 if yt_err:
                     st.caption(yt_err)
 
-    # Render only the active workspace. st.tabs executes every tab body on each
-    # rerun, which previously made chat interactions redraw the full strategist UI.
-    active_workspace = st.segmented_control(
-        "Workspace",
-        options=["Metadata Copilot", "Metadata Editor", "Comments Inbox", "Channel Strategist"],
-        default="Metadata Copilot",
-        key="active_workspace",
-        label_visibility="collapsed",
-        width="stretch",
-    )
+    # Dispatch exactly one workspace body per rerun.
+    # Workspace selection is rendered in the sidebar before client initialization.
     if active_workspace == "Metadata Copilot":
         render_copilot_chat(
             youtube=youtube,
