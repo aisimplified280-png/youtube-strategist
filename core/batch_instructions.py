@@ -2,8 +2,8 @@
 
 Interprets ordinary-language paragraphs, numbered lists, or structured text
 describing which YouTube videos to change and what to change.
-Uses Gemini-first structured interpretation with Groq fallback and strict JSON schema validation,
-fallback recovery, and deterministic reference reconciliation.
+Uses Gemini by default with explicit owner-controlled provider/model fallback policy,
+strict JSON schema validation, and deterministic reference reconciliation.
 """
 
 import copy
