@@ -19,6 +19,21 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         response.json.return_value = rows
         return response
 
+    def test_store_reuses_its_instance_session_for_multiple_requests(self):
+        session = self.store.session
+        with patch.object(session, "request", side_effect=[
+            self._response([{"id": "job-1"}]),
+            self._response([{"id": "job-2"}]),
+        ]) as request:
+            first = self.store.list_jobs()
+            second = self.store.list_jobs()
+
+        self.assertEqual(first[0]["id"], "job-1")
+        self.assertEqual(second[0]["id"], "job-2")
+        self.assertEqual(request.call_count, 2)
+        self.assertIs(self.store.session, session)
+        self.assertTrue(session.adapters["https://"]._pool_maxsize >= 1)
+
     def test_list_jobs_uses_compact_status_projection(self):
         with patch(
             "core.persistent_store.requests.Session.request",
