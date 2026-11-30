@@ -14,12 +14,16 @@ import core.creator_db as creator_db
 from core.creator_db import (
     claim_legacy_owner_records,
     get_creator_preferences,
+    get_latest_daily_briefing,
+    get_pipeline_items,
+    get_radar_items,
     get_recent_proposal_history,
     record_proposal_decision,
     save_daily_briefing,
     save_pipeline_item,
     save_radar_item,
     set_creator_preference,
+    update_pipeline_stage,
 )
 
 
@@ -211,6 +215,173 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
         self.assertTrue(proposal_writes[-1][2]["local_database_instance_id"])
 
 
+
+    def test_pipeline_radar_and_briefing_are_read_through_and_dual_written(self):
+        remote = _FakeMemoryStore(ready=True)
+        with patch.object(creator_db, "_ready_creator_memory_store", return_value=remote):
+            save_pipeline_item(
+                "idea-cloud-1",
+                "AI Job Search Assistant",
+                "idea",
+                target_format="long",
+                notes="Build a practical tutorial",
+                concepts=[{"angle": "Resume workflow"}],
+                owner_id="verified-owner",
+            )
+            update_pipeline_stage("idea-cloud-1", "scripting", owner_id="verified-owner")
+            pipeline = get_pipeline_items(owner_id="verified-owner")
+            radar_id = "radar-cloud-1"
+            save_radar_item(
+                radar_id,
+                "New AI release",
+                "https://example.com/release",
+                "model_release",
+                "Verified launch summary",
+                [{"angle": "What changed"}],
+                owner_id="verified-owner",
+            )
+            radar = get_radar_items(owner_id="verified-owner")
+            briefing = {"status": "ready", "summary": {"opportunity_count": 2}}
+            save_daily_briefing(
+                "briefing-cloud-1",
+                "channel-cloud",
+                "2026-11-30",
+                briefing,
+                owner_id="verified-owner",
+            )
+            loaded_briefing = get_latest_daily_briefing(
+                "channel-cloud",
+                run_date="2026-11-30",
+                owner_id="verified-owner",
+            )
+
+        self.assertEqual(pipeline[0]["id"], "idea-cloud-1")
+        self.assertEqual(pipeline[0]["stage"], "scripting")
+        self.assertEqual(pipeline[0]["concepts"], [{"angle": "Resume workflow"}])
+        self.assertEqual(radar[0]["id"], radar_id)
+        self.assertEqual(radar[0]["video_angles"], [{"angle": "What changed"}])
+        self.assertEqual(loaded_briefing, briefing)
+        synced_types = {item[0] for item in remote.upserts}
+        self.assertTrue({
+            "production_pipeline", "research_radar", "daily_briefing"
+        }.issubset(synced_types))
+
+    def test_remote_reads_merge_local_recovery_records_without_hiding_cloud_rows(self):
+        owner = "verified-owner"
+        remote = _FakeMemoryStore(ready=True)
+        old = "2000-01-01T00:00:00+00:00"
+
+        remote.remote_records[("preference", "voice_tone")] = {
+            "record_key": "voice_tone",
+            "updated_at": old,
+            "payload": {"pref_key": "voice_tone", "pref_value": "Old cloud voice", "updated_at_utc": old},
+        }
+        remote.remote_records[("preference", "cloud_only_pref")] = {
+            "record_key": "cloud_only_pref",
+            "updated_at": old,
+            "payload": {"pref_key": "cloud_only_pref", "pref_value": "Cloud-only setting"},
+        }
+        remote.remote_records[("production_pipeline", "pipeline-merge")] = {
+            "record_key": "pipeline-merge",
+            "updated_at": old,
+            "payload": {"id": "pipeline-merge", "title": "Offline title", "stage": "idea", "updated_at": old},
+        }
+        remote.remote_records[("production_pipeline", "pipeline-cloud-only")] = {
+            "record_key": "pipeline-cloud-only",
+            "updated_at": old,
+            "payload": {"id": "pipeline-cloud-only", "title": "Cloud-only idea", "stage": "idea", "updated_at": old},
+        }
+        remote.remote_records[("research_radar", "radar-merge")] = {
+            "record_key": "radar-merge",
+            "updated_at": old,
+            "payload": {
+                "id": "radar-merge", "title": "Offline radar", "source_url": "https://example.com",
+                "category": "model_release", "summary": "Old cloud summary", "video_angles": [],
+                "status": "active", "discovered_date": "2000-01-01",
+            },
+        }
+        remote.remote_records[("research_radar", "radar-cloud-only")] = {
+            "record_key": "radar-cloud-only",
+            "updated_at": old,
+            "payload": {
+                "id": "radar-cloud-only", "title": "Cloud-only radar", "source_url": "https://example.org",
+                "category": "model_release", "summary": "Cloud record", "video_angles": [],
+                "status": "active", "discovered_date": "2000-01-01",
+            },
+        }
+        remote.remote_records[("daily_briefing", "briefing-merge")] = {
+            "record_key": "briefing-merge",
+            "updated_at": old,
+            "payload": {
+                "id": "briefing-merge", "channel_id": "channel-merge", "run_date": "2026-11-30",
+                "status": "ready", "created_at_utc": old, "briefing": {"summary": "Old cloud briefing"},
+            },
+        }
+        remote.remote_records[("proposal_history", "cloud-history:1")] = {
+            "record_key": "cloud-history:1",
+            "updated_at": old,
+            "payload": {
+                "id": 1, "video_id": "cloud-only-video", "proposal_digest": "cloud-digest",
+                "status": "APPLIED", "proposal": {"title": "Cloud-only proposal"},
+                "feedback": "", "updated_at": old,
+            },
+        }
+
+        # Simulate a temporary cloud outage: every successful local write remains in SQLite.
+        with patch.object(creator_db, "_ready_creator_memory_store", return_value=None):
+            set_creator_preference("voice_tone", "New local voice", owner_id=owner)
+            record_proposal_decision(
+                "local-video", "local-digest", "APPROVED", {"title": "Local proposal"},
+                owner_id=owner,
+            )
+            save_pipeline_item(
+                "pipeline-merge", "Offline title", "scripting", owner_id=owner,
+            )
+            save_pipeline_item(
+                "pipeline-local-only", "Local-only idea", "idea", owner_id=owner,
+            )
+            save_radar_item(
+                "radar-merge", "Offline radar", "https://example.com", "model_release",
+                "New local summary", [{"angle": "Local angle"}], owner_id=owner,
+            )
+            save_radar_item(
+                "radar-local-only", "Local-only radar", "https://example.net", "model_release",
+                "Local radar summary", [], owner_id=owner,
+            )
+            save_daily_briefing(
+                "briefing-merge", "channel-merge", "2026-11-30",
+                {"summary": "New local briefing"}, owner_id=owner,
+            )
+
+        with patch.object(creator_db, "_ready_creator_memory_store", return_value=remote):
+            prefs = get_creator_preferences(owner_id=owner)
+            history = get_recent_proposal_history(limit=10, owner_id=owner)
+            pipeline = get_pipeline_items(owner_id=owner)
+            radar = get_radar_items(owner_id=owner)
+            briefing = get_latest_daily_briefing(
+                "channel-merge", run_date="2026-11-30", owner_id=owner,
+            )
+
+        self.assertEqual(prefs["voice_tone"], "New local voice")
+        self.assertEqual(prefs["cloud_only_pref"], "Cloud-only setting")
+
+        history_video_ids = {item["video_id"] for item in history}
+        self.assertIn("local-video", history_video_ids)
+        self.assertIn("cloud-only-video", history_video_ids)
+
+        pipeline_by_id = {item["id"]: item for item in pipeline}
+        self.assertEqual(pipeline_by_id["pipeline-merge"]["stage"], "scripting")
+        self.assertIn("pipeline-local-only", pipeline_by_id)
+        self.assertIn("pipeline-cloud-only", pipeline_by_id)
+
+        radar_by_id = {item["id"]: item for item in radar}
+        self.assertEqual(radar_by_id["radar-merge"]["summary"], "New local summary")
+        self.assertIn("radar-local-only", radar_by_id)
+        self.assertIn("radar-cloud-only", radar_by_id)
+
+        self.assertEqual(briefing, {"summary": "New local briefing"})
+
+
     def test_cloud_unavailable_marks_local_memory_for_reconciliation(self):
         with patch.object(
             creator_db,
@@ -226,6 +397,40 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
             self.assertEqual(row[0], "1")
         finally:
             conn.close()
+
+
+    def test_reconciliation_updates_existing_cloud_record_when_local_recovery_is_newer(self):
+        save_pipeline_item(
+            "recovery-idea",
+            "Updated from local recovery",
+            "recording",
+            owner_id="verified-owner",
+        )
+        self.assertTrue(claim_legacy_owner_records("verified-owner")["success"])
+        creator_db._mark_creator_memory_sync_pending()
+
+        remote = _FakeMemoryStore(ready=True)
+        remote.remote_records[("production_pipeline", "recovery-idea")] = {
+            "record_key": "recovery-idea",
+            "updated_at": "2000-01-01T00:00:00+00:00",
+            "payload": {
+                "id": "recovery-idea",
+                "title": "Old cloud value",
+                "stage": "idea",
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            },
+        }
+        with patch.object(creator_db, "get_creator_memory_store", return_value=remote):
+            result = creator_db.sync_creator_memory_to_supabase("verified-owner")
+
+        self.assertTrue(result["success"], result)
+        repairs = [
+            item for item in remote.upserts
+            if item[0] == "production_pipeline" and item[1] == "recovery-idea"
+        ]
+        self.assertTrue(repairs)
+        self.assertEqual(repairs[-1][2]["title"], "Updated from local recovery")
+        self.assertEqual(repairs[-1][2]["stage"], "recording")
 
     def test_demo_mode_never_uses_supabase_creator_memory(self):
         with patch.object(

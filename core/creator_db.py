@@ -628,6 +628,7 @@ def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str)
                 source.get("created_at_utc")
                 or source.get("updated_at_utc")
                 or source.get("applied_at_utc")
+                or source.get("retrieved_at_utc")
             )
             result.append({
                 "record_type": record_type,
@@ -638,6 +639,7 @@ def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str)
                     source.get("updated_at_utc")
                     or source.get("created_at_utc")
                     or source.get("applied_at_utc")
+                    or source.get("retrieved_at_utc")
                 ),
             })
     return result
@@ -688,27 +690,40 @@ def sync_creator_memory_to_supabase(
             counts[record_type] = counts.get(record_type, 0) + 1
 
         if is_ready:
-            # Repair writes that were saved to local recovery storage during a brief
-            # cloud outage. Existing remote rows are never overwritten by the bulk import.
-            remote_preferences = {
-                row.get("record_key"): row
-                for row in store.list_records("preference", limit=1000)
-            }
-            repaired_preferences = 0
+            # Reconcile offline/local recovery writes across every durable record type.
+            # Cloud metadata timestamps are updated on successful upsert; a newer local
+            # timestamp therefore identifies a write that missed Supabase.
+            remote_by_type: Dict[str, Dict[str, dict]] = {}
+            for record_type in {item["record_type"] for item in records}:
+                remote_by_type[record_type] = {
+                    row.get("record_key"): row
+                    for row in store.list_records(record_type, limit=1000)
+                }
+
             missing_records = []
+            repaired_records = 0
             for item in records:
-                if item["record_type"] == "preference":
-                    remote = remote_preferences.get(item["record_key"])
-                    local_value = str((item.get("payload") or {}).get("updated_at_utc") or "")
-                    remote_payload = (remote or {}).get("payload") or {}
-                    remote_value = str(remote_payload.get("updated_at_utc") or "")
-                    if not remote or local_value > remote_value:
-                        store.upsert_record("preference", item["record_key"], item["payload"])
-                        repaired_preferences += 1
-                else:
+                record_type = item["record_type"]
+                record_key = item["record_key"]
+                remote = remote_by_type.get(record_type, {}).get(record_key)
+                if remote is None:
                     missing_records.append(item)
-            attempted = store.insert_records_ignoring_existing(missing_records)
-            attempted += repaired_preferences
+                    continue
+
+                local_updated = str(
+                    item.get("updated_at")
+                    or item.get("created_at")
+                    or (item.get("payload") or {}).get("updated_at_utc")
+                    or (item.get("payload") or {}).get("updated_at")
+                    or ""
+                )
+                remote_updated = str(remote.get("updated_at") or "")
+                if local_updated and remote_updated and local_updated > remote_updated:
+                    store.upsert_record(record_type, record_key, item.get("payload") or {})
+                    repaired_records += 1
+
+            inserted_attempts = store.insert_records_ignoring_existing(missing_records)
+            attempted = inserted_attempts + repaired_records
         else:
             attempted = store.insert_records_ignoring_existing(records)
 
@@ -820,6 +835,119 @@ def _ready_creator_memory_store(owner_id: Optional[str]):
         )
     return None
 
+def _creator_memory_timestamp_key(value: Any) -> tuple:
+    """Comparable UTC timestamp key for choosing the newest recovery/cloud copy."""
+    if not value:
+        return (0, "")
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return (1, parsed.timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return (0, str(value))
+
+
+def _read_remote_creator_records(
+    owner_id: Optional[str],
+    record_type: str,
+    *,
+    limit: int = 1000,
+) -> Optional[list[dict]]:
+    """Merge cloud records with local recovery writes, preferring the newest copy.
+
+    This keeps local-only writes visible during a temporary Supabase outage, even
+    when the cloud already contains other records of the same type.
+    """
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is None:
+        return None
+    try:
+        remote_rows = remote.list_records(record_type, limit=max(1, min(int(limit), 1000)))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Creator memory read failed for %s; using local recovery data.",
+            record_type,
+            exc_info=True,
+        )
+        return None
+
+    merged: Dict[str, dict] = {}
+    for row in remote_rows or []:
+        key = str(row.get("record_key") or "").strip()
+        if key:
+            merged[key] = row
+
+    oid = str(owner_id or "").strip()
+    if oid and oid not in (DEFAULT_OWNER_ID, "demo", "demo_owner", "anonymous"):
+        conn = None
+        try:
+            conn = get_db_connection()
+            local_rows = _creator_memory_records_from_sqlite(conn, oid)
+            for local_row in local_rows:
+                if local_row.get("record_type") != record_type:
+                    continue
+                key = str(local_row.get("record_key") or "").strip()
+                if not key:
+                    continue
+                cloud_row = merged.get(key)
+                local_time = _creator_memory_timestamp_key(
+                    local_row.get("updated_at") or local_row.get("created_at")
+                )
+                cloud_time = _creator_memory_timestamp_key(
+                    (cloud_row or {}).get("updated_at")
+                    or ((cloud_row or {}).get("payload") or {}).get("updated_at")
+                    or ((cloud_row or {}).get("payload") or {}).get("updated_at_utc")
+                )
+                if cloud_row is None or local_time > cloud_time:
+                    merged[key] = {
+                        "record_key": key,
+                        "payload": local_row.get("payload") or {},
+                        "created_at": local_row.get("created_at"),
+                        "updated_at": local_row.get("updated_at") or local_row.get("created_at"),
+                    }
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not merge local recovery records for %s.",
+                record_type,
+                exc_info=True,
+            )
+        finally:
+            if conn is not None:
+                conn.close()
+
+    rows = list(merged.values())
+    rows.sort(
+        key=lambda row: _creator_memory_timestamp_key(
+            row.get("updated_at")
+            or ((row.get("payload") or {}).get("updated_at"))
+            or ((row.get("payload") or {}).get("updated_at_utc"))
+        ),
+        reverse=True,
+    )
+    return rows[:max(1, min(int(limit), 1000))]
+
+
+def _write_remote_creator_record(
+    owner_id: Optional[str],
+    record_type: str,
+    record_key: str,
+    payload: Dict[str, Any],
+) -> None:
+    """Mirror a successful local write to Supabase without breaking the local recovery path."""
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is None:
+        return
+    try:
+        remote.upsert_record(record_type, str(record_key), payload or {})
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Creator %s record was saved locally but its Supabase mirror failed.",
+            record_type,
+        )
+        _mark_creator_memory_sync_pending()
+
+
 
 # --- Daily Briefings Persistence ---
 
@@ -838,6 +966,25 @@ def get_latest_daily_briefing(
         return None
 
     oid = owner_id or DEFAULT_OWNER_ID
+    remote_rows = _read_remote_creator_records(owner_id, "daily_briefing", limit=1000)
+    if remote_rows is not None:
+        matches = []
+        for remote_row in remote_rows:
+            payload = remote_row.get("payload") or {}
+            if payload.get("channel_id") != channel_id or payload.get("status") != "ready":
+                continue
+            if run_date and payload.get("run_date") != run_date:
+                continue
+            briefing = payload.get("briefing")
+            if isinstance(briefing, dict) and briefing:
+                matches.append((
+                    str(payload.get("created_at_utc") or remote_row.get("updated_at") or ""),
+                    briefing,
+                ))
+        if matches:
+            matches.sort(key=lambda item: item[0], reverse=True)
+            return matches[0][1]
+
     conn = get_db_connection()
     try:
         cur = conn.cursor()
@@ -900,6 +1047,20 @@ def save_daily_briefing(
     finally:
         conn.close()
 
+    _write_remote_creator_record(
+        owner_id,
+        "daily_briefing",
+        briefing_id,
+        {
+            "id": briefing_id,
+            "channel_id": channel_id,
+            "run_date": run_date,
+            "status": "ready",
+            "created_at_utc": now_utc,
+            "briefing": briefing_dict or {},
+        },
+    )
+
 
 # --- Creator Preferences & Voice Profile ---
 
@@ -916,20 +1077,14 @@ def get_creator_preferences(
 
     oid = owner_id or DEFAULT_OWNER_ID
     prefs: Dict[str, Any] = DEMO_CREATOR_PREFERENCES.copy()
-    remote = _ready_creator_memory_store(owner_id)
-    if remote is not None:
-        try:
-            for row in remote.list_records("preference", limit=1000):
-                payload = row.get("payload") or {}
-                key = payload.get("pref_key") or row.get("record_key")
-                if key:
-                    prefs[str(key)] = payload.get("pref_value", "")
-            return prefs
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Could not read remote creator preferences; using local recovery data.",
-                exc_info=True,
-            )
+    remote_rows = _read_remote_creator_records(owner_id, "preference", limit=1000)
+    if remote_rows is not None:
+        for row in remote_rows:
+            payload = row.get("payload") or {}
+            key = payload.get("pref_key") or row.get("record_key")
+            if key:
+                prefs[str(key)] = payload.get("pref_value", "")
+        return prefs
 
     conn = get_db_connection()
     try:
@@ -1060,28 +1215,25 @@ def get_recent_proposal_history(
         return [item.copy() for item in DEMO_PROPOSAL_HISTORY[:limit]]
 
     oid = owner_id or DEFAULT_OWNER_ID
-    remote = _ready_creator_memory_store(owner_id)
-    if remote is not None:
-        try:
-            rows = remote.list_records("proposal_history", limit=max(1, min(int(limit), 1000)))
-            items = []
-            for row in rows:
-                payload = row.get("payload") or {}
-                items.append({
-                    "id": payload.get("id", row.get("record_key")),
-                    "video_id": payload.get("video_id"),
-                    "proposal_digest": payload.get("proposal_digest"),
-                    "status": payload.get("status"),
-                    "proposal": payload.get("proposal") or {},
-                    "feedback": payload.get("feedback") or "",
-                    "updated_at": payload.get("updated_at") or row.get("updated_at"),
-                })
-            return items[:max(1, int(limit))]
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Could not read remote proposal history; using local recovery data.",
-                exc_info=True,
-            )
+    remote_rows = _read_remote_creator_records(
+        owner_id,
+        "proposal_history",
+        limit=max(1, min(int(limit), 1000)),
+    )
+    if remote_rows is not None:
+        items = []
+        for row in remote_rows:
+            payload = row.get("payload") or {}
+            items.append({
+                "id": payload.get("id", row.get("record_key")),
+                "video_id": payload.get("video_id"),
+                "proposal_digest": payload.get("proposal_digest"),
+                "status": payload.get("status"),
+                "proposal": payload.get("proposal") or {},
+                "feedback": payload.get("feedback") or "",
+                "updated_at": payload.get("updated_at") or row.get("updated_at"),
+            })
+        return items[:max(1, int(limit))]
 
     conn = get_db_connection()
     try:
@@ -1128,6 +1280,28 @@ def get_pipeline_items(
         return items
 
     oid = owner_id or DEFAULT_OWNER_ID
+    remote_rows = _read_remote_creator_records(owner_id, "production_pipeline", limit=1000)
+    if remote_rows is not None:
+        remote_items = []
+        for remote_row in remote_rows:
+            payload = remote_row.get("payload") or {}
+            if stage and payload.get("stage") != stage:
+                continue
+            if payload.get("id") or remote_row.get("record_key"):
+                remote_items.append({
+                    "id": payload.get("id") or remote_row.get("record_key"),
+                    "title": payload.get("title") or "",
+                    "stage": payload.get("stage") or "idea",
+                    "target_format": payload.get("target_format") or "long",
+                    "notes": payload.get("notes") or "",
+                    "concepts": payload.get("concepts") or [],
+                    "hook_text": payload.get("hook_text") or "",
+                    "updated_at": payload.get("updated_at") or remote_row.get("updated_at") or "",
+                })
+        if remote_items:
+            remote_items.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+            return remote_items
+
     conn = get_db_connection()
     try:
         cur = conn.cursor()
@@ -1199,6 +1373,22 @@ def save_pipeline_item(
     finally:
         conn.close()
 
+    _write_remote_creator_record(
+        owner_id,
+        "production_pipeline",
+        item_id,
+        {
+            "id": item_id,
+            "title": title,
+            "stage": stage,
+            "target_format": target_format,
+            "notes": notes or "",
+            "concepts": concepts or [],
+            "hook_text": hook_text or "",
+            "updated_at": now_utc,
+        },
+    )
+
 
 def update_pipeline_stage(
     item_id: str,
@@ -1216,14 +1406,39 @@ def update_pipeline_stage(
     oid = owner_id or DEFAULT_OWNER_ID
     conn = get_db_connection()
     now_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    updated_row = None
     try:
         with conn:
             conn.execute(
                 "UPDATE production_pipeline SET stage = ?, updated_at_utc = ? WHERE id = ? AND owner_id = ?",
                 (new_stage, now_utc, item_id, oid)
             )
+            updated_row = conn.execute(
+                """
+                SELECT id, title, stage, target_format, notes, concepts_json, hook_text, updated_at_utc
+                FROM production_pipeline WHERE id = ? AND owner_id = ?
+                """,
+                (item_id, oid),
+            ).fetchone()
     finally:
         conn.close()
+
+    if updated_row:
+        _write_remote_creator_record(
+            owner_id,
+            "production_pipeline",
+            item_id,
+            {
+                "id": updated_row[0],
+                "title": updated_row[1],
+                "stage": updated_row[2],
+                "target_format": updated_row[3],
+                "notes": updated_row[4] or "",
+                "concepts": _decode_json(updated_row[5], []),
+                "hook_text": updated_row[6] or "",
+                "updated_at": updated_row[7],
+            },
+        )
 
 
 # --- AI Research Radar ---
@@ -1243,6 +1458,34 @@ def get_radar_items(
         return [item.copy() for item in DEMO_RADAR_ITEMS[:limit]]
 
     oid = owner_id or DEFAULT_OWNER_ID
+    remote_rows = _read_remote_creator_records(owner_id, "research_radar", limit=1000)
+    if remote_rows is not None:
+        remote_items = []
+        for remote_row in remote_rows:
+            payload = remote_row.get("payload") or {}
+            if payload.get("status", "active") != status:
+                continue
+            if payload.get("id") or remote_row.get("record_key"):
+                remote_items.append({
+                    "id": payload.get("id") or remote_row.get("record_key"),
+                    "title": payload.get("title") or "",
+                    "source_url": payload.get("source_url") or "",
+                    "category": payload.get("category") or "",
+                    "source_date": payload.get("source_date"),
+                    "retrieved_at_utc": payload.get("retrieved_at_utc"),
+                    "channel_relevance": payload.get("channel_relevance") or "",
+                    "summary": payload.get("summary") or "",
+                    "video_angles": payload.get("video_angles") or [],
+                    "status": payload.get("status") or "active",
+                    "discovered_date": payload.get("discovered_date") or "",
+                    "source_type": payload.get("source_type") or "curated_reference",
+                    "is_live_ingested": bool(payload.get("is_live_ingested")),
+                    "is_cached": True,
+                })
+        if remote_items:
+            remote_items.sort(key=lambda item: str(item.get("discovered_date") or ""), reverse=True)
+            return remote_items[:max(1, int(limit))]
+
     conn = get_db_connection()
     try:
         cur = conn.cursor()
@@ -1317,3 +1560,24 @@ def save_radar_item(
             )
     finally:
         conn.close()
+
+    _write_remote_creator_record(
+        owner_id,
+        "research_radar",
+        item_id,
+        {
+            "id": item_id,
+            "title": title,
+            "source_url": source_url,
+            "category": category,
+            "source_date": src_date,
+            "retrieved_at_utc": now_utc,
+            "channel_relevance": channel_relevance or "",
+            "discovered_date": date_str,
+            "summary": summary,
+            "video_angles": video_angles or [],
+            "status": "active",
+            "source_type": source_type or "curated_reference",
+            "is_live_ingested": bool(is_live_ingested),
+        },
+    )
