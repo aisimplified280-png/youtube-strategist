@@ -13,6 +13,7 @@ from googleapiclient.errors import HttpError
 MODERATION_STATUSES = {"all", "published", "heldForReview", "likelySpam"}
 MAX_COMMENT_PAGE_SIZE = 100
 MAX_REPLY_LENGTH = 10000
+MAX_PENDING_REPLY_AGE_DAYS = 7
 
 
 class CommentAPIError(RuntimeError):
