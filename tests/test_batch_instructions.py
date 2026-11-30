@@ -918,6 +918,7 @@ class TestAuditFollowUpRegression(unittest.TestCase):
             groq_model="openai/gpt-oss-120b",
             gemini_key="gemini-key",
             gemini_model="gemini-3.5-flash-lite",
+            gemini_fallback_models=["unapproved-model"],
         )
 
         self.assertEqual(result, plan)
