@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 import requests
 
+from core.http import create_pooled_session
+
 
 class CreatorMemoryStoreError(RuntimeError):
     """Raised when durable creator-memory persistence fails."""
@@ -36,7 +38,7 @@ class SupabaseCreatorMemoryStore:
         # Match the owner key used by SupabasePersistentStore; never persist raw Google IDs.
         self.owner_key = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()
         self.timeout = max(3, min(int(timeout), 30))
-        self.session = requests.Session()
+        self.session = create_pooled_session()
         self._ready_cache: Optional[bool] = None
 
     def _request(
