@@ -1160,17 +1160,57 @@ def _publish_persistent_batch_selection(youtube, store, job_id, rows, selected_i
     return result
 
 
-@st.fragment(run_every="5s")
+def _batch_jobs_have_active_work(rows):
+    """Return True only while a durable batch job is queued or running."""
+    return any(
+        isinstance(row, dict) and row.get("status") in {"queued", "running"}
+        for row in (rows or [])
+    )
+
+
+
 def _render_persistent_batch_jobs(youtube, subject=None):
-    """Reload durable jobs and provide a persistent, explicit approval/publish gate."""
+    """Render the batch panel and auto-poll only while a queued/running job exists."""
     store = st.session_state.get("_copilot_persistent_store")
     if not store:
         return
     try:
-        recent_jobs = store.list_jobs(limit=3)
+        initial_jobs = store.list_jobs(limit=3)
     except Exception as error:
         st.warning(f"Could not load background batch jobs: {error}")
         return
+
+    use_initial_jobs = True
+
+    @st.fragment(run_every="5s" if _batch_jobs_have_active_work(initial_jobs) else None)
+    def _render_fragment():
+        nonlocal use_initial_jobs
+        jobs = initial_jobs if use_initial_jobs else None
+        use_initial_jobs = False
+        _render_persistent_batch_jobs_content(youtube, subject, initial_jobs=jobs)
+
+    _render_fragment()
+
+
+
+def _render_persistent_batch_jobs_content(youtube, subject=None, initial_jobs=None):
+    """Render durable jobs and preserve their explicit approval/publish gate."""
+    store = st.session_state.get("_copilot_persistent_store")
+    if not store:
+        return
+    try:
+        recent_jobs = initial_jobs if initial_jobs is not None else store.list_jobs(limit=3)
+    except Exception as error:
+        st.warning(f"Could not load background batch jobs: {error}")
+        return
+
+    # Stop the timed fragment as soon as the worker reaches a terminal state.
+    # The app rerun re-registers this fragment without a timer.
+    was_polling = bool(st.session_state.get("_copilot_batch_polling_active", False))
+    is_polling = _batch_jobs_have_active_work(recent_jobs)
+    st.session_state["_copilot_batch_polling_active"] = is_polling
+    if was_polling and not is_polling:
+        st.rerun(scope="app")
 
     # Poll only the newest three jobs. Older runs are retained in session memory
     # and fetched in three-row pages only when the owner asks to see them.
