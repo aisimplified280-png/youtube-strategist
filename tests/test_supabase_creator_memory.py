@@ -14,12 +14,16 @@ import core.creator_db as creator_db
 from core.creator_db import (
     claim_legacy_owner_records,
     get_creator_preferences,
+    get_latest_daily_briefing,
+    get_pipeline_items,
+    get_radar_items,
     get_recent_proposal_history,
     record_proposal_decision,
     save_daily_briefing,
     save_pipeline_item,
     save_radar_item,
     set_creator_preference,
+    update_pipeline_stage,
 )
 
 
@@ -210,6 +214,57 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
         self.assertIn(":", proposal_writes[-1][1])
         self.assertTrue(proposal_writes[-1][2]["local_database_instance_id"])
 
+
+
+    def test_pipeline_radar_and_briefing_are_read_through_and_dual_written(self):
+        remote = _FakeMemoryStore(ready=True)
+        with patch.object(creator_db, "_ready_creator_memory_store", return_value=remote):
+            save_pipeline_item(
+                "idea-cloud-1",
+                "AI Job Search Assistant",
+                "idea",
+                target_format="long",
+                notes="Build a practical tutorial",
+                concepts=[{"angle": "Resume workflow"}],
+                owner_id="verified-owner",
+            )
+            update_pipeline_stage("idea-cloud-1", "scripting", owner_id="verified-owner")
+            pipeline = get_pipeline_items(owner_id="verified-owner")
+            radar_id = "radar-cloud-1"
+            save_radar_item(
+                radar_id,
+                "New AI release",
+                "https://example.com/release",
+                "model_release",
+                "Verified launch summary",
+                [{"angle": "What changed"}],
+                owner_id="verified-owner",
+            )
+            radar = get_radar_items(owner_id="verified-owner")
+            briefing = {"status": "ready", "summary": {"opportunity_count": 2}}
+            save_daily_briefing(
+                "briefing-cloud-1",
+                "channel-cloud",
+                "2026-11-30",
+                briefing,
+                owner_id="verified-owner",
+            )
+            loaded_briefing = get_latest_daily_briefing(
+                "channel-cloud",
+                run_date="2026-11-30",
+                owner_id="verified-owner",
+            )
+
+        self.assertEqual(pipeline[0]["id"], "idea-cloud-1")
+        self.assertEqual(pipeline[0]["stage"], "scripting")
+        self.assertEqual(pipeline[0]["concepts"], [{"angle": "Resume workflow"}])
+        self.assertEqual(radar[0]["id"], radar_id)
+        self.assertEqual(radar[0]["video_angles"], [{"angle": "What changed"}])
+        self.assertEqual(loaded_briefing, briefing)
+        synced_types = {item[0] for item in remote.upserts}
+        self.assertTrue({
+            "production_pipeline", "research_radar", "daily_briefing"
+        }.issubset(synced_types))
 
     def test_cloud_unavailable_marks_local_memory_for_reconciliation(self):
         with patch.object(
