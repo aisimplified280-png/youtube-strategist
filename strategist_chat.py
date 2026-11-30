@@ -27,6 +27,7 @@ import content_memory
 import core.batch_metadata as batch_metadata
 import core.batch_instructions as batch_instructions
 from core.creator_db import record_proposal_decision, get_recent_proposal_history
+from core.llm import resolve_ai_profile
 import youtube_analytics_connector as connector
 import youtube_dashboard
 
@@ -341,7 +342,7 @@ def _extract_json(text: Any) -> Dict[str, Any]:
 
 
 def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None):
-    """Execute Gemini generation with configured fallbacks."""
+    """Execute Gemini generation with only the supplied, policy-approved model list."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("Add [gemini].api_key to Streamlit Secrets to enable Gemini.")
 
@@ -395,7 +396,7 @@ def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None
 
 
 def _groq_generate(api_key: str, model: str, prompt: str, fallback_models=None):
-    """Call Groq OpenAI-compatible chat endpoint with fallbacks."""
+    """Call Groq only when selected, with only policy-approved fallback models."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("Add [groq].api_key to Streamlit Secrets to enable Groq.")
     candidates = []
@@ -471,8 +472,13 @@ def _validate_proposal_payload(result, preserve_title=False):
 
 def _generate_with_fallbacks(groq_key, groq_model, groq_fallbacks,
                              gemini_key, gemini_model, gemini_fallbacks, prompt,
-                             validator=None, primary_provider="gemini"):
-    """Try the selected primary provider first, then fall back to the other provider."""
+                             validator=None, primary_provider="gemini",
+                             allow_model_fallbacks=False,
+                             allow_cross_provider_fallback=False):
+    """Generate with one model/provider by default; every fallback requires explicit policy."""
+    if not allow_model_fallbacks:
+        groq_fallbacks = []
+        gemini_fallbacks = []
     failures = []
     providers = {
         "groq": (
@@ -486,7 +492,12 @@ def _generate_with_fallbacks(groq_key, groq_model, groq_fallbacks,
             lambda: _gemini_generate(gemini_key, gemini_model, prompt, gemini_fallbacks),
         ),
     }
-    order = ("groq", "gemini") if primary_provider == "groq" else ("gemini", "groq")
+    primary_provider = str(primary_provider or "gemini").strip().lower()
+    if primary_provider not in providers:
+        raise ValueError("AI provider must be 'gemini' or 'groq'.")
+    order = [primary_provider]
+    if allow_cross_provider_fallback:
+        order.append("groq" if primary_provider == "gemini" else "gemini")
 
     for provider_key in order:
         provider_name, api_key, generate = providers[provider_key]
@@ -506,8 +517,9 @@ def _generate_with_fallbacks(groq_key, groq_model, groq_fallbacks,
         except (ValueError, RuntimeError, requests.RequestException) as error:
             failures.append(f"{provider_name}: {error}")
 
+    policy = f"provider={primary_provider}, cross_provider_fallback={bool(allow_cross_provider_fallback)}"
     raise RuntimeError(
-        "No configured AI provider could complete this request. " + " | ".join(failures)
+        f"No configured AI provider could complete this request ({policy}). " + " | ".join(failures)
     )
 
 
@@ -851,19 +863,14 @@ def generate_metadata_optimization(
         "and separate YouTube tags. Explain the highest-impact changes.",
         target_transcript=transcript, target_transcript_status=transcript_status,
     )
-    config = secrets or {}
-    groq = config.get("groq", {}) if hasattr(config, "get") else {}
-    gemini = config.get("gemini", {}) if hasattr(config, "get") else {}
-    gf, mf = groq.get("fallback_models", []) or [], gemini.get("fallback_models", []) or []
-    if isinstance(gf, str):
-        gf = [item.strip() for item in gf.split(",") if item.strip()]
-    if isinstance(mf, str):
-        mf = [item.strip() for item in mf.split(",") if item.strip()]
+    profile = resolve_ai_profile(secrets or {}, task="metadata_editor")
     result, provider, model = _generate_with_fallbacks(
-        groq.get("api_key"), groq.get("model", DEFAULT_GROQ_MODEL), gf,
-        gemini.get("api_key"), gemini.get("model", DEFAULT_MODEL), mf, prompt,
+        profile["groq_key"], profile["groq_model"], profile["groq_fallbacks"],
+        profile["gemini_key"], profile["gemini_model"], profile["gemini_fallbacks"], prompt,
         validator=lambda payload: _validate_proposal_payload(payload),
-        primary_provider="groq",
+        primary_provider=profile["provider"],
+        allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
+        allow_model_fallbacks=profile["allow_model_fallbacks"],
     )
     angles = _extract_title_angles(result.get("title_angles"))
     if len(angles) != 3:
@@ -914,43 +921,16 @@ def _stage_uploaded_metadata_batch(file_name, payload, youtube):
 
 
 def build_batch_metadata_generator(secrets: Optional[Dict[str, Any]] = None, youtube=None):
-    """Build a single-call AI metadata generator function with Gemini reasoning primary and Groq fallback."""
+    """Build a single-call batch metadata generator using the configured task profile."""
     secrets = secrets or {}
-    # Streamlit returns nested TOML sections as AttrDict/Mapping objects,
-    # not necessarily plain dicts. Accept the documented st.secrets shape.
-    groq_section = secrets.get("groq") or secrets.get("chatgroq") or {}
-    gemini_section = secrets.get("gemini", {})
-    groq = groq_section if isinstance(groq_section, Mapping) else {}
-    gemini = gemini_section if isinstance(gemini_section, Mapping) else {}
-
-    groq_key = (
-        groq.get("api_key")
-        or secrets.get("GROQ_API_KEY")
-        or secrets.get("groq_api_key")
-        or secrets.get("CHATGROQ_API_KEY")
-        or secrets.get("chatgroq_api_key")
+    profile = resolve_ai_profile(secrets, task="batch_metadata")
+    has_selected_key = bool(
+        profile["gemini_key"] if profile["provider"] == "gemini" else profile["groq_key"]
     )
-    groq_model = groq.get("model") or secrets.get("GROQ_MODEL") or secrets.get("groq_model") or DEFAULT_GROQ_MODEL
-    groq_fallbacks = groq.get("fallback_models", [])
-    if isinstance(groq_fallbacks, str):
-        groq_fallbacks = [i.strip() for i in groq_fallbacks.split(",") if i.strip()]
-
-    gemini_key = gemini.get("api_key") or secrets.get("GEMINI_API_KEY") or secrets.get("gemini_api_key")
-    gemini_model = (
-        gemini.get("batch_model")
-        or secrets.get("GEMINI_MODEL")
-        or secrets.get("gemini_model")
-        or DEFAULT_BATCH_GEMINI_MODEL
+    has_fallback_key = bool(
+        profile["groq_key"] if profile["provider"] == "gemini" else profile["gemini_key"]
     )
-    gemini_fallbacks = (
-        gemini.get("batch_fallback_models")
-        or secrets.get("GEMINI_FALLBACK_MODELS")
-        or DEFAULT_BATCH_GEMINI_FALLBACKS
-    )
-    if isinstance(gemini_fallbacks, str):
-        gemini_fallbacks = [i.strip() for i in gemini_fallbacks.split(",") if i.strip()]
-
-    if not groq_key and not gemini_key:
+    if not has_selected_key and not (profile["allow_cross_provider_fallback"] and has_fallback_key):
         return None
 
     def _generator(
@@ -1037,15 +1017,17 @@ def build_batch_metadata_generator(secrets: Optional[Dict[str, Any]] = None, you
                 return False, f"JSON parse error: {e}"
 
         raw_response, provider, model_used = _generate_with_fallbacks(
-            groq_key=groq_key,
-            groq_model=groq_model,
-            groq_fallbacks=groq_fallbacks,
-            gemini_key=gemini_key,
-            gemini_model=gemini_model,
-            gemini_fallbacks=gemini_fallbacks,
+            groq_key=profile["groq_key"],
+            groq_model=profile["groq_model"],
+            groq_fallbacks=profile["groq_fallbacks"],
+            gemini_key=profile["gemini_key"],
+            gemini_model=profile["gemini_model"],
+            gemini_fallbacks=profile["gemini_fallbacks"],
             prompt=prompt,
             validator=_json_validator,
-            primary_provider="groq",
+            primary_provider=profile["provider"],
+            allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
+            allow_model_fallbacks=profile["allow_model_fallbacks"],
         )
 
         # Provider helpers return decoded dictionaries. Accept raw JSON text too
@@ -2065,16 +2047,7 @@ def render_copilot_chat(
 ):
     """Single canonical conversation renderer for YouTube Metadata Copilot."""
     secrets = secrets or {}
-    groq = secrets.get("groq", {})
-    gemini = secrets.get("gemini", {})
-    groq_model = groq.get("model", DEFAULT_GROQ_MODEL)
-    groq_fallbacks = groq.get("fallback_models", [])
-    gemini_model = gemini.get("model", DEFAULT_MODEL)
-    gemini_fallbacks = gemini.get("fallback_models", [])
-    if isinstance(groq_fallbacks, str):
-        groq_fallbacks = [i.strip() for i in groq_fallbacks.split(",") if i.strip()]
-    if isinstance(gemini_fallbacks, str):
-        gemini_fallbacks = [i.strip() for i in gemini_fallbacks.split(",") if i.strip()]
+    ai_profile = resolve_ai_profile(secrets, task="metadata_editor")
 
     context = st.session_state.get("strategist_target_reference")
 
@@ -2748,8 +2721,16 @@ def render_copilot_chat(
                     )
 
                     result, used_provider, used_model = _generate_with_fallbacks(
-                        groq.get("api_key"), groq_model, groq_fallbacks,
-                        gemini.get("api_key"), gemini_model, gemini_fallbacks, prompt
+                        ai_profile["groq_key"],
+                        ai_profile["groq_model"],
+                        ai_profile["groq_fallbacks"],
+                        ai_profile["gemini_key"],
+                        ai_profile["gemini_model"],
+                        ai_profile["gemini_fallbacks"],
+                        prompt,
+                        primary_provider=ai_profile["provider"],
+                        allow_cross_provider_fallback=ai_profile["allow_cross_provider_fallback"],
+                        allow_model_fallbacks=ai_profile["allow_model_fallbacks"],
                     )
 
                     title_res = result.get("title")

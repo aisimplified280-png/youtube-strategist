@@ -1,7 +1,10 @@
-"""LLM Router and provider client: Gemini reasoning primary with Groq fallback."""
+"""Task-aware LLM provider clients with explicit, fail-closed routing policy."""
 
 import json
+import logging
 import re
+import time
+from collections.abc import Mapping
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 import requests
@@ -19,6 +22,152 @@ DEFAULT_GEMINI_FALLBACKS = [
     "gemini-3-flash-preview",
 ]
 DEFAULT_TIMEOUT_SECONDS = 30
+
+logger = logging.getLogger("youtube-strategist.ai")
+
+
+def _mapping(value: Any) -> Mapping:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _enabled(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().casefold() in {"1", "true", "yes", "on", "enabled"}
+
+
+def _model_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple)):
+        return []
+    result = []
+    for candidate in value:
+        name = str(candidate or "").strip()
+        if name and re.fullmatch(r"[A-Za-z0-9._/-]+", name) and name not in result:
+            result.append(name)
+    return result
+
+
+def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "default") -> Dict[str, Any]:
+    """Resolve one explicit provider/model profile; fail closed on implicit fallbacks.
+
+    Default policy is Gemini, one configured model, and no cross-provider fallback.
+    Alternate models and providers are used only when their corresponding policy
+    switches are explicitly enabled in [ai] Streamlit secrets.
+    """
+    config = _mapping(secrets or {})
+    ai = _mapping(config.get("ai"))
+    tasks = _mapping(ai.get("tasks"))
+    task_cfg = _mapping(tasks.get(task))
+    gemini = _mapping(config.get("gemini"))
+    groq = _mapping(config.get("groq") or config.get("chatgroq"))
+
+    provider = str(
+        task_cfg.get("provider")
+        or ai.get("provider")
+        or config.get("AI_PROVIDER")
+        or "gemini"
+    ).strip().lower()
+    if provider not in {"gemini", "groq"}:
+        raise ValueError("AI provider must be explicitly set to 'gemini' or 'groq'.")
+
+    allow_model_fallbacks = _enabled(
+        task_cfg.get("allow_model_fallbacks", ai.get("allow_model_fallbacks")),
+        default=_enabled(config.get("AI_ALLOW_MODEL_FALLBACKS"), False),
+    )
+    allow_cross_provider_fallback = _enabled(
+        task_cfg.get("allow_cross_provider_fallback", ai.get("allow_cross_provider_fallback")),
+        default=_enabled(config.get("AI_ALLOW_CROSS_PROVIDER_FALLBACK"), False),
+    )
+
+    if task in {"batch_metadata", "batch_parser"}:
+        gemini_model = (
+            task_cfg.get("gemini_model")
+            or gemini.get("batch_model")
+            or config.get("GEMINI_MODEL")
+            or config.get("gemini_model")
+            or "gemini-3.5-flash-lite"
+        )
+        gemini_fallbacks = (
+            task_cfg.get("gemini_fallback_models")
+            or gemini.get("batch_fallback_models")
+            or config.get("GEMINI_FALLBACK_MODELS")
+            or []
+        )
+    elif task == "channel_strategy":
+        gemini_model = (
+            task_cfg.get("gemini_model")
+            or gemini.get("strategy_model")
+            or config.get("GEMINI_MODEL")
+            or "gemini-3.6-flash"
+        )
+        gemini_fallbacks = (
+            task_cfg.get("gemini_fallback_models")
+            or config.get("GEMINI_FALLBACK_MODELS")
+            or []
+        )
+    elif task == "metadata_editor":
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("metadata_model") or gemini.get("model") or "gemini-3.6-flash"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("fallback_models") or []
+    elif task == "comments":
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("comment_model") or gemini.get("model") or "gemini-3.6-flash"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("comment_fallback_models") or gemini.get("fallback_models") or []
+    elif task == "daily_briefing":
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("briefing_model") or gemini.get("model") or "gemini-3.6-flash"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("briefing_fallback_models") or gemini.get("fallback_models") or []
+    elif task == "metadata_gatekeeper":
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("gatekeeper_model") or config.get("GEMINI_GATEKEEPER_MODEL") or "gemini-3-flash-preview"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or []
+    else:
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("model") or "gemini-3.6-flash"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("fallback_models") or []
+
+    groq_model = task_cfg.get("groq_model") or groq.get("model") or config.get("GROQ_MODEL") or DEFAULT_GROQ_MODEL
+    groq_fallbacks = task_cfg.get("groq_fallback_models") or groq.get("fallback_models") or []
+
+    gemini_key = (
+        gemini.get("api_key")
+        or config.get("GEMINI_API_KEY")
+        or config.get("gemini_api_key")
+        or ""
+    )
+    groq_key = (
+        groq.get("api_key")
+        or config.get("GROQ_API_KEY")
+        or config.get("groq_api_key")
+        or config.get("CHATGROQ_API_KEY")
+        or ""
+    )
+
+    return {
+        "task": task,
+        "provider": provider,
+        "allow_model_fallbacks": allow_model_fallbacks,
+        "allow_cross_provider_fallback": allow_cross_provider_fallback,
+        "gemini_key": str(gemini_key or ""),
+        "gemini_model": str(gemini_model or "gemini-3.6-flash"),
+        "gemini_fallbacks": _model_list(gemini_fallbacks) if allow_model_fallbacks else [],
+        "groq_key": str(groq_key or ""),
+        "groq_model": str(groq_model or DEFAULT_GROQ_MODEL),
+        "groq_fallbacks": _model_list(groq_fallbacks) if allow_model_fallbacks else [],
+    }
+
+
+def _record_ai_usage(task: str, provider: str, model: str, status: str, started: float, error: str = "") -> None:
+    """Emit safe request telemetry without recording prompts, responses, or credentials."""
+    fields = {
+        "task": task,
+        "provider": provider,
+        "model": model,
+        "status": status,
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+    }
+    if error:
+        fields["error_type"] = error[:80]
+    logger.info("ai_usage %s", json.dumps(fields, separators=(",", ":")))
 
 
 class LLMError(Exception):
@@ -166,58 +315,61 @@ def call_gemini_api(
 
 
 class LLMRouter:
-    """Router that prioritizes Groq and falls back to Gemini models."""
+    """Task-aware gateway with explicit provider and model fallback policy."""
 
-    def __init__(self, secrets: Dict[str, Any]):
-        groq_cfg = secrets.get("groq", {})
-        gemini_cfg = secrets.get("gemini", {})
-
-        self.groq_key = groq_cfg.get("api_key")
-        self.groq_model = groq_cfg.get("model", DEFAULT_GROQ_MODEL)
-        self.groq_fallbacks = groq_cfg.get("fallback_models", [])
-        if isinstance(self.groq_fallbacks, str):
-            self.groq_fallbacks = [m.strip() for m in self.groq_fallbacks.split(",") if m.strip()]
-
-        self.gemini_key = gemini_cfg.get("api_key")
-        self.gemini_model = gemini_cfg.get("model", DEFAULT_GEMINI_MODEL)
-        self.gemini_fallbacks = gemini_cfg.get("fallback_models", DEFAULT_GEMINI_FALLBACKS)
-        if isinstance(self.gemini_fallbacks, str):
-            self.gemini_fallbacks = [m.strip() for m in self.gemini_fallbacks.split(",") if m.strip()]
+    def __init__(self, secrets: Dict[str, Any], task: str = "default"):
+        self.profile = resolve_ai_profile(secrets or {}, task=task)
+        self.task = task
+        self.primary_provider = self.profile["provider"]
+        self.allow_cross_provider_fallback = self.profile["allow_cross_provider_fallback"]
+        self.groq_key = self.profile["groq_key"]
+        self.groq_model = self.profile["groq_model"]
+        self.groq_fallbacks = list(self.profile["groq_fallbacks"])
+        self.gemini_key = self.profile["gemini_key"]
+        self.gemini_model = self.profile["gemini_model"]
+        self.gemini_fallbacks = list(self.profile["gemini_fallbacks"])
 
     def generate(self, prompt: str) -> Tuple[str, str, str]:
-        """Generate with Groq first to conserve Gemini quota, then fall back to Gemini.
+        """Generate via the configured provider; fallbacks require explicit policy flags.
 
         Returns (generated_text, provider_name, model_used).
         """
+        providers = {
+            "groq": ("Groq", self.groq_key, self.groq_model, self.groq_fallbacks, call_groq_api),
+            "gemini": ("Gemini", self.gemini_key, self.gemini_model, self.gemini_fallbacks, call_gemini_api),
+        }
+        order = [self.primary_provider]
+        if self.allow_cross_provider_fallback:
+            other = "groq" if self.primary_provider == "gemini" else "gemini"
+            order.append(other)
+
         errors = []
-
-        if self.groq_key:
-            groq_models = [self.groq_model] + [m for m in self.groq_fallbacks if m != self.groq_model]
-            for model in groq_models:
+        for provider_key in order:
+            provider_name, api_key, primary_model, fallbacks, call = providers[provider_key]
+            if not api_key:
+                errors.append(f"{provider_name}: No API key configured.")
+                continue
+            for model in [primary_model, *[item for item in fallbacks if item != primary_model]]:
+                started = time.monotonic()
                 try:
-                    text = call_groq_api(self.groq_key, model, prompt)
-                    return text, "Groq", model
-                except LLMError as err:
-                    errors.append(f"Groq ({model}): {str(err)}")
-                    if not err.recoverable:
+                    response = call(api_key, model, prompt)
+                    _record_ai_usage(self.task, provider_name, model, "success", started)
+                    return response, provider_name, model
+                except LLMError as error:
+                    _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
+                    errors.append(f"{provider_name} ({model}): {error}")
+                    if not error.recoverable:
                         break
-        else:
-            errors.append("Groq: No API key configured.")
 
-        if self.gemini_key:
-            gemini_models = [self.gemini_model] + [m for m in self.gemini_fallbacks if m != self.gemini_model]
-            for model in gemini_models:
-                try:
-                    text = call_gemini_api(self.gemini_key, model, prompt)
-                    return text, "Gemini", model
-                except LLMError as err:
-                    errors.append(f"Gemini ({model}): {str(err)}")
-                    if not err.recoverable:
-                        break
-        else:
-            errors.append("Gemini: No API key configured.")
-
-        raise LLMError("All AI providers failed:\\n" + "\\n".join(errors))
+        policy = (
+            f"provider={self.primary_provider}, "
+            f"cross_provider_fallback={self.allow_cross_provider_fallback}, "
+            f"model_fallbacks={self.profile['allow_model_fallbacks']}"
+        )
+        raise LLMError(
+            f"AI request failed under explicit routing policy ({policy}). "
+            + ("; ".join(errors) if errors else "No API key configured for the selected provider.")
+        )
 
     def generate_structured_proposal(self, prompt: str) -> Tuple[Dict[str, Any], str, str]:
         """Generate proposal and ensure structured output, with 1 repair retry on malformed JSON."""

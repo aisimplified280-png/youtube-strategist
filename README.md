@@ -20,7 +20,7 @@ This repository uses one owner-authenticated Streamlit application as the contro
   - **Monthly strategic review (`30 4 5 * *` UTC / Day 5 10:00 AM IST):** strategic macro review, subscriber conversion compounding, back-catalogue packaging refreshes, evergreen vs decay analysis.
 - **Full catalogue pagination beyond 500 uploads:** upload playlist discovery scans the entire catalogue with resumable pagination without artificial ceilings.
 - **Evidence-first diagnosis:** evaluates views, watch time, average percentage viewed, subscriber conversion per 1,000 views, traffic sources, impressions, and impression CTR from the YouTube Reporting API. Missing metrics remain unavailable; uploads under 180 seconds stay unclassified and are excluded from peer-underperformance ranking and automatic metadata candidates until orientation can be confirmed.
-- **Gemini as the central decision maker:** the autonomous Strategist uses the API-key-benchmarked Gemini 3.6 Flash model (`gemini-3.6-flash`), with fallbacks to `gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, and `gemini-3-flash-preview`. The order was selected from direct structured-JSON and thinking-config probes against the configured API key. Gemini produces structured decisions with diagnosis, proposed fields, confidence score (0.0 to 1.0), and factual evidence.
+- **Gemini as the central decision maker:** the autonomous Strategist uses the configured Gemini 3.6 Flash model (`gemini-3.6-flash`) by default. Provider switching and alternate-model fallback are disabled unless explicitly enabled in the `[ai]` policy. Gemini produces structured decisions with diagnosis, proposed fields, confidence score (0.0 to 1.0), and factual evidence.
 - **Three Automation Modes:**
   - **Paused:** Scanning and briefings run; no proposals are published automatically.
   - **Shadow mode:** Runs full analysis and proposal generation; logs `shadow_published` records with before/proposed diffs without writing to YouTube.
@@ -39,7 +39,7 @@ This repository uses one owner-authenticated Streamlit application as the contro
 | Monthly channel strategist | 04:30 (Day 5) | 10:00 (Day 5)| Strategic macro review, subscriber conversion compounding, catalogue refresh |
 | Batch metadata worker | Every 5 min | Every 5 min | Process manually submitted batch instructions and save proposals |
 
-The strategy workflow can also be started manually with GitHub Actions **workflow_dispatch**. Scheduled execution requires these GitHub Actions repository secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_STRATEGIST_STATE_SECRET`, and `GEMINI_API_KEY`. `DISCORD_WEBHOOK_URL` enables Discord alerts. `GROQ_API_KEY` is optional for the daily strategist but preferred for metadata batches. The background-worker workflow sets the batch model via `GEMINI_MODEL` and `GEMINI_FALLBACK_MODELS`; the channel-strategy workflow uses `gemini-3.6-flash` with the configured fallback sequence.
+The strategy workflow can also be started manually with GitHub Actions **workflow_dispatch**. Scheduled execution requires these GitHub Actions repository secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_STRATEGIST_STATE_SECRET`, and `GEMINI_API_KEY`. `DISCORD_WEBHOOK_URL` enables Discord alerts. `GROQ_API_KEY` is optional and unused by default. AI requests route to the configured Gemini model only; alternate Gemini models and cross-provider fallback remain disabled unless explicitly enabled in the `[ai]` settings. The background-worker workflow uses the `gemini-3.5-flash-lite` batch profile; the channel-strategy workflow uses the configured `gemini-3.6-flash` strategy profile. GitHub Actions sets `AI_PROVIDER=gemini`, `AI_ALLOW_MODEL_FALLBACKS=false`, and `AI_ALLOW_CROSS_PROVIDER_FALLBACK=false` to prevent silent provider/model switching.
 
 ## Discord notifications
 
@@ -120,20 +120,25 @@ redirect_uri = "https://<app-name>.streamlit.app/~/+/"
 [security]
 state_secret = "REPLACE_WITH_ANOTHER_RANDOM_STRING_AT_LEAST_32_CHARS"
 
-# Daily strategist reasoning model
+# Central AI routing policy. Select Gemini and do not silently switch providers or models.
+[ai]
+provider = "gemini"
+allow_model_fallbacks = false
+allow_cross_provider_fallback = false
+
+# Primary reasoning model. API billing is separate from any consumer Gemini subscription.
 [gemini]
 api_key = "AIza_YOUR_GEMINI_API_KEY"
 model = "gemini-3.6-flash"
-fallback_models = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"]
-# Batch Metadata Copilot keeps its cost-efficient Flash-Lite default; Groq is attempted first.
-batch_model = "gemini-3.5-flash-lite"
-batch_fallback_models = ["gemini-3.5-flash", "gemini-3.6-flash"]
-
-# Groq is the primary provider for metadata batches.
-[groq]
-api_key = "gsk_YOUR_GROQ_API_KEY"
-model = "openai/gpt-oss-120b"
 fallback_models = []
+# Batch metadata uses its own lower-cost model profile.
+batch_model = "gemini-3.5-flash-lite"
+batch_fallback_models = []
+
+# Groq credentials are not needed while Gemini is selected. Add them only when intentionally opting in.
+# [groq]
+# api_key = "gsk_YOUR_GROQ_API_KEY"
+# model = "openai/gpt-oss-120b"
 ```
 
 ---

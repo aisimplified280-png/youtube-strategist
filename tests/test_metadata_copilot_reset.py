@@ -18,7 +18,7 @@ Verifies all 20 acceptance criteria specified in Section 11 of the reset specifi
 15. Validation enforcement (Title <=100, Desc <=5000, Tags <=500).
 16. Pre-write stale check prevents overwriting modified YouTube metadata.
 17. Post-write verification retry loop.
-18. Fail-safe LLM fallback (Groq / Gemini / heuristic).
+18. Fail-safe LLM routing: Gemini-only by default, explicit opt-in for any fallback.
 19. Owner-isolated proposal history and owner-only access.
 20. Responsive layout (max-width 880px, min 44px touch targets).
 """
@@ -98,7 +98,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertEqual(ROUTER_FALLBACKS, expected_fallbacks)
         self.assertEqual(list(DEFAULT_STRATEGY_FALLBACKS), expected_fallbacks)
 
-    def test_gemini_workflows_use_owner_benchmarked_model_chain(self):
+    def test_ai_workflows_use_gemini_without_implicit_fallbacks(self):
         repository_root = os.path.join(os.path.dirname(__file__), "..")
         strategy_workflows = [
             ".github/workflows/channel-strategy-agent.yml",
@@ -110,19 +110,20 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                 with open(os.path.join(repository_root, relative_path), "r", encoding="utf-8") as f:
                     workflow = f.read()
                 self.assertIn('GEMINI_MODEL: "gemini-3.6-flash"', workflow)
-                self.assertIn(
-                    'GEMINI_FALLBACK_MODELS: "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3-flash-preview"',
-                    workflow,
-                )
+                self.assertIn('AI_PROVIDER: "gemini"', workflow)
+                self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "false"', workflow)
+                self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', workflow)
+                self.assertNotIn("GEMINI_FALLBACK_MODELS:", workflow)
 
-        # The batch worker is intentionally a separate, cheaper Groq-first path.
         with open(os.path.join(repository_root, ".github/workflows/background-worker.yml"), "r", encoding="utf-8") as f:
             batch_workflow = f.read()
         self.assertIn('GEMINI_MODEL: "gemini-3.5-flash-lite"', batch_workflow)
-        self.assertIn(
-            'GEMINI_FALLBACK_MODELS: "gemini-3.5-flash,gemini-3.6-flash"',
-            batch_workflow,
-        )
+        self.assertIn('AI_PROVIDER: "gemini"', batch_workflow)
+        self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "false"', batch_workflow)
+        self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', batch_workflow)
+        self.assertNotIn("GEMINI_FALLBACK_MODELS:", batch_workflow)
+        self.assertNotIn("GROQ_API_KEY:", batch_workflow)
+
 
     def test_channel_strategist_sections_are_separated(self):
         """Monitoring, review, history, learning and policy controls are separate user work areas."""
@@ -572,42 +573,25 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
             )
         self.assertEqual(result.get("result"), "success")
 
-    # Criterion 18: Fail-safe Gemini model fallback
-    @patch("strategist_chat.requests.post")
-    def test_18_fail_safe_llm_fallback(self, mock_post):
-        """Falls back to the next configured Gemini model when the primary model is unavailable."""
-        primary_response = Mock(status_code=429)
-        fallback_response = Mock(status_code=200)
-        fallback_response.json.return_value = {
-            "candidates": [{
-                "content": {
-                    "parts": [{
-                        "text": json.dumps({
-                            "assistant_message": "Gemini fallback recommendation",
-                            "title": "Fallback Title",
-                            "description": "Fallback description",
-                            "tags": ["fallback"],
-                            "rationale": ["Handled by configured Gemini fallback model"],
-                        })
-                    }]
-                }
-            }]
-        }
-        mock_post.side_effect = [primary_response, fallback_response]
+    # Criterion 18: Fail-safe single-model Gemini routing
+    @patch("strategist_chat._gemini_generate")
+    def test_18_no_implicit_model_or_provider_fallback(self, generate):
+        """A quota error from the selected Gemini model fails closed without Groq/model switching."""
+        generate.side_effect = RuntimeError("Gemini quota exhausted")
+        with self.assertRaisesRegex(RuntimeError, "cross_provider_fallback=False"):
+            strategist_chat._generate_with_fallbacks(
+                groq_key="groq-key",
+                groq_model="groq-model",
+                groq_fallbacks=[],
+                gemini_key="gemini-key",
+                gemini_model="gemini-selected-model",
+                gemini_fallbacks=["gemini-unapproved-fallback"],
+                prompt="Optimize video",
+                primary_provider="gemini",
+                allow_cross_provider_fallback=False,
+            )
+        generate.assert_called_once_with("gemini-key", "gemini-selected-model", "Optimize video", [])
 
-        result, provider, model = strategist_chat._generate_with_fallbacks(
-            groq_key="groq-key",
-            groq_model="groq-model",
-            groq_fallbacks=[],
-            gemini_key="gemini-key",
-            gemini_model="gemini-3.1-pro-preview",
-            gemini_fallbacks=["gemini-3.8-flash"],
-            prompt="Optimize video",
-        )
-        self.assertEqual(provider, "Gemini")
-        self.assertEqual(model, "gemini-3.8-flash")
-        self.assertEqual(result["title"], "Fallback Title")
-        self.assertEqual(mock_post.call_count, 2)
 
     # Criterion 19: Owner-isolated proposal history
     def test_19_owner_isolation_for_proposal_history(self):

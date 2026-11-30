@@ -40,10 +40,10 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_PROVIDER: "gemini"
+          AI_ALLOW_MODEL_FALLBACKS: "false"
+          AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"
           GEMINI_MODEL: "gemini-3.5-flash-lite"
-          GEMINI_FALLBACK_MODELS: "gemini-3.5-flash,gemini-3.6-flash"
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GROQ_MODEL: "openai/gpt-oss-120b"
           WORKER_MAX_JOBS: "10"
           WORKER_IDLE_SECONDS: "5"
         run: python worker.py

@@ -2,7 +2,7 @@
 
 Required environment:
 SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, YOUTUBE_STRATEGIST_STATE_SECRET,
-GROQ_API_KEY (primary), GEMINI_API_KEY (batch fallback).
+GEMINI_API_KEY (selected batch provider by default).
 This worker prepares metadata proposals for owner review and processes explicitly approved full-metadata editor audits. It never publishes unapproved batch proposals.
 """
 from __future__ import annotations
@@ -133,6 +133,11 @@ def process_one_job(store, cipher, groq_key, gemini_key):
         creds = _get_owner_credentials(store, owner_key, cipher)
         youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
         secrets = {
+            "ai": {
+                "provider": os.getenv("AI_PROVIDER", "gemini"),
+                "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "false"),
+                "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "false"),
+            },
             "groq": {"api_key": groq_key, "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")},
             "gemini": {
                 "api_key": gemini_key,
@@ -141,7 +146,7 @@ def process_one_job(store, cipher, groq_key, gemini_key):
                     m.strip()
                     for m in os.getenv(
                         "GEMINI_FALLBACK_MODELS",
-                        "gemini-3.5-flash,gemini-3.6-flash",
+                        "",
                     ).split(",")
                     if m.strip()
                 ],

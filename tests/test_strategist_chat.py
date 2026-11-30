@@ -185,7 +185,7 @@ class StrategistChatTests(unittest.TestCase):
         self.assertIn("Never guarantee CTR, views, virality", prompt)
 
 
-    def test_metadata_optimization_helper_prefers_groq_and_returns_validated_angles(self):
+    def test_metadata_optimization_helper_uses_gemini_by_default_and_returns_validated_angles(self):
         angle_data = [
             {"angle": "curiosity", "title": "The AI Workflow Mistake to Avoid"},
             {"angle": "direct_value", "title": "Build a Better AI Workflow"},
@@ -207,15 +207,16 @@ class StrategistChatTests(unittest.TestCase):
         with patch("strategist_chat.connector.fetch_video_snippet", return_value=live), patch(
             "strategist_chat._transcript_text", return_value=("Transcript cue", "Available")
         ), patch(
-            "strategist_chat._generate_with_fallbacks", return_value=(response, "Groq", "test-model")
+            "strategist_chat._generate_with_fallbacks", return_value=(response, "Gemini", "test-model")
         ) as generate:
             output = strategist_chat.generate_metadata_optimization(
-                object(), {"groq": {"api_key": "key"}}, "abcdefghijk", resource
+                object(), {"groq": {"api_key": "groq-key"}, "gemini": {"api_key": "gemini-key"}}, "abcdefghijk", resource
             )
-        self.assertEqual(output["provider"], "Groq")
+        self.assertEqual(output["provider"], "Gemini")
         self.assertEqual(len(output["title_angles"]), 3)
         self.assertEqual(output["proposed"]["title"], angle_data[0]["title"])
-        self.assertEqual(generate.call_args.kwargs["primary_provider"], "groq")
+        self.assertEqual(generate.call_args.kwargs["primary_provider"], "gemini")
+        self.assertFalse(generate.call_args.kwargs["allow_cross_provider_fallback"])
         self.assertIn("Transcript cue", generate.call_args.args[6])
 
     def test_metadata_optimization_rejects_non_owner_video(self):
@@ -371,6 +372,7 @@ class StrategistChatTests(unittest.TestCase):
         result, provider, model = strategist_chat._generate_with_fallbacks(
             "groq-key", "groq-main", [], "gemini-key", "gemini-main",
             ["gemini-backup-model"], "prompt",
+            allow_cross_provider_fallback=True,
         )
         self.assertEqual(provider, "Groq")
         self.assertEqual(model, "groq-fallback-model")

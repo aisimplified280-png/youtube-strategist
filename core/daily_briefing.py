@@ -297,7 +297,7 @@ def _generate_briefing_data(
     router = None
     if secrets.get("groq", {}).get("api_key") or secrets.get("gemini", {}).get("api_key"):
         try:
-            router = LLMRouter(secrets=secrets)
+            router = LLMRouter(secrets=secrets, task="daily_briefing")
         except Exception:
             router = None
 
