@@ -15,7 +15,6 @@ import core.batch_metadata as batch_metadata
 import youtube_analytics_connector as connector
 from core.metadata_gatekeeper import evaluate_metadata_gatekeeper
 from core.channel_strategy_agent import (
-    DEFAULT_STRATEGY_FALLBACKS,
     DEFAULT_STRATEGY_MODEL,
     _chunks,
     classify_metadata_change,
