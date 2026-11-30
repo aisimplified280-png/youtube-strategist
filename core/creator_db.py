@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 import logging
 
@@ -510,9 +511,34 @@ def _decode_json(value: Any, default: Any):
         return default
 
 
+def _get_creator_memory_instance_id(conn: sqlite3.Connection) -> str:
+    """Stable ID for this local SQLite file; protects cloud keys after container resets."""
+    row = conn.execute(
+        "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_instance_id'"
+    ).fetchone()
+    if row and row[0]:
+        return str(row[0])
+    instance_id = uuid.uuid4().hex
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+            VALUES ('creator_memory_instance_id', ?, ?)
+            ON CONFLICT(meta_key) DO NOTHING
+            """,
+            (instance_id, now),
+        )
+    row = conn.execute(
+        "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_instance_id'"
+    ).fetchone()
+    return str(row[0]) if row and row[0] else instance_id
+
+
 def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str) -> list[dict]:
     """Export durable owner records. Ephemeral briefing locks are intentionally excluded."""
     conn.row_factory = sqlite3.Row
+    local_instance_id = _get_creator_memory_instance_id(conn)
     specs = (
         ("preference", "creator_preferences", "pref_key"),
         ("proposal_history", "proposal_history", "id"),
@@ -532,6 +558,9 @@ def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str)
             record_key = str(source.get(key_column) or "").strip()
             if not record_key:
                 continue
+            if record_type == "proposal_history":
+                # SQLite integer IDs can restart after an ephemeral container reset.
+                record_key = f"{local_instance_id}:{record_key}"
             if record_type == "preference":
                 payload = {
                     "pref_key": source.get("pref_key"),
@@ -986,6 +1015,7 @@ def record_proposal_decision(
                 (oid, video_id, proposal_digest, status, json.dumps(proposal_dict), feedback, now_utc)
             )
             record_id = str(cursor.lastrowid)
+            local_instance_id = _get_creator_memory_instance_id(conn)
     finally:
         conn.close()
 
@@ -994,9 +1024,10 @@ def record_proposal_decision(
         try:
             remote.upsert_record(
                 "proposal_history",
-                record_id,
+                f"{local_instance_id}:{record_id}",
                 {
                     "id": int(record_id),
+                    "local_database_instance_id": local_instance_id,
                     "video_id": video_id,
                     "proposal_digest": proposal_digest,
                     "status": status,
