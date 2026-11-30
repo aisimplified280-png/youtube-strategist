@@ -98,7 +98,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertEqual(ROUTER_FALLBACKS, expected_fallbacks)
         self.assertEqual(list(DEFAULT_STRATEGY_FALLBACKS), expected_fallbacks)
 
-    def test_gemini_workflows_use_owner_benchmarked_model_chain(self):
+    def test_ai_workflows_use_gemini_without_implicit_fallbacks(self):
         repository_root = os.path.join(os.path.dirname(__file__), "..")
         strategy_workflows = [
             ".github/workflows/channel-strategy-agent.yml",
@@ -110,19 +110,20 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                 with open(os.path.join(repository_root, relative_path), "r", encoding="utf-8") as f:
                     workflow = f.read()
                 self.assertIn('GEMINI_MODEL: "gemini-3.6-flash"', workflow)
-                self.assertIn(
-                    'GEMINI_FALLBACK_MODELS: "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3-flash-preview"',
-                    workflow,
-                )
+                self.assertIn('AI_PROVIDER: "gemini"', workflow)
+                self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "false"', workflow)
+                self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', workflow)
+                self.assertNotIn("GEMINI_FALLBACK_MODELS:", workflow)
 
-        # The batch worker is intentionally a separate, cheaper Groq-first path.
         with open(os.path.join(repository_root, ".github/workflows/background-worker.yml"), "r", encoding="utf-8") as f:
             batch_workflow = f.read()
         self.assertIn('GEMINI_MODEL: "gemini-3.5-flash-lite"', batch_workflow)
-        self.assertIn(
-            'GEMINI_FALLBACK_MODELS: "gemini-3.5-flash,gemini-3.6-flash"',
-            batch_workflow,
-        )
+        self.assertIn('AI_PROVIDER: "gemini"', batch_workflow)
+        self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "false"', batch_workflow)
+        self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', batch_workflow)
+        self.assertNotIn("GEMINI_FALLBACK_MODELS:", batch_workflow)
+        self.assertNotIn("GROQ_API_KEY:", batch_workflow)
+
 
     def test_channel_strategist_sections_are_separated(self):
         """Monitoring, review, history, learning and policy controls are separate user work areas."""
