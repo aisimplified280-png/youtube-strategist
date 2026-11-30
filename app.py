@@ -148,10 +148,11 @@ def render_app():
                     icon="☁️",
                 )
         else:
+            st.session_state[memory_sync_key] = True
             st.warning(
                 "Creator memory is still available in its local recovery database, but the "
                 f"Supabase backup did not finish: {sync_result.get('reason', 'unknown error')}. "
-                "The app will retry on a later visit."
+                "It will retry in a new app session."
             )
 
     # Workspace navigation is persistent and lives above recent conversations.
