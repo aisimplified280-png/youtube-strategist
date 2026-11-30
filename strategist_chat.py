@@ -916,7 +916,7 @@ def _stage_uploaded_metadata_batch(file_name, payload, youtube):
 
 
 def build_batch_metadata_generator(secrets: Optional[Dict[str, Any]] = None, youtube=None):
-    """Build a single-call AI metadata generator function with Gemini reasoning primary and Groq fallback."""
+    """Build a single-call batch metadata generator using the configured task profile."""
     secrets = secrets or {}
     profile = resolve_ai_profile(secrets, task="batch_metadata")
     has_selected_key = bool(
@@ -2041,16 +2041,7 @@ def render_copilot_chat(
 ):
     """Single canonical conversation renderer for YouTube Metadata Copilot."""
     secrets = secrets or {}
-    groq = secrets.get("groq", {})
-    gemini = secrets.get("gemini", {})
-    groq_model = groq.get("model", DEFAULT_GROQ_MODEL)
-    groq_fallbacks = groq.get("fallback_models", [])
-    gemini_model = gemini.get("model", DEFAULT_MODEL)
-    gemini_fallbacks = gemini.get("fallback_models", [])
-    if isinstance(groq_fallbacks, str):
-        groq_fallbacks = [i.strip() for i in groq_fallbacks.split(",") if i.strip()]
-    if isinstance(gemini_fallbacks, str):
-        gemini_fallbacks = [i.strip() for i in gemini_fallbacks.split(",") if i.strip()]
+    ai_profile = resolve_ai_profile(secrets, task="metadata_editor")
 
     context = st.session_state.get("strategist_target_reference")
 
@@ -2724,8 +2715,15 @@ def render_copilot_chat(
                     )
 
                     result, used_provider, used_model = _generate_with_fallbacks(
-                        groq.get("api_key"), groq_model, groq_fallbacks,
-                        gemini.get("api_key"), gemini_model, gemini_fallbacks, prompt
+                        ai_profile["groq_key"],
+                        ai_profile["groq_model"],
+                        ai_profile["groq_fallbacks"],
+                        ai_profile["gemini_key"],
+                        ai_profile["gemini_model"],
+                        ai_profile["gemini_fallbacks"],
+                        prompt,
+                        primary_provider=ai_profile["provider"],
+                        allow_cross_provider_fallback=ai_profile["allow_cross_provider_fallback"],
                     )
 
                     title_res = result.get("title")
