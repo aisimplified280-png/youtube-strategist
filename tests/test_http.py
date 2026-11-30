@@ -18,7 +18,7 @@ class PooledHttpSessionTests(unittest.TestCase):
             self.assertNotIn("POST", retry.allowed_methods)
             self.assertNotIn("PATCH", retry.allowed_methods)
             self.assertNotIn("DELETE", retry.allowed_methods)
-            self.assertEqual(retry.status_forcelist, set(RETRYABLE_STATUS_CODES))
+            self.assertEqual(retry.status_forcelist, RETRYABLE_STATUS_CODES)
             self.assertFalse(retry.respect_retry_after_header)
         finally:
             session.close()
