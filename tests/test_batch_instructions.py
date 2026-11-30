@@ -838,9 +838,9 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(row["proposed"]["tags"], ["ai", "apps"])
         self.assertEqual(len(row["title_angles"]), 3)
 
-    @patch("strategist_chat._groq_generate")
-    def test_batch_generator_accepts_streamlit_style_nested_secrets(self, mock_groq):
-        mock_groq.return_value = (
+    @patch("strategist_chat._gemini_generate")
+    def test_batch_generator_uses_gemini_by_default_even_with_groq_key(self, mock_gemini):
+        mock_gemini.return_value = (
             json.dumps({
                 "title": "How LLM Caching Saves Time",
                 "recommended_title": "How LLM Caching Saves Time",
@@ -854,35 +854,25 @@ class TestAuditFollowUpRegression(unittest.TestCase):
                 "tags": ["LLM", "prompt caching", "AI system design"],
                 "rationale": "Clear, useful and searchable.",
             }),
-            "openai/gpt-oss-120b",
+            "gemini-3.5-flash-lite",
         )
-
-        # Streamlit st.secrets nested sections are AttrDict/Mapping objects,
-        # not plain dicts. UserDict reproduces that mapping contract.
         secrets = UserDict({
-            "chatgroq": UserDict({
-                "api_key": "groq-test-key",
-                "model": "openai/gpt-oss-120b",
-                "fallback_models": [],
-            })
+            "chatgroq": UserDict({"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}),
+            "gemini": UserDict({"api_key": "gemini-test-key", "batch_model": "gemini-3.5-flash-lite"}),
         })
         generator = strategist_chat.build_batch_metadata_generator(secrets=secrets)
         self.assertIsNotNone(generator)
-
-        result = generator(
-            VIDEO_ID_1,
-            make_snippet(VIDEO_ID_1),
-            fields=["title", "description", "tags"],
-        )
-        self.assertEqual(result["provider"], "Groq")
+        result = generator(VIDEO_ID_1, make_snippet(VIDEO_ID_1), fields=["title", "description", "tags"])
+        self.assertEqual(result["provider"], "Gemini")
         self.assertEqual(result["title"], "How LLM Caching Saves Time")
-        self.assertTrue(mock_groq.called)
+        mock_gemini.assert_called_once()
 
-        # Also accept the common root-level ChatGroq environment-variable name.
+        # A Groq key alone is not enough to enable a provider switch.
         alias_generator = strategist_chat.build_batch_metadata_generator(
             secrets={"CHATGROQ_API_KEY": "groq-test-key"}
         )
-        self.assertIsNotNone(alias_generator)
+        self.assertIsNone(alias_generator)
+
 
     @patch("strategist_chat._groq_generate")
     def test_batch_generator_accepts_already_parsed_groq_response(self, mock_groq):
@@ -902,7 +892,7 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         # The real provider helper returns a dict after decoding the HTTP response.
         mock_groq.return_value = (copy.deepcopy(payload), "openai/gpt-oss-120b")
         generator = strategist_chat.build_batch_metadata_generator(
-            secrets={"groq": {"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}}
+            secrets={"ai": {"provider": "groq"}, "groq": {"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}}
         )
         result = generator(
             VIDEO_ID_1,
