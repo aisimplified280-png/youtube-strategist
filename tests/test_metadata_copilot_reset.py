@@ -590,7 +590,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                 primary_provider="gemini",
                 allow_cross_provider_fallback=False,
             )
-        generate.assert_called_once_with("gemini-key", "gemini-selected-model", "prompt", [])
+        generate.assert_called_once_with("gemini-key", "gemini-selected-model", "Optimize video", [])
 
 
     # Criterion 19: Owner-isolated proposal history
