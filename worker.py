@@ -133,6 +133,11 @@ def process_one_job(store, cipher, groq_key, gemini_key):
         creds = _get_owner_credentials(store, owner_key, cipher)
         youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
         secrets = {
+            "ai": {
+                "provider": os.getenv("AI_PROVIDER", "gemini"),
+                "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "false"),
+                "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "false"),
+            },
             "groq": {"api_key": groq_key, "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")},
             "gemini": {
                 "api_key": gemini_key,
