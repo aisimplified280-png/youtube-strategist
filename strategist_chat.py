@@ -473,8 +473,12 @@ def _validate_proposal_payload(result, preserve_title=False):
 def _generate_with_fallbacks(groq_key, groq_model, groq_fallbacks,
                              gemini_key, gemini_model, gemini_fallbacks, prompt,
                              validator=None, primary_provider="gemini",
+                             allow_model_fallbacks=False,
                              allow_cross_provider_fallback=False):
-    """Generate using one selected provider unless cross-provider fallback is explicitly enabled."""
+    """Generate with one model/provider by default; every fallback requires explicit policy."""
+    if not allow_model_fallbacks:
+        groq_fallbacks = []
+        gemini_fallbacks = []
     failures = []
     providers = {
         "groq": (
@@ -866,6 +870,7 @@ def generate_metadata_optimization(
         validator=lambda payload: _validate_proposal_payload(payload),
         primary_provider=profile["provider"],
         allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
+        allow_model_fallbacks=profile["allow_model_fallbacks"],
     )
     angles = _extract_title_angles(result.get("title_angles"))
     if len(angles) != 3:
@@ -1022,6 +1027,7 @@ def build_batch_metadata_generator(secrets: Optional[Dict[str, Any]] = None, you
             validator=_json_validator,
             primary_provider=profile["provider"],
             allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
+            allow_model_fallbacks=profile["allow_model_fallbacks"],
         )
 
         # Provider helpers return decoded dictionaries. Accept raw JSON text too
@@ -2724,6 +2730,7 @@ def render_copilot_chat(
                         prompt,
                         primary_provider=ai_profile["provider"],
                         allow_cross_provider_fallback=ai_profile["allow_cross_provider_fallback"],
+                        allow_model_fallbacks=ai_profile["allow_model_fallbacks"],
                     )
 
                     title_res = result.get("title")
