@@ -585,7 +585,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                 groq_fallbacks=[],
                 gemini_key="gemini-key",
                 gemini_model="gemini-selected-model",
-                gemini_fallbacks=[],
+                gemini_fallbacks=["gemini-unapproved-fallback"],
                 prompt="Optimize video",
                 primary_provider="gemini",
                 allow_cross_provider_fallback=False,
