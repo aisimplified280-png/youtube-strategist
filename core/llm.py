@@ -1,4 +1,4 @@
-"""LLM Router and provider client: Gemini reasoning primary with Groq fallback."""
+"""Task-aware LLM provider clients with explicit, fail-closed routing policy."""
 
 import json
 import logging
@@ -118,6 +118,9 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     elif task == "daily_briefing":
         gemini_model = task_cfg.get("gemini_model") or gemini.get("briefing_model") or gemini.get("model") or "gemini-3.6-flash"
         gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("briefing_fallback_models") or gemini.get("fallback_models") or []
+    elif task == "metadata_gatekeeper":
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("gatekeeper_model") or config.get("GEMINI_GATEKEEPER_MODEL") or "gemini-3-flash-preview"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or []
     else:
         gemini_model = task_cfg.get("gemini_model") or gemini.get("model") or "gemini-3.6-flash"
         gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("fallback_models") or []
