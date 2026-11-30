@@ -16,6 +16,12 @@ from pathlib import Path
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
+import logging
+
+from core.supabase_creator_memory import (
+    CreatorMemoryStoreError,
+    get_creator_memory_store,
+)
 
 from core.demo_data import (
     DEMO_CREATOR_PREFERENCES,
@@ -490,6 +496,222 @@ def release_briefing_lock(lock_key: str = "daily_briefing_lock", owner_token: st
         pass
     finally:
         conn.close()
+
+
+
+
+
+def _decode_json(value: Any, default: Any):
+    if value in (None, ""):
+        return default
+    try:
+        return json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return default
+
+
+def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str) -> list[dict]:
+    """Export durable owner records. Ephemeral briefing locks are intentionally excluded."""
+    conn.row_factory = sqlite3.Row
+    specs = (
+        ("preference", "creator_preferences", "pref_key"),
+        ("proposal_history", "proposal_history", "id"),
+        ("production_pipeline", "production_pipeline", "id"),
+        ("research_radar", "research_radar", "id"),
+        ("daily_briefing", "daily_briefings", "id"),
+        ("experiment", "experiments", "id"),
+    )
+    result: list[dict] = []
+    for record_type, table, key_column in specs:
+        rows = conn.execute(
+            f"SELECT * FROM {table} WHERE owner_id = ?",
+            (owner_id,),
+        ).fetchall()
+        for row in rows:
+            source = dict(row)
+            record_key = str(source.get(key_column) or "").strip()
+            if not record_key:
+                continue
+            if record_type == "preference":
+                payload = {
+                    "pref_key": source.get("pref_key"),
+                    "pref_value": source.get("pref_value"),
+                    "updated_at_utc": source.get("updated_at_utc"),
+                }
+            elif record_type == "proposal_history":
+                payload = {
+                    "id": source.get("id"),
+                    "video_id": source.get("video_id"),
+                    "proposal_digest": source.get("proposal_digest"),
+                    "status": source.get("status"),
+                    "proposal": _decode_json(source.get("proposal_json"), {}),
+                    "feedback": source.get("feedback") or "",
+                    "updated_at": source.get("updated_at_utc"),
+                }
+            elif record_type == "production_pipeline":
+                payload = {
+                    "id": source.get("id"),
+                    "title": source.get("title"),
+                    "stage": source.get("stage"),
+                    "target_format": source.get("target_format"),
+                    "notes": source.get("notes") or "",
+                    "concepts": _decode_json(source.get("concepts_json"), []),
+                    "hook_text": source.get("hook_text") or "",
+                    "updated_at": source.get("updated_at_utc"),
+                }
+            elif record_type == "research_radar":
+                payload = {
+                    "id": source.get("id"),
+                    "title": source.get("title"),
+                    "source_url": source.get("source_url"),
+                    "category": source.get("category"),
+                    "source_date": source.get("source_date"),
+                    "retrieved_at_utc": source.get("retrieved_at_utc"),
+                    "channel_relevance": source.get("channel_relevance") or "",
+                    "discovered_date": source.get("discovered_date"),
+                    "summary": source.get("summary"),
+                    "video_angles": _decode_json(source.get("video_angles_json"), []),
+                    "status": source.get("status") or "active",
+                    "source_type": source.get("source_type") or "curated_reference",
+                    "is_live_ingested": bool(source.get("is_live_ingested")),
+                }
+            elif record_type == "daily_briefing":
+                if bool(source.get("is_demo")):
+                    continue
+                payload = {
+                    "id": source.get("id"),
+                    "channel_id": source.get("channel_id"),
+                    "run_date": source.get("run_date"),
+                    "status": source.get("status"),
+                    "created_at_utc": source.get("created_at_utc"),
+                    "briefing": _decode_json(source.get("briefing_json"), {}),
+                }
+            else:  # experiments
+                payload = {
+                    "id": source.get("id"),
+                    "video_id": source.get("video_id"),
+                    "video_title": source.get("video_title"),
+                    "proposal_digest": source.get("proposal_digest"),
+                    "applied_at_utc": source.get("applied_at_utc"),
+                    "baseline_metrics": _decode_json(source.get("baseline_metrics_json"), {}),
+                    "post_metrics": _decode_json(source.get("post_metrics_json"), {}),
+                    "hypothesis": source.get("hypothesis"),
+                    "outcome_notes": source.get("outcome_notes"),
+                }
+            created_at = (
+                source.get("created_at_utc")
+                or source.get("updated_at_utc")
+                or source.get("applied_at_utc")
+            )
+            result.append({
+                "record_type": record_type,
+                "record_key": record_key,
+                "payload": payload,
+                "created_at": created_at,
+                "updated_at": (
+                    source.get("updated_at_utc")
+                    or source.get("created_at_utc")
+                    or source.get("applied_at_utc")
+                ),
+            })
+    return result
+
+
+def sync_creator_memory_to_supabase(
+    owner_id: str,
+    secrets: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Idempotently backfill the verified owner's SQLite memory to Supabase.
+
+    Existing Supabase records win on conflict. The migration marker is written only
+    after every batch succeeds, so interrupted imports can be retried safely.
+    """
+    store = get_creator_memory_store(owner_id, secrets)
+    if store is None:
+        return {"available": False, "success": False, "reason": "Supabase is not configured for this owner."}
+    if not owner_id or owner_id in (DEFAULT_OWNER_ID, "demo", "demo_owner", "anonymous"):
+        return {"available": True, "success": False, "reason": "A verified owner is required."}
+
+    conn = get_db_connection()
+    try:
+        marker = conn.execute(
+            "SELECT meta_value FROM system_metadata WHERE meta_key = 'legacy_owner_claimed'"
+        ).fetchone()
+        claimed_owner = marker[0] if marker else None
+        if claimed_owner != owner_id:
+            return {
+                "available": True,
+                "success": False,
+                "reason": "SQLite legacy records have not been claimed by this verified owner.",
+            }
+
+        existing_sync = conn.execute(
+            "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_sync_complete'"
+        ).fetchone()
+        if existing_sync and existing_sync[0] == owner_id and store.is_backfilled(refresh=True):
+            return {"available": True, "success": True, "skipped": True, "counts": {}}
+
+        records = _creator_memory_records_from_sqlite(conn, owner_id)
+        counts: Dict[str, int] = {}
+        for item in records:
+            record_type = item["record_type"]
+            counts[record_type] = counts.get(record_type, 0) + 1
+        attempted = store.insert_records_ignoring_existing(records)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        store.upsert_record(
+            "migration",
+            store.BACKFILL_KEY,
+            {
+                "state": "completed",
+                "owner_key": store.owner_key,
+                "completed_at": now,
+                "record_count": len(records),
+                "attempted_count": attempted,
+                "counts_by_type": counts,
+                "source": "sqlite_creator_growth_memory",
+            },
+        )
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                VALUES ('creator_memory_sync_complete', ?, ?)
+                ON CONFLICT(meta_key) DO UPDATE SET
+                    meta_value=excluded.meta_value,
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (owner_id, now),
+            )
+        return {
+            "available": True,
+            "success": True,
+            "skipped": False,
+            "attempted": attempted,
+            "counts": counts,
+        }
+    except Exception as error:
+        logging.getLogger(__name__).exception("Creator memory backfill failed for verified owner.")
+        return {
+            "available": True,
+            "success": False,
+            "reason": f"{type(error).__name__}: {str(error)[:240]}",
+        }
+    finally:
+        conn.close()
+
+
+def _ready_creator_memory_store(owner_id: Optional[str]):
+    """Return the durable store only after the owner-scoped SQLite import is complete."""
+    try:
+        store = get_creator_memory_store(owner_id)
+        if store and store.is_backfilled():
+            return store
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Creator memory cloud store is unavailable; using local recovery data.",
+            exc_info=True,
+        )
+    return None
 
 
 # --- Daily Briefings Persistence ---
