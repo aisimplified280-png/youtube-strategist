@@ -137,8 +137,8 @@ def render_app():
     # Workspace navigation is persistent and lives above recent conversations.
     # Render only the selected workspace so unrelated API calls and UI components stay idle.
     workspace_options = [
-        "Overview",
         "Metadata Copilot",
+        "Overview",
         "Metadata Editor",
         "Comments Inbox",
         "Channel Strategist",
