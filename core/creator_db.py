@@ -833,18 +833,35 @@ def _ready_creator_memory_store(owner_id: Optional[str]):
         )
     return None
 
+def _creator_memory_timestamp_key(value: Any) -> tuple:
+    """Comparable UTC timestamp key for choosing the newest recovery/cloud copy."""
+    if not value:
+        return (0, "")
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return (1, parsed.timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return (0, str(value))
+
+
 def _read_remote_creator_records(
     owner_id: Optional[str],
     record_type: str,
     *,
     limit: int = 1000,
 ) -> Optional[list[dict]]:
-    """Read a creator record collection from Supabase, or return None for local fallback."""
+    """Merge cloud records with local recovery writes, preferring the newest copy.
+
+    This keeps local-only writes visible during a temporary Supabase outage, even
+    when the cloud already contains other records of the same type.
+    """
     remote = _ready_creator_memory_store(owner_id)
     if remote is None:
         return None
     try:
-        return remote.list_records(record_type, limit=limit)
+        remote_rows = remote.list_records(record_type, limit=max(1, min(int(limit), 1000)))
     except Exception:
         logging.getLogger(__name__).warning(
             "Creator memory read failed for %s; using local recovery data.",
@@ -852,6 +869,61 @@ def _read_remote_creator_records(
             exc_info=True,
         )
         return None
+
+    merged: Dict[str, dict] = {}
+    for row in remote_rows or []:
+        key = str(row.get("record_key") or "").strip()
+        if key:
+            merged[key] = row
+
+    oid = str(owner_id or "").strip()
+    if oid and oid not in (DEFAULT_OWNER_ID, "demo", "demo_owner", "anonymous"):
+        conn = None
+        try:
+            conn = get_db_connection()
+            local_rows = _creator_memory_records_from_sqlite(conn, oid)
+            for local_row in local_rows:
+                if local_row.get("record_type") != record_type:
+                    continue
+                key = str(local_row.get("record_key") or "").strip()
+                if not key:
+                    continue
+                cloud_row = merged.get(key)
+                local_time = _creator_memory_timestamp_key(
+                    local_row.get("updated_at") or local_row.get("created_at")
+                )
+                cloud_time = _creator_memory_timestamp_key(
+                    (cloud_row or {}).get("updated_at")
+                    or ((cloud_row or {}).get("payload") or {}).get("updated_at")
+                    or ((cloud_row or {}).get("payload") or {}).get("updated_at_utc")
+                )
+                if cloud_row is None or local_time > cloud_time:
+                    merged[key] = {
+                        "record_key": key,
+                        "payload": local_row.get("payload") or {},
+                        "created_at": local_row.get("created_at"),
+                        "updated_at": local_row.get("updated_at") or local_row.get("created_at"),
+                    }
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not merge local recovery records for %s.",
+                record_type,
+                exc_info=True,
+            )
+        finally:
+            if conn is not None:
+                conn.close()
+
+    rows = list(merged.values())
+    rows.sort(
+        key=lambda row: _creator_memory_timestamp_key(
+            row.get("updated_at")
+            or ((row.get("payload") or {}).get("updated_at"))
+            or ((row.get("payload") or {}).get("updated_at_utc"))
+        ),
+        reverse=True,
+    )
+    return rows[:max(1, min(int(limit), 1000))]
 
 
 def _write_remote_creator_record(
@@ -1003,20 +1075,14 @@ def get_creator_preferences(
 
     oid = owner_id or DEFAULT_OWNER_ID
     prefs: Dict[str, Any] = DEMO_CREATOR_PREFERENCES.copy()
-    remote = _ready_creator_memory_store(owner_id)
-    if remote is not None:
-        try:
-            for row in remote.list_records("preference", limit=1000):
-                payload = row.get("payload") or {}
-                key = payload.get("pref_key") or row.get("record_key")
-                if key:
-                    prefs[str(key)] = payload.get("pref_value", "")
-            return prefs
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Could not read remote creator preferences; using local recovery data.",
-                exc_info=True,
-            )
+    remote_rows = _read_remote_creator_records(owner_id, "preference", limit=1000)
+    if remote_rows is not None:
+        for row in remote_rows:
+            payload = row.get("payload") or {}
+            key = payload.get("pref_key") or row.get("record_key")
+            if key:
+                prefs[str(key)] = payload.get("pref_value", "")
+        return prefs
 
     conn = get_db_connection()
     try:
@@ -1147,28 +1213,25 @@ def get_recent_proposal_history(
         return [item.copy() for item in DEMO_PROPOSAL_HISTORY[:limit]]
 
     oid = owner_id or DEFAULT_OWNER_ID
-    remote = _ready_creator_memory_store(owner_id)
-    if remote is not None:
-        try:
-            rows = remote.list_records("proposal_history", limit=max(1, min(int(limit), 1000)))
-            items = []
-            for row in rows:
-                payload = row.get("payload") or {}
-                items.append({
-                    "id": payload.get("id", row.get("record_key")),
-                    "video_id": payload.get("video_id"),
-                    "proposal_digest": payload.get("proposal_digest"),
-                    "status": payload.get("status"),
-                    "proposal": payload.get("proposal") or {},
-                    "feedback": payload.get("feedback") or "",
-                    "updated_at": payload.get("updated_at") or row.get("updated_at"),
-                })
-            return items[:max(1, int(limit))]
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Could not read remote proposal history; using local recovery data.",
-                exc_info=True,
-            )
+    remote_rows = _read_remote_creator_records(
+        owner_id,
+        "proposal_history",
+        limit=max(1, min(int(limit), 1000)),
+    )
+    if remote_rows is not None:
+        items = []
+        for row in remote_rows:
+            payload = row.get("payload") or {}
+            items.append({
+                "id": payload.get("id", row.get("record_key")),
+                "video_id": payload.get("video_id"),
+                "proposal_digest": payload.get("proposal_digest"),
+                "status": payload.get("status"),
+                "proposal": payload.get("proposal") or {},
+                "feedback": payload.get("feedback") or "",
+                "updated_at": payload.get("updated_at") or row.get("updated_at"),
+            })
+        return items[:max(1, int(limit))]
 
     conn = get_db_connection()
     try:
