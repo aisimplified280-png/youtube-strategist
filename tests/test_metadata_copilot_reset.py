@@ -65,6 +65,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertIn('elif active_workspace == "Metadata Editor":', app_code)
         self.assertIn('if active_workspace == "Metadata Copilot":', app_code)
         self.assertIn('elif active_workspace == "Channel Strategist":', app_code)
+        self.assertIn('if active_workspace == "Metadata Copilot":\n        # Restore only populated conversations', app_code)
         self.assertIn("st.selectbox(", app_code, "Conversation history should use one compact recent-chat selector.")
         self.assertIn("_copilot_history_selector_{selected_id}", app_code)
         self.assertIn("list_conversations(limit=15)", app_code, "Only the first recent-chat page should load.")
