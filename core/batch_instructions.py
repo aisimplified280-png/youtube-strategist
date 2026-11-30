@@ -739,7 +739,7 @@ def parse_batch_instructions(
         gemini_fallback_models = (
             gemini_config.get("batch_fallback_models")
             or secrets.get("GEMINI_FALLBACK_MODELS")
-            or DEFAULT_BATCH_GEMINI_FALLBACKS
+            or []
         )
         if isinstance(gemini_fallback_models, str):
             gemini_fallback_models = [item.strip() for item in gemini_fallback_models.split(",") if item.strip()]
