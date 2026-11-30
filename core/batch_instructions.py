@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
+from core.llm import resolve_ai_profile
 import youtube_analytics_connector as connector
 from core.batch_metadata import VIDEO_ID_RE, parse_tags_cell, parse_video_reference
 
@@ -501,7 +502,7 @@ def _call_gemini_json(
     fallback_models: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     candidates = []
-    for candidate in [model or DEFAULT_BATCH_GEMINI_MODEL, *(fallback_models or DEFAULT_BATCH_GEMINI_FALLBACKS)]:
+    for candidate in [model or DEFAULT_BATCH_GEMINI_MODEL, *(fallback_models or [])]:
         candidate = str(candidate or "").strip()
         if candidate and candidate not in candidates and re.fullmatch(r"[A-Za-z0-9._-]+", candidate):
             candidates.append(candidate)
@@ -551,8 +552,10 @@ def _interpret_batch_instructions_with_ai(
     gemini_key: Optional[str] = None,
     gemini_model: Optional[str] = None,
     gemini_fallback_models: Optional[List[str]] = None,
+    routing_profile: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Prefer Groq for batch parsing; use the low-cost Gemini batch model if Groq fails."""
+    """Interpret instructions using the configured provider; never switch silently."""
+
     # JSON-encode the user's entire input instead of wrapping it in triple quotes.
     # User instructions may themselves contain triple-quoted descriptions, JSON,
     # markdown fences, or arbitrary punctuation; a JSON string keeps those as data.
@@ -600,18 +603,51 @@ Parsing rules:
 10. Return a complete plan for every referenced video.
 """
 
-    if groq_key:
-        try:
-            return _call_groq_json(groq_key, groq_model, prompt)
-        except Exception:
-            pass
+    if routing_profile is None:
+        # Direct callers still default to Gemini. Supplying a Groq key alone
+        # must never switch the selected provider.
+        routing_profile = resolve_ai_profile({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": bool(gemini_fallback_models),
+                "allow_cross_provider_fallback": False,
+            },
+            "gemini": {
+                "api_key": gemini_key or "",
+                "batch_model": gemini_model or DEFAULT_BATCH_GEMINI_MODEL,
+                "batch_fallback_models": gemini_fallback_models or [],
+            },
+            "groq": {"api_key": groq_key or "", "model": groq_model or DEFAULT_GROQ_MODEL},
+        }, task="batch_parser")
 
-    if gemini_key:
+    provider_order = [routing_profile["provider"]]
+    if routing_profile.get("allow_cross_provider_fallback"):
+        provider_order.append("groq" if provider_order[0] == "gemini" else "gemini")
+    failures = []
+    for provider_name in provider_order:
         try:
-            return _call_gemini_json(gemini_key, gemini_model, prompt, gemini_fallback_models)
-        except Exception:
-            pass
-
+            if provider_name == "gemini":
+                if not routing_profile.get("gemini_key"):
+                    failures.append("Gemini: no API key configured")
+                    continue
+                return _call_gemini_json(
+                    routing_profile["gemini_key"],
+                    routing_profile["gemini_model"],
+                    prompt,
+                    routing_profile.get("gemini_fallbacks") or [],
+                )
+            if not routing_profile.get("groq_key"):
+                failures.append("Groq: no API key configured")
+                continue
+            return _call_groq_json(
+                routing_profile["groq_key"],
+                routing_profile["groq_model"],
+                prompt,
+            )
+        except Exception as error:
+            failures.append(f"{provider_name}: {type(error).__name__}")
+            if not routing_profile.get("allow_cross_provider_fallback"):
+                break
     return None
 
 
@@ -676,7 +712,7 @@ def parse_batch_instructions(
         )
 
     channel_videos = channel_videos or []
-    gemini_fallback_models = DEFAULT_BATCH_GEMINI_FALLBACKS
+    gemini_fallback_models = []
     if secrets:
         groq_section = secrets.get("groq") or secrets.get("chatgroq") or {}
         gemini_section = secrets.get("gemini", {})
@@ -711,11 +747,49 @@ def parse_batch_instructions(
     # 1. First, extract ALL direct video references appearing in the text
     all_refs = extract_video_references_from_text(text)
 
-    # 2. Try structured AI interpretation if credentials are provided
+    # Build one routing profile from the app's explicit policy and the selected task settings.
+    # Top-level legacy credentials are accepted, but do not override the Gemini default.
+    route_config = {
+        "ai": dict(secrets.get("ai") or {}) if isinstance(secrets, Mapping) else {},
+        "gemini": dict((secrets.get("gemini") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("gemini"), Mapping) else {}),
+        "groq": dict((secrets.get("groq") or secrets.get("chatgroq") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("groq") or secrets.get("chatgroq") or {}, Mapping) else {}),
+    }
+    if gemini_key:
+        route_config["gemini"]["api_key"] = gemini_key
+    if gemini_model:
+        route_config["gemini"]["batch_model"] = gemini_model
+    if gemini_fallback_models:
+        route_config["gemini"]["batch_fallback_models"] = gemini_fallback_models
+    if groq_key:
+        route_config["groq"]["api_key"] = groq_key
+    if groq_model:
+        route_config["groq"]["model"] = groq_model
+    try:
+        routing_profile = resolve_ai_profile(route_config, task="batch_parser")
+    except ValueError:
+        routing_profile = None
+
+    # 2. Try only the selected provider unless explicit fallback policy enables another.
     ai_plan = None
-    if groq_key or gemini_key:
+    selected_key = (
+        routing_profile.get("gemini_key") if routing_profile and routing_profile["provider"] == "gemini"
+        else routing_profile.get("groq_key") if routing_profile else None
+    )
+    fallback_key = (
+        routing_profile.get("groq_key") if routing_profile and routing_profile["provider"] == "gemini"
+        else routing_profile.get("gemini_key") if routing_profile else None
+    )
+    if selected_key or (routing_profile and routing_profile.get("allow_cross_provider_fallback") and fallback_key):
         candidate_plan = _interpret_batch_instructions_with_ai(
-            text, groq_key=groq_key, groq_model=groq_model, gemini_key=gemini_key, gemini_model=gemini_model, gemini_fallback_models=gemini_fallback_models
+            text,
+            groq_key=groq_key,
+            groq_model=groq_model,
+            gemini_key=gemini_key,
+            gemini_model=gemini_model,
+            gemini_fallback_models=(
+                routing_profile.get("gemini_fallbacks", []) if routing_profile else []
+            ),
+            routing_profile=routing_profile,
         )
         if candidate_plan:
             is_valid, _ = validate_batch_instructions_schema(candidate_plan)
