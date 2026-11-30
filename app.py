@@ -24,6 +24,7 @@ from strategist_chat import render_copilot_chat
 from ui.strategy_activity import render_strategy_activity
 from ui.metadata_editor import render_metadata_editor
 from ui.comments_inbox import render_comments_inbox
+from ui.creator_overview import render_creator_overview
 
 
 def _read_secrets_safe():
@@ -136,6 +137,7 @@ def render_app():
     # Workspace navigation is persistent and lives above recent conversations.
     # Render only the selected workspace so unrelated API calls and UI components stay idle.
     workspace_options = [
+        "Overview",
         "Metadata Copilot",
         "Metadata Editor",
         "Comments Inbox",
@@ -476,7 +478,9 @@ def render_app():
 
     # Dispatch exactly one workspace body per rerun.
     # Workspace selection is rendered in the sidebar before client initialization.
-    if active_workspace == "Metadata Copilot":
+    if active_workspace == "Overview":
+        render_creator_overview(persistent_store)
+    elif active_workspace == "Metadata Copilot":
         render_copilot_chat(
             youtube=youtube,
             secrets=secrets,
