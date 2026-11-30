@@ -23,6 +23,7 @@ from core.channel_strategy_agent import (
     evaluate_autonomous_policy,
     generate_strategy_report,
 )
+from core.llm import resolve_ai_profile
 from core.persistent_store import SupabasePersistentStore
 from core.strategy_learning import (
     format_learning_feedback_for_prompt,
@@ -1001,12 +1002,24 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             snapshot = _inject_targeted_video_evidence(
                 snapshot, youtube, OWNER_CHANNEL_ID, target_video_id
             )
-        model = os.getenv("GEMINI_MODEL", DEFAULT_STRATEGY_MODEL).strip()
-        fallback_models = [
-            value.strip() for value in os.getenv(
-                "GEMINI_FALLBACK_MODELS", ",".join(DEFAULT_STRATEGY_FALLBACKS)
-            ).split(",") if value.strip()
-        ]
+        ai_policy = {
+            "provider": os.getenv("AI_PROVIDER", "gemini"),
+            "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "false"),
+            "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "false"),
+        }
+        route_profile = resolve_ai_profile(
+            {
+                "ai": ai_policy,
+                "gemini": {"api_key": gemini_key},
+                "GEMINI_MODEL": os.getenv("GEMINI_MODEL", DEFAULT_STRATEGY_MODEL),
+                "GEMINI_FALLBACK_MODELS": os.getenv("GEMINI_FALLBACK_MODELS", ""),
+            },
+            task="channel_strategy",
+        )
+        if route_profile["provider"] != "gemini":
+            raise RuntimeError("The channel strategist currently supports the Gemini provider only.")
+        model = route_profile["gemini_model"]
+        fallback_models = route_profile["gemini_fallbacks"]
         strategy_report = {}
         model_used = "deterministic"
         analysis_error = None
