@@ -282,6 +282,40 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
         finally:
             conn.close()
 
+
+    def test_reconciliation_updates_existing_cloud_record_when_local_recovery_is_newer(self):
+        save_pipeline_item(
+            "recovery-idea",
+            "Updated from local recovery",
+            "recording",
+            owner_id="verified-owner",
+        )
+        self.assertTrue(claim_legacy_owner_records("verified-owner")["success"])
+        creator_db._mark_creator_memory_sync_pending()
+
+        remote = _FakeMemoryStore(ready=True)
+        remote.remote_records[("production_pipeline", "recovery-idea")] = {
+            "record_key": "recovery-idea",
+            "updated_at": "2000-01-01T00:00:00+00:00",
+            "payload": {
+                "id": "recovery-idea",
+                "title": "Old cloud value",
+                "stage": "idea",
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            },
+        }
+        with patch.object(creator_db, "get_creator_memory_store", return_value=remote):
+            result = creator_db.sync_creator_memory_to_supabase("verified-owner")
+
+        self.assertTrue(result["success"], result)
+        repairs = [
+            item for item in remote.upserts
+            if item[0] == "production_pipeline" and item[1] == "recovery-idea"
+        ]
+        self.assertTrue(repairs)
+        self.assertEqual(repairs[-1][2]["title"], "Updated from local recovery")
+        self.assertEqual(repairs[-1][2]["stage"], "recording")
+
     def test_demo_mode_never_uses_supabase_creator_memory(self):
         with patch.object(
             creator_db, "get_creator_memory_store",
