@@ -14,7 +14,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 from core.auth import verify_owner_access
-from core.creator_db import claim_legacy_owner_records
+from core.creator_db import claim_legacy_owner_records, sync_creator_memory_to_supabase
 from core.oauth import test_or_refresh_credentials, build_flow, YOUTUBE_SCOPES, MEMORY_SCOPES, get_auth_url
 from ui.theme import inject_theme
 import oauth_token_store
@@ -133,6 +133,27 @@ def render_app():
         except Exception:
             # Retry on a later run if the migration call failed.
             pass
+
+    memory_sync_key = f"_creator_memory_synced_{subject}"
+    if authorized and subject and not st.session_state.get(memory_sync_key):
+        sync_result = sync_creator_memory_to_supabase(subject, secrets=secrets)
+        if not sync_result.get("available"):
+            # Local-only mode remains supported when Supabase is not configured.
+            st.session_state[memory_sync_key] = True
+        elif sync_result.get("success"):
+            st.session_state[memory_sync_key] = True
+            if not sync_result.get("skipped") and sync_result.get("attempted", 0):
+                st.toast(
+                    f"Creator memory backed up to Supabase ({sync_result['attempted']} records).",
+                    icon="☁️",
+                )
+        else:
+            st.session_state[memory_sync_key] = True
+            st.warning(
+                "Creator memory is still available in its local recovery database, but the "
+                f"Supabase backup did not finish: {sync_result.get('reason', 'unknown error')}. "
+                "It will retry in a new app session."
+            )
 
     # Workspace navigation is persistent and lives above recent conversations.
     # Render only the selected workspace so unrelated API calls and UI components stay idle.

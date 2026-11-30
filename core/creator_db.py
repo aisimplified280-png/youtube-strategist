@@ -15,7 +15,11 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
+import logging
+
+from core.supabase_creator_memory import get_creator_memory_store
 
 from core.demo_data import (
     DEMO_CREATOR_PREFERENCES,
@@ -492,6 +496,331 @@ def release_briefing_lock(lock_key: str = "daily_briefing_lock", owner_token: st
         conn.close()
 
 
+
+
+
+def _decode_json(value: Any, default: Any):
+    if value in (None, ""):
+        return default
+    try:
+        return json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return default
+
+
+def _get_creator_memory_instance_id(conn: sqlite3.Connection) -> str:
+    """Stable ID for this local SQLite file; protects cloud keys after container resets."""
+    row = conn.execute(
+        "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_instance_id'"
+    ).fetchone()
+    if row and row[0]:
+        return str(row[0])
+    instance_id = uuid.uuid4().hex
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+            VALUES ('creator_memory_instance_id', ?, ?)
+            ON CONFLICT(meta_key) DO NOTHING
+            """,
+            (instance_id, now),
+        )
+    row = conn.execute(
+        "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_instance_id'"
+    ).fetchone()
+    return str(row[0]) if row and row[0] else instance_id
+
+
+def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str) -> list[dict]:
+    """Export durable owner records. Ephemeral briefing locks are intentionally excluded."""
+    conn.row_factory = sqlite3.Row
+    local_instance_id = _get_creator_memory_instance_id(conn)
+    specs = (
+        ("preference", "creator_preferences", "pref_key"),
+        ("proposal_history", "proposal_history", "id"),
+        ("production_pipeline", "production_pipeline", "id"),
+        ("research_radar", "research_radar", "id"),
+        ("daily_briefing", "daily_briefings", "id"),
+        ("experiment", "experiments", "id"),
+    )
+    result: list[dict] = []
+    for record_type, table, key_column in specs:
+        rows = conn.execute(
+            f"SELECT * FROM {table} WHERE owner_id = ?",
+            (owner_id,),
+        ).fetchall()
+        for row in rows:
+            source = dict(row)
+            record_key = str(source.get(key_column) or "").strip()
+            if not record_key:
+                continue
+            if record_type == "proposal_history":
+                # SQLite integer IDs can restart after an ephemeral container reset.
+                record_key = f"{local_instance_id}:{record_key}"
+            if record_type == "preference":
+                payload = {
+                    "pref_key": source.get("pref_key"),
+                    "pref_value": source.get("pref_value"),
+                    "updated_at_utc": source.get("updated_at_utc"),
+                }
+            elif record_type == "proposal_history":
+                payload = {
+                    "id": source.get("id"),
+                    "video_id": source.get("video_id"),
+                    "proposal_digest": source.get("proposal_digest"),
+                    "status": source.get("status"),
+                    "proposal": _decode_json(source.get("proposal_json"), {}),
+                    "feedback": source.get("feedback") or "",
+                    "updated_at": source.get("updated_at_utc"),
+                }
+            elif record_type == "production_pipeline":
+                payload = {
+                    "id": source.get("id"),
+                    "title": source.get("title"),
+                    "stage": source.get("stage"),
+                    "target_format": source.get("target_format"),
+                    "notes": source.get("notes") or "",
+                    "concepts": _decode_json(source.get("concepts_json"), []),
+                    "hook_text": source.get("hook_text") or "",
+                    "updated_at": source.get("updated_at_utc"),
+                }
+            elif record_type == "research_radar":
+                payload = {
+                    "id": source.get("id"),
+                    "title": source.get("title"),
+                    "source_url": source.get("source_url"),
+                    "category": source.get("category"),
+                    "source_date": source.get("source_date"),
+                    "retrieved_at_utc": source.get("retrieved_at_utc"),
+                    "channel_relevance": source.get("channel_relevance") or "",
+                    "discovered_date": source.get("discovered_date"),
+                    "summary": source.get("summary"),
+                    "video_angles": _decode_json(source.get("video_angles_json"), []),
+                    "status": source.get("status") or "active",
+                    "source_type": source.get("source_type") or "curated_reference",
+                    "is_live_ingested": bool(source.get("is_live_ingested")),
+                }
+            elif record_type == "daily_briefing":
+                if bool(source.get("is_demo")):
+                    continue
+                payload = {
+                    "id": source.get("id"),
+                    "channel_id": source.get("channel_id"),
+                    "run_date": source.get("run_date"),
+                    "status": source.get("status"),
+                    "created_at_utc": source.get("created_at_utc"),
+                    "briefing": _decode_json(source.get("briefing_json"), {}),
+                }
+            else:  # experiments
+                payload = {
+                    "id": source.get("id"),
+                    "video_id": source.get("video_id"),
+                    "video_title": source.get("video_title"),
+                    "proposal_digest": source.get("proposal_digest"),
+                    "applied_at_utc": source.get("applied_at_utc"),
+                    "baseline_metrics": _decode_json(source.get("baseline_metrics_json"), {}),
+                    "post_metrics": _decode_json(source.get("post_metrics_json"), {}),
+                    "hypothesis": source.get("hypothesis"),
+                    "outcome_notes": source.get("outcome_notes"),
+                }
+            created_at = (
+                source.get("created_at_utc")
+                or source.get("updated_at_utc")
+                or source.get("applied_at_utc")
+            )
+            result.append({
+                "record_type": record_type,
+                "record_key": record_key,
+                "payload": payload,
+                "created_at": created_at,
+                "updated_at": (
+                    source.get("updated_at_utc")
+                    or source.get("created_at_utc")
+                    or source.get("applied_at_utc")
+                ),
+            })
+    return result
+
+
+def sync_creator_memory_to_supabase(
+    owner_id: str,
+    secrets: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Idempotently backfill the verified owner's SQLite memory to Supabase.
+
+    Existing Supabase records win on conflict. The migration marker is written only
+    after every batch succeeds, so interrupted imports can be retried safely.
+    """
+    store = get_creator_memory_store(owner_id, secrets)
+    if store is None:
+        return {"available": False, "success": False, "reason": "Supabase is not configured for this owner."}
+    if not owner_id or owner_id in (DEFAULT_OWNER_ID, "demo", "demo_owner", "anonymous"):
+        return {"available": True, "success": False, "reason": "A verified owner is required."}
+
+    conn = get_db_connection()
+    try:
+        marker = conn.execute(
+            "SELECT meta_value FROM system_metadata WHERE meta_key = 'legacy_owner_claimed'"
+        ).fetchone()
+        claimed_owner = marker[0] if marker else None
+        if claimed_owner != owner_id:
+            return {
+                "available": True,
+                "success": False,
+                "reason": "SQLite legacy records have not been claimed by this verified owner.",
+            }
+
+        existing_sync = conn.execute(
+            "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_sync_complete'"
+        ).fetchone()
+        pending_sync = conn.execute(
+            "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_sync_pending'"
+        ).fetchone()
+        is_ready = store.is_backfilled(refresh=True)
+        if existing_sync and existing_sync[0] == owner_id and is_ready and not (pending_sync and pending_sync[0] == "1"):
+            return {"available": True, "success": True, "skipped": True, "counts": {}}
+
+        records = _creator_memory_records_from_sqlite(conn, owner_id)
+        counts: Dict[str, int] = {}
+        for item in records:
+            record_type = item["record_type"]
+            counts[record_type] = counts.get(record_type, 0) + 1
+
+        if is_ready:
+            # Repair writes that were saved to local recovery storage during a brief
+            # cloud outage. Existing remote rows are never overwritten by the bulk import.
+            remote_preferences = {
+                row.get("record_key"): row
+                for row in store.list_records("preference", limit=1000)
+            }
+            repaired_preferences = 0
+            missing_records = []
+            for item in records:
+                if item["record_type"] == "preference":
+                    remote = remote_preferences.get(item["record_key"])
+                    local_value = str((item.get("payload") or {}).get("updated_at_utc") or "")
+                    remote_payload = (remote or {}).get("payload") or {}
+                    remote_value = str(remote_payload.get("updated_at_utc") or "")
+                    if not remote or local_value > remote_value:
+                        store.upsert_record("preference", item["record_key"], item["payload"])
+                        repaired_preferences += 1
+                else:
+                    missing_records.append(item)
+            attempted = store.insert_records_ignoring_existing(missing_records)
+            attempted += repaired_preferences
+        else:
+            attempted = store.insert_records_ignoring_existing(records)
+
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if not is_ready:
+            store.upsert_record(
+                "migration",
+                store.BACKFILL_KEY,
+                {
+                    "state": "completed",
+                    "owner_key": store.owner_key,
+                    "completed_at": now,
+                    "record_count": len(records),
+                    "attempted_count": attempted,
+                    "counts_by_type": counts,
+                    "source": "sqlite_creator_growth_memory",
+                },
+            )
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                VALUES ('creator_memory_sync_complete', ?, ?)
+                ON CONFLICT(meta_key) DO UPDATE SET
+                    meta_value=excluded.meta_value,
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (owner_id, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                VALUES ('creator_memory_sync_pending', '0', ?)
+                ON CONFLICT(meta_key) DO UPDATE SET
+                    meta_value='0',
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (now,),
+            )
+        return {
+            "available": True,
+            "success": True,
+            "skipped": False,
+            "attempted": attempted,
+            "counts": counts,
+        }
+    except Exception as error:
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                    VALUES ('creator_memory_sync_pending', '1', ?)
+                    ON CONFLICT(meta_key) DO UPDATE SET
+                        meta_value='1',
+                        updated_at_utc=excluded.updated_at_utc
+                    """,
+                    (datetime.datetime.now(datetime.timezone.utc).isoformat(),),
+                )
+        except Exception:
+            pass
+        logging.getLogger(__name__).exception("Creator memory backfill failed for verified owner.")
+        return {
+            "available": True,
+            "success": False,
+            "reason": f"{type(error).__name__}: {str(error)[:240]}",
+        }
+    finally:
+        conn.close()
+
+
+def _mark_creator_memory_sync_pending() -> None:
+    """Flag a successful local recovery write for retry on the next app visit."""
+    try:
+        conn = get_db_connection()
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                VALUES ('creator_memory_sync_pending', '1', ?)
+                ON CONFLICT(meta_key) DO UPDATE SET
+                    meta_value='1',
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (datetime.datetime.now(datetime.timezone.utc).isoformat(),),
+            )
+        conn.close()
+    except Exception:
+        logging.getLogger(__name__).warning("Could not mark creator-memory cloud sync for retry.", exc_info=True)
+
+
+def _ready_creator_memory_store(owner_id: Optional[str]):
+    """Return the durable store only after the owner-scoped SQLite import is complete."""
+    try:
+        store = get_creator_memory_store(owner_id)
+        if store is None:
+            return None
+        if store.is_backfilled():
+            return store
+        # The app will retry a not-yet-complete import on a later session.
+        _mark_creator_memory_sync_pending()
+    except Exception:
+        # Keep the local write as recovery, but remember that it may not have
+        # reached Supabase so the next app session retries reconciliation.
+        _mark_creator_memory_sync_pending()
+        logging.getLogger(__name__).warning(
+            "Creator memory cloud store is unavailable; using local recovery data.",
+            exc_info=True,
+        )
+    return None
+
+
 # --- Daily Briefings Persistence ---
 
 def get_latest_daily_briefing(
@@ -586,8 +915,23 @@ def get_creator_preferences(
         return DEMO_CREATOR_PREFERENCES.copy()
 
     oid = owner_id or DEFAULT_OWNER_ID
-    conn = get_db_connection()
     prefs: Dict[str, Any] = DEMO_CREATOR_PREFERENCES.copy()
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            for row in remote.list_records("preference", limit=1000):
+                payload = row.get("payload") or {}
+                key = payload.get("pref_key") or row.get("record_key")
+                if key:
+                    prefs[str(key)] = payload.get("pref_value", "")
+            return prefs
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not read remote creator preferences; using local recovery data.",
+                exc_info=True,
+            )
+
+    conn = get_db_connection()
     try:
         cur = conn.cursor()
         cur.execute("SELECT pref_key, pref_value FROM creator_preferences WHERE owner_id = ?", (oid,))
@@ -629,6 +973,20 @@ def set_creator_preference(
     finally:
         conn.close()
 
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            remote.upsert_record(
+                "preference",
+                key,
+                {"pref_key": key, "pref_value": value, "updated_at_utc": now_utc},
+            )
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Creator preference saved locally but cloud sync failed."
+            )
+            _mark_creator_memory_sync_pending()
+
 
 # --- Proposal History (Accepted/Declined Tracking) ---
 
@@ -653,15 +1011,40 @@ def record_proposal_decision(
     now_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
     try:
         with conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO proposal_history (owner_id, video_id, proposal_digest, status, proposal_json, feedback, updated_at_utc)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (oid, video_id, proposal_digest, status, json.dumps(proposal_dict), feedback, now_utc)
             )
+            record_id = str(cursor.lastrowid)
+            local_instance_id = _get_creator_memory_instance_id(conn)
     finally:
         conn.close()
+
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            remote.upsert_record(
+                "proposal_history",
+                f"{local_instance_id}:{record_id}",
+                {
+                    "id": int(record_id),
+                    "local_database_instance_id": local_instance_id,
+                    "video_id": video_id,
+                    "proposal_digest": proposal_digest,
+                    "status": status,
+                    "proposal": proposal_dict or {},
+                    "feedback": feedback or "",
+                    "updated_at": now_utc,
+                },
+            )
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Proposal decision saved locally but cloud sync failed."
+            )
+            _mark_creator_memory_sync_pending()
 
 
 def get_recent_proposal_history(
@@ -677,6 +1060,29 @@ def get_recent_proposal_history(
         return [item.copy() for item in DEMO_PROPOSAL_HISTORY[:limit]]
 
     oid = owner_id or DEFAULT_OWNER_ID
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            rows = remote.list_records("proposal_history", limit=max(1, min(int(limit), 1000)))
+            items = []
+            for row in rows:
+                payload = row.get("payload") or {}
+                items.append({
+                    "id": payload.get("id", row.get("record_key")),
+                    "video_id": payload.get("video_id"),
+                    "proposal_digest": payload.get("proposal_digest"),
+                    "status": payload.get("status"),
+                    "proposal": payload.get("proposal") or {},
+                    "feedback": payload.get("feedback") or "",
+                    "updated_at": payload.get("updated_at") or row.get("updated_at"),
+                })
+            return items[:max(1, int(limit))]
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not read remote proposal history; using local recovery data.",
+                exc_info=True,
+            )
+
     conn = get_db_connection()
     try:
         cur = conn.cursor()
