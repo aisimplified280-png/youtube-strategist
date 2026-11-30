@@ -18,8 +18,8 @@ import youtube_dashboard
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
-# This order is based on direct generateContent + structured-JSON probes
-# performed against the owner's API key. Keep the alias as a late fallback.
+# Candidate fallback IDs are retained for explicit owner opt-in only.
+# Normal scheduled runs use one configured model and do not switch implicitly.
 DEFAULT_STRATEGY_MODEL = "gemini-3.6-flash"
 DEFAULT_STRATEGY_FALLBACKS = (
     "gemini-3.5-flash-lite",
