@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import streamlit as st
+
+from core.comments.youtube_comments import MAX_PENDING_REPLY_AGE_DAYS
 
 
 _OVERVIEW_TTL_SECONDS = 30
@@ -32,7 +35,11 @@ def fetch_overview_snapshot(store) -> dict[str, Any]:
             status="pending_review", limit=_OVERVIEW_PAGE_SIZE, include_metadata=False
         )),
         ("comment_drafts", lambda: store.list_comment_reply_drafts(
-            status="pending_review", limit=_OVERVIEW_PAGE_SIZE
+            status="pending_review",
+            limit=_OVERVIEW_PAGE_SIZE,
+            created_after=(
+                datetime.now(timezone.utc) - timedelta(days=MAX_PENDING_REPLY_AGE_DAYS)
+            ).isoformat(),
         )),
     )
     for key, operation in operations:
