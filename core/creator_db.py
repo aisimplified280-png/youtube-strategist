@@ -628,6 +628,7 @@ def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str)
                 source.get("created_at_utc")
                 or source.get("updated_at_utc")
                 or source.get("applied_at_utc")
+                or source.get("retrieved_at_utc")
             )
             result.append({
                 "record_type": record_type,
@@ -638,6 +639,7 @@ def _creator_memory_records_from_sqlite(conn: sqlite3.Connection, owner_id: str)
                     source.get("updated_at_utc")
                     or source.get("created_at_utc")
                     or source.get("applied_at_utc")
+                    or source.get("retrieved_at_utc")
                 ),
             })
     return result
