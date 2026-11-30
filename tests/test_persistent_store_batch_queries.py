@@ -213,8 +213,13 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
             "core.persistent_store.requests.request",
             return_value=self._response(),
         ) as request:
-            self.store.list_comment_reply_drafts(status="pending_review", limit=20)
-        selected = request.call_args.kwargs["params"]["select"]
+            self.store.list_comment_reply_drafts(
+                status="pending_review", limit=20, created_after="2026-11-23T00:00:00+00:00"
+            )
+        params = request.call_args.kwargs["params"]
+        selected = params["select"]
+        self.assertEqual(params["created_at"], "gte.2026-11-23T00:00:00+00:00")
+        self.assertIn("created_at", selected)
         self.assertIn("can_reply", selected)
         self.assertIn("comment_text_snapshot", selected)
         self.assertIn("published_comment_id", selected)
