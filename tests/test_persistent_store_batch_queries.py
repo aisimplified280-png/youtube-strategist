@@ -21,7 +21,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_list_jobs_uses_compact_status_projection(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_jobs()
@@ -35,7 +35,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["params"]["limit"], "3")
 
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_jobs(limit=3, before="2026-11-18T10:00:00Z")
@@ -43,7 +43,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_conversation_list_uses_recent_page_and_cursor(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_conversations()
@@ -54,7 +54,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         self.assertIn("last_message_at", params["select"])
 
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_conversations(limit=15, before="2026-11-18T10:00:00Z")
@@ -65,7 +65,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_append_message_updates_last_message_timestamp(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             side_effect=[self._response([{"id": "message-1"}]), self._response()],
         ) as request:
             self.store.append_message("conversation-1", "user", "Hello")
@@ -80,7 +80,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
             {"id": "old", "created_at": "2026-11-18T10:01:00Z"},
         ]
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(rows),
         ) as request:
             messages = self.store.load_messages("conversation-1", limit=50)
@@ -92,7 +92,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
     def test_create_metadata_editor_audit_is_owner_scoped(self):
         created = {"id": "audit-1", "status": "pending_review"}
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response([created]),
         ) as request:
             result = self.store.create_metadata_editor_audit({
@@ -112,7 +112,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_metadata_editor_review_projection_can_include_full_before_after_payload(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_metadata_editor_audits(status="pending_review", include_metadata=True, limit=25)
@@ -123,7 +123,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_metadata_editor_claim_is_atomic_and_owner_scoped(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response([{"id": "audit-1", "status": "publishing"}]),
         ) as request:
             result = self.store.claim_metadata_editor_audit("audit-1")
@@ -135,14 +135,14 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_metadata_editor_audit_reads_and_updates_are_owner_scoped(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response([{"id": "audit-1"}]),
         ) as request:
             self.store.get_metadata_editor_audit("audit-1")
         self.assertEqual(request.call_args.kwargs["params"]["owner_key"], f"eq.{self.store.owner_key}")
 
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response([{"id": "audit-1"}]),
         ) as request:
             self.store.update_metadata_editor_audit("audit-1", {
@@ -158,7 +158,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_metadata_editor_audit_list_uses_compact_projection_and_limit(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_metadata_editor_audits(status="pending_review", limit=10)
@@ -171,7 +171,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
     def test_comment_reply_draft_create_is_owner_scoped(self):
         created = {"id": "reply-draft-1", "status": "pending_review"}
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             side_effect=[self._response(), self._response([created])],
         ) as request:
             result = self.store.create_comment_reply_draft({
@@ -193,7 +193,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         active = {"id": "reply-draft-1", "status": "approved"}
         updated = {"id": "reply-draft-1", "status": "pending_review"}
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             side_effect=[self._response([active]), self._response([updated])],
         ) as request:
             result = self.store.create_comment_reply_draft({
@@ -210,7 +210,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_pending_comment_reply_projection_includes_can_reply_without_large_payloads(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.list_comment_reply_drafts(
@@ -231,7 +231,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
             active = {"id": "reply-draft-1", "status": status}
             with self.subTest(status=status):
                 with patch(
-                    "core.persistent_store.requests.request",
+                    "core.persistent_store.requests.Session.request",
                     return_value=self._response([active]),
                 ) as request:
                     with self.assertRaisesRegex(PersistentStoreError, "Verify it in YouTube Studio"):
@@ -244,7 +244,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_comment_reply_claim_is_atomic_and_owner_scoped(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response([{"id": "reply-draft-1", "status": "publishing"}]),
         ) as request:
             result = self.store.claim_comment_reply_draft("reply-draft-1")
@@ -256,7 +256,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
 
     def test_get_job_rows_uses_only_review_fields(self):
         with patch(
-            "core.persistent_store.requests.request",
+            "core.persistent_store.requests.Session.request",
             return_value=self._response(),
         ) as request:
             self.store.get_job_rows("job-123")
