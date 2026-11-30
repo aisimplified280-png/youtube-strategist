@@ -116,17 +116,13 @@ class SupabasePersistentStore:
     def append_message(self, conversation_id: str, role: str, content: str, metadata=None):
         if role not in {"user", "assistant", "system"}:
             raise ValueError("Unsupported chat message role.")
+        # The deployed AFTER INSERT trigger on copilot_messages updates both
+        # last_message_at and updated_at on the owner-matched conversation.
+        # Avoid a second REST request; the database trigger is authoritative.
         rows = self._request("POST", "copilot_messages", payload={
             "conversation_id": conversation_id, "owner_key": self.owner_key,
             "role": role, "content": str(content), "metadata": metadata or {},
         }, prefer="return=representation")
-        message_time = datetime.now(timezone.utc).isoformat()
-        self._request("PATCH", "copilot_conversations", params={
-            "id": f"eq.{conversation_id}", "owner_key": f"eq.{self.owner_key}",
-        }, payload={
-            "updated_at": message_time,
-            "last_message_at": message_time,
-        }, prefer="return=minimal")
         return rows[0] if rows else None
 
     def enqueue_batch(self, conversation_id: Optional[str], instruction: str,
