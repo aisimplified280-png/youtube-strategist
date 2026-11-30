@@ -328,7 +328,7 @@ class TestBatchTextInterpretation(unittest.TestCase):
             "_interpret_batch_instructions_with_ai",
             return_value=ai_plan,
         ):
-            plan = batch_instructions.parse_batch_instructions(text, groq_key="test-key")
+            plan = batch_instructions.parse_batch_instructions(text, gemini_key="test-key")
 
         self.assertEqual(plan["total_identified"], 4)
         for row, (_, title) in zip(plan["videos"], videos):
@@ -907,7 +907,6 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         mock_groq.assert_called_once()
 
     @patch("core.batch_instructions._call_gemini_json")
-    @patch("core.batch_instructions._call_gemini_json")
     @patch("core.batch_instructions._call_groq_json")
     def test_batch_instruction_parser_uses_gemini_by_default(self, mock_groq, mock_gemini):
         plan = {"videos": [], "shared_instructions": ""}
@@ -922,7 +921,10 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         )
 
         self.assertEqual(result, plan)
-        mock_gemini.assert_called_once_with("gemini-key", "gemini-3.5-flash-lite", prompt=mock_gemini.call_args.kwargs.get("prompt", mock_gemini.call_args.args[2]), fallback_models=[])
+        mock_gemini.assert_called_once()
+        self.assertEqual(mock_gemini.call_args.args[0], "gemini-key")
+        self.assertEqual(mock_gemini.call_args.args[1], "gemini-3.5-flash-lite")
+        self.assertEqual(mock_gemini.call_args.args[3], [])
         mock_groq.assert_not_called()
 
     @patch("core.batch_instructions._call_gemini_json")
