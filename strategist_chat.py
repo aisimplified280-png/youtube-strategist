@@ -342,7 +342,7 @@ def _extract_json(text: Any) -> Dict[str, Any]:
 
 
 def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None):
-    """Execute Gemini generation with configured fallbacks."""
+    """Execute Gemini generation with only the supplied, policy-approved model list."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("Add [gemini].api_key to Streamlit Secrets to enable Gemini.")
 
@@ -396,7 +396,7 @@ def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None
 
 
 def _groq_generate(api_key: str, model: str, prompt: str, fallback_models=None):
-    """Call Groq OpenAI-compatible chat endpoint with fallbacks."""
+    """Call Groq only when selected, with only policy-approved fallback models."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("Add [groq].api_key to Streamlit Secrets to enable Groq.")
     candidates = []
