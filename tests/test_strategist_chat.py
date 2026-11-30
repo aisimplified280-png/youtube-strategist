@@ -207,7 +207,7 @@ class StrategistChatTests(unittest.TestCase):
         with patch("strategist_chat.connector.fetch_video_snippet", return_value=live), patch(
             "strategist_chat._transcript_text", return_value=("Transcript cue", "Available")
         ), patch(
-            "strategist_chat._generate_with_fallbacks", return_value=(response, "Groq", "test-model")
+            "strategist_chat._generate_with_fallbacks", return_value=(response, "Gemini", "test-model")
         ) as generate:
             output = strategist_chat.generate_metadata_optimization(
                 object(), {"groq": {"api_key": "groq-key"}, "gemini": {"api_key": "gemini-key"}}, "abcdefghijk", resource
