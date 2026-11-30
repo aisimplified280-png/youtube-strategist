@@ -188,7 +188,7 @@ class TestBatchTextInterpretation(unittest.TestCase):
             "_interpret_batch_instructions_with_ai",
             return_value=ai_plan,
         ):
-            plan = batch_instructions.parse_batch_instructions(text, groq_key="test-key")
+            plan = batch_instructions.parse_batch_instructions(text, gemini_key="test-key")
 
         self.assertEqual(plan["total_identified"], 1)
         video = plan["videos"][0]
@@ -907,29 +907,10 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         mock_groq.assert_called_once()
 
     @patch("core.batch_instructions._call_gemini_json")
-    @patch("core.batch_instructions._call_groq_json")
-    def test_batch_instruction_parser_uses_groq_before_gemini(self, mock_groq, mock_gemini):
-        plan = {"videos": [], "shared_instructions": ""}
-        mock_groq.return_value = plan
-
-        result = batch_instructions._interpret_batch_instructions_with_ai(
-            "Optimize the listed videos",
-            groq_key="groq-key",
-            groq_model="openai/gpt-oss-120b",
-            gemini_key="gemini-key",
-            gemini_model="gemini-3.5-flash-lite",
-            gemini_fallback_models=["gemini-3.5-flash", "gemini-3.6-flash"],
-        )
-
-        self.assertEqual(result, plan)
-        mock_groq.assert_called_once()
-        mock_gemini.assert_not_called()
-
     @patch("core.batch_instructions._call_gemini_json")
     @patch("core.batch_instructions._call_groq_json")
-    def test_batch_instruction_parser_falls_back_to_flashlite_after_groq_429(self, mock_groq, mock_gemini):
+    def test_batch_instruction_parser_uses_gemini_by_default(self, mock_groq, mock_gemini):
         plan = {"videos": [], "shared_instructions": ""}
-        mock_groq.side_effect = RuntimeError("Groq HTTP 429 rate limit")
         mock_gemini.return_value = plan
 
         result = batch_instructions._interpret_batch_instructions_with_ai(
@@ -938,17 +919,37 @@ class TestAuditFollowUpRegression(unittest.TestCase):
             groq_model="openai/gpt-oss-120b",
             gemini_key="gemini-key",
             gemini_model="gemini-3.5-flash-lite",
-            gemini_fallback_models=["gemini-3.5-flash", "gemini-3.6-flash"],
         )
 
         self.assertEqual(result, plan)
-        mock_groq.assert_called_once()
-        mock_gemini.assert_called_once()
-        self.assertEqual(mock_gemini.call_args.args[1], "gemini-3.5-flash-lite")
-        self.assertEqual(
-            mock_gemini.call_args.args[3],
-            ["gemini-3.5-flash", "gemini-3.6-flash"],
+        mock_gemini.assert_called_once_with("gemini-key", "gemini-3.5-flash-lite", prompt=mock_gemini.call_args.kwargs.get("prompt", mock_gemini.call_args.args[2]), fallback_models=[])
+        mock_groq.assert_not_called()
+
+    @patch("core.batch_instructions._call_gemini_json")
+    @patch("core.batch_instructions._call_groq_json")
+    def test_batch_instruction_parser_cross_provider_fallback_requires_opt_in(self, mock_groq, mock_gemini):
+        plan = {"videos": [], "shared_instructions": ""}
+        mock_gemini.side_effect = RuntimeError("Gemini HTTP 429 quota exhausted")
+        mock_groq.return_value = plan
+        profile = {
+            "provider": "gemini",
+            "gemini_key": "gemini-key",
+            "gemini_model": "gemini-3.5-flash-lite",
+            "gemini_fallbacks": [],
+            "groq_key": "groq-key",
+            "groq_model": "openai/gpt-oss-120b",
+            "groq_fallbacks": [],
+            "allow_cross_provider_fallback": True,
+        }
+
+        result = batch_instructions._interpret_batch_instructions_with_ai(
+            "Optimize the listed videos",
+            routing_profile=profile,
         )
+
+        self.assertEqual(result, plan)
+        mock_gemini.assert_called_once()
+        mock_groq.assert_called_once()
 
     @patch("core.batch_instructions._interpret_batch_instructions_with_ai")
     def test_batch_parser_reads_nested_streamlit_provider_secrets(self, mock_interpret):
@@ -988,14 +989,16 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(mock_interpret.call_args.kwargs["gemini_key"], "gemini-fallback-key")
         self.assertEqual(mock_interpret.call_args.kwargs["gemini_model"], "gemini-3.5-flash-lite")
         self.assertEqual(
-            mock_interpret.call_args.kwargs["gemini_fallback_models"],
-            ["gemini-3.5-flash", "gemini-3.6-flash"],
+            mock_interpret.call_args.kwargs["routing_profile"]["provider"],
+            "gemini",
         )
+        self.assertEqual(mock_interpret.call_args.kwargs["routing_profile"]["gemini_fallbacks"], [])
+        self.assertFalse(mock_interpret.call_args.kwargs["routing_profile"]["allow_cross_provider_fallback"])
 
     @patch("strategist_chat._groq_generate")
     @patch("strategist_chat._gemini_generate")
-    def test_02_groq_primary_and_gemini_flashlite_fallback(self, mock_gemini, mock_groq):
-        mock_groq.side_effect = RuntimeError("Groq HTTP 429 rate limit")
+    def test_02_batch_generator_uses_gemini_primary_without_implicit_model_fallback(self, mock_gemini, mock_groq):
+        mock_groq.reset_mock()
         mock_gemini.return_value = (
             {
                 "title": "Gemini Fallback Title",
@@ -1027,13 +1030,10 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(result["title"], "Gemini Fallback Title")
         self.assertEqual(result["provider"], "Gemini")
         self.assertEqual(result["model"], "gemini-3.5-flash-lite")
-        mock_groq.assert_called_once()
+        mock_groq.assert_not_called()
         mock_gemini.assert_called_once()
         self.assertEqual(mock_gemini.call_args.args[1], "gemini-3.5-flash-lite")
-        self.assertEqual(
-            mock_gemini.call_args.args[3],
-            ["gemini-3.5-flash", "gemini-3.6-flash"],
-        )
+        self.assertEqual(mock_gemini.call_args.args[3], [])
     @patch("youtube_analytics_connector.fetch_video_transcript")
     def test_03_correct_transcript_passed_to_generator(self, mock_transcript):
         mock_transcript.return_value = "This is a detailed video transcript about neural networks."
