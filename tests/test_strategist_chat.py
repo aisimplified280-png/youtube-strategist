@@ -409,6 +409,23 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(result["title"], "Backup title")
 
 
+    def test_batch_auto_polling_only_runs_for_queued_or_running_jobs(self):
+        self.assertFalse(strategist_chat._batch_jobs_have_active_work([]))
+        self.assertFalse(strategist_chat._batch_jobs_have_active_work([
+            {"id": "review-1", "status": "review"},
+            {"id": "done-1", "status": "completed"},
+            {"id": "failed-1", "status": "failed"},
+        ]))
+        self.assertTrue(strategist_chat._batch_jobs_have_active_work([
+            {"id": "queued-1", "status": "queued"},
+        ]))
+        self.assertTrue(strategist_chat._batch_jobs_have_active_work([
+            {"id": "running-1", "status": "running"},
+        ]))
+        self.assertFalse(strategist_chat._batch_jobs_have_active_work([
+            None, {"status": "unknown"},
+        ]))
+
     def test_ready_persistent_batch_rows_only_includes_ready_rows_with_video_ids(self):
         rows = [
             {"video_id": "ready000001", "status": "ready"},
