@@ -82,6 +82,12 @@ def _safe_text(value: Any, limit: int = 180) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+def _format_updated_parts(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return ", ".join(_safe_text(part, 60) for part in value if part)
+    return _safe_text(value, 120)
+
+
 def _render_queue_preview(
     *,
     title: str,
@@ -183,7 +189,7 @@ def render_creator_overview(store) -> None:
             empty_text="No full-metadata drafts are waiting for review.",
             workspace="Metadata Editor",
             button_key="overview_open_metadata",
-            detail_builder=lambda item: ", ".join(item.get("updated_parts") or []),
+            detail_builder=lambda item: _format_updated_parts(item.get("updated_parts")),
         )
     with right:
         _render_queue_preview(
