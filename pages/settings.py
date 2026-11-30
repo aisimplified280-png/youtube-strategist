@@ -158,7 +158,7 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
             )
         except Exception as error:
             st.error(f"AI routing policy is invalid: {type(error).__name__}")
-            st.caption("AI features will remain unavailable until the selected provider/model settings are corrected.")")
+            st.caption("AI features will remain unavailable until the selected provider/model settings are corrected.")
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
