@@ -266,6 +266,122 @@ class CreatorMemoryBackfillTests(unittest.TestCase):
             "production_pipeline", "research_radar", "daily_briefing"
         }.issubset(synced_types))
 
+    def test_remote_reads_merge_local_recovery_records_without_hiding_cloud_rows(self):
+        owner = "verified-owner"
+        remote = _FakeMemoryStore(ready=True)
+        old = "2000-01-01T00:00:00+00:00"
+
+        remote.remote_records[("preference", "voice_tone")] = {
+            "record_key": "voice_tone",
+            "updated_at": old,
+            "payload": {"pref_key": "voice_tone", "pref_value": "Old cloud voice", "updated_at_utc": old},
+        }
+        remote.remote_records[("preference", "cloud_only_pref")] = {
+            "record_key": "cloud_only_pref",
+            "updated_at": old,
+            "payload": {"pref_key": "cloud_only_pref", "pref_value": "Cloud-only setting"},
+        }
+        remote.remote_records[("production_pipeline", "pipeline-merge")] = {
+            "record_key": "pipeline-merge",
+            "updated_at": old,
+            "payload": {"id": "pipeline-merge", "title": "Offline title", "stage": "idea", "updated_at": old},
+        }
+        remote.remote_records[("production_pipeline", "pipeline-cloud-only")] = {
+            "record_key": "pipeline-cloud-only",
+            "updated_at": old,
+            "payload": {"id": "pipeline-cloud-only", "title": "Cloud-only idea", "stage": "idea", "updated_at": old},
+        }
+        remote.remote_records[("research_radar", "radar-merge")] = {
+            "record_key": "radar-merge",
+            "updated_at": old,
+            "payload": {
+                "id": "radar-merge", "title": "Offline radar", "source_url": "https://example.com",
+                "category": "model_release", "summary": "Old cloud summary", "video_angles": [],
+                "status": "active", "discovered_date": "2000-01-01",
+            },
+        }
+        remote.remote_records[("research_radar", "radar-cloud-only")] = {
+            "record_key": "radar-cloud-only",
+            "updated_at": old,
+            "payload": {
+                "id": "radar-cloud-only", "title": "Cloud-only radar", "source_url": "https://example.org",
+                "category": "model_release", "summary": "Cloud record", "video_angles": [],
+                "status": "active", "discovered_date": "2000-01-01",
+            },
+        }
+        remote.remote_records[("daily_briefing", "briefing-merge")] = {
+            "record_key": "briefing-merge",
+            "updated_at": old,
+            "payload": {
+                "id": "briefing-merge", "channel_id": "channel-merge", "run_date": "2026-11-30",
+                "status": "ready", "created_at_utc": old, "briefing": {"summary": "Old cloud briefing"},
+            },
+        }
+        remote.remote_records[("proposal_history", "cloud-history:1")] = {
+            "record_key": "cloud-history:1",
+            "updated_at": old,
+            "payload": {
+                "id": 1, "video_id": "cloud-only-video", "proposal_digest": "cloud-digest",
+                "status": "APPLIED", "proposal": {"title": "Cloud-only proposal"},
+                "feedback": "", "updated_at": old,
+            },
+        }
+
+        # Simulate a temporary cloud outage: every successful local write remains in SQLite.
+        with patch.object(creator_db, "_ready_creator_memory_store", return_value=None):
+            set_creator_preference("voice_tone", "New local voice", owner_id=owner)
+            record_proposal_decision(
+                "local-video", "local-digest", "APPROVED", {"title": "Local proposal"},
+                owner_id=owner,
+            )
+            save_pipeline_item(
+                "pipeline-merge", "Offline title", "scripting", owner_id=owner,
+            )
+            save_pipeline_item(
+                "pipeline-local-only", "Local-only idea", "idea", owner_id=owner,
+            )
+            save_radar_item(
+                "radar-merge", "Offline radar", "https://example.com", "model_release",
+                "New local summary", [{"angle": "Local angle"}], owner_id=owner,
+            )
+            save_radar_item(
+                "radar-local-only", "Local-only radar", "https://example.net", "model_release",
+                "Local radar summary", [], owner_id=owner,
+            )
+            save_daily_briefing(
+                "briefing-merge", "channel-merge", "2026-11-30",
+                {"summary": "New local briefing"}, owner_id=owner,
+            )
+
+        with patch.object(creator_db, "_ready_creator_memory_store", return_value=remote):
+            prefs = get_creator_preferences(owner_id=owner)
+            history = get_recent_proposal_history(limit=10, owner_id=owner)
+            pipeline = get_pipeline_items(owner_id=owner)
+            radar = get_radar_items(owner_id=owner)
+            briefing = get_latest_daily_briefing(
+                "channel-merge", run_date="2026-11-30", owner_id=owner,
+            )
+
+        self.assertEqual(prefs["voice_tone"], "New local voice")
+        self.assertEqual(prefs["cloud_only_pref"], "Cloud-only setting")
+
+        history_video_ids = {item["video_id"] for item in history}
+        self.assertIn("local-video", history_video_ids)
+        self.assertIn("cloud-only-video", history_video_ids)
+
+        pipeline_by_id = {item["id"]: item for item in pipeline}
+        self.assertEqual(pipeline_by_id["pipeline-merge"]["stage"], "scripting")
+        self.assertIn("pipeline-local-only", pipeline_by_id)
+        self.assertIn("pipeline-cloud-only", pipeline_by_id)
+
+        radar_by_id = {item["id"]: item for item in radar}
+        self.assertEqual(radar_by_id["radar-merge"]["summary"], "New local summary")
+        self.assertIn("radar-local-only", radar_by_id)
+        self.assertIn("radar-cloud-only", radar_by_id)
+
+        self.assertEqual(briefing, {"summary": "New local briefing"})
+
+
     def test_cloud_unavailable_marks_local_memory_for_reconciliation(self):
         with patch.object(
             creator_db,
