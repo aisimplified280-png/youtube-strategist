@@ -16,6 +16,8 @@ class CommentsInboxUITests(unittest.TestCase):
         self.assertIn('"Load more comments"', source)
         self.assertIn('"Load thread & generate reply suggestion"', source)
         self.assertIn('"Approve & Publish reply"', source)
+        self.assertIn("MAX_PENDING_REPLY_AGE_DAYS", source)
+        self.assertIn('created_after=created_after', source)
         self.assertIn("claim_comment_reply_draft", source)
         self.assertIn('options=["Inbox", "Reply drafts", "Needs verification"]', source)
         self.assertNotIn("comments().insert(", source)

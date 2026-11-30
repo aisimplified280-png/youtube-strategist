@@ -1,7 +1,7 @@
 """Channel-wide comments inbox with on-demand analysis and manually approved replies."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 
 import streamlit as st
@@ -11,6 +11,7 @@ from youtube_analytics_connector import CHANNEL_ID, fetch_video_snippet
 
 from core.comments.youtube_comments import (
     CommentVerificationUnavailable,
+    MAX_PENDING_REPLY_AGE_DAYS,
     CommentModerationPending,
     compute_comment_reply_digest,
     list_channel_comment_threads,
@@ -128,7 +129,7 @@ def _load_comment_page(youtube, status: str, search_terms: str, page_token: str 
 
 
 
-def _generate_latest_unanswered_reply_drafts(youtube, store, secrets: dict, *, limit: int = 10, scan_limit: int = 300, max_age_days: int = 7) -> dict:
+def _generate_latest_unanswered_reply_drafts(youtube, store, secrets: dict, *, limit: int = 10, scan_limit: int = 300, max_age_days: int = MAX_PENDING_REPLY_AGE_DAYS) -> dict:
     """Generate editable reply drafts for recent threads not yet answered by the channel."""
     requested = max(1, min(int(limit), 20))
     scan = list_latest_unanswered_comment_threads(
@@ -201,8 +202,16 @@ def _generate_latest_unanswered_reply_drafts(youtube, store, secrets: dict, *, l
 
 def _render_pending_replies(youtube, store):
     st.subheader("Pending reply drafts")
-    st.caption("Publishing a reply uses 50 YouTube Data API quota units. Every reply requires your approval.")
-    drafts = store.list_comment_reply_drafts(status="pending_review", limit=20)
+    st.caption(
+        "Only unapproved drafts from the last seven days are shown. Publishing uses 50 YouTube "
+        "Data API quota units and every reply still requires your approval."
+    )
+    created_after = (
+        datetime.now(timezone.utc) - timedelta(days=MAX_PENDING_REPLY_AGE_DAYS)
+    ).isoformat()
+    drafts = store.list_comment_reply_drafts(
+        status="pending_review", limit=20, created_after=created_after
+    )
     if not drafts:
         st.caption("No replies are waiting for your approval.")
         return

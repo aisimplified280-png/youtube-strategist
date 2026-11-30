@@ -24,9 +24,11 @@ class CreatorOverviewTests(unittest.TestCase):
         self.store.list_metadata_editor_audits.assert_called_once_with(
             status="pending_review", limit=6, include_metadata=False
         )
-        self.store.list_comment_reply_drafts.assert_called_once_with(
-            status="pending_review", limit=6
-        )
+        self.store.list_comment_reply_drafts.assert_called_once()
+        comment_query = self.store.list_comment_reply_drafts.call_args.kwargs
+        self.assertEqual(comment_query["status"], "pending_review")
+        self.assertEqual(comment_query["limit"], 6)
+        self.assertIn("created_after", comment_query)
 
     def test_partial_store_failure_does_not_hide_other_queues(self):
         self.store.list_strategy_actions.side_effect = RuntimeError("temporarily unavailable")
