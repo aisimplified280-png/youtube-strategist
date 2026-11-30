@@ -133,8 +133,26 @@ def render_app():
             # Retry on a later run if the migration call failed.
             pass
 
-    # Use the last selected workspace to avoid initializing unrelated API clients.
-    active_workspace_hint = st.session_state.get("active_workspace", "Metadata Copilot")
+    # Workspace navigation is persistent and lives above recent conversations.
+    # Render only the selected workspace so unrelated API calls and UI components stay idle.
+    workspace_options = [
+        "Metadata Copilot",
+        "Metadata Editor",
+        "Comments Inbox",
+        "Channel Strategist",
+    ]
+    with st.sidebar:
+        st.markdown("### Workspace")
+        active_workspace = st.radio(
+            "Choose workspace",
+            options=workspace_options,
+            index=0,
+            key="active_workspace",
+            label_visibility="collapsed",
+        )
+        st.divider()
+
+    active_workspace_hint = active_workspace
 
     # Vault & Token Management
     state_secret = secrets.get("security", {}).get("state_secret", "")
@@ -199,142 +217,144 @@ def render_app():
     if subject and token_store:
         _handle_oauth_callback(secrets, subject, token_store)
 
-    # Restore only populated conversations. Empty drafts remain active in the current
-    # session but are excluded from the persisted history list.
-    if persistent_store:
-        try:
-            now = time.monotonic()
-            cache = st.session_state.get("_copilot_conversations_cache") or {}
-            if now - float(cache.get("loaded_at", 0)) >= 45:
-                conversations = persistent_store.list_conversations(limit=15)
-                st.session_state["_copilot_conversations_cache"] = {
-                    "loaded_at": now,
-                    "items": conversations,
-                    "has_more": len(conversations) == 15,
-                    "next_cursor": conversations[-1].get("updated_at") if conversations else None,
+    if active_workspace == "Metadata Copilot":
+        # Restore only populated conversations. Empty drafts remain active in the current
+        # session but are excluded from the persisted history list.
+        if persistent_store:
+            try:
+                now = time.monotonic()
+                cache = st.session_state.get("_copilot_conversations_cache") or {}
+                if now - float(cache.get("loaded_at", 0)) >= 45:
+                    conversations = persistent_store.list_conversations(limit=15)
+                    st.session_state["_copilot_conversations_cache"] = {
+                        "loaded_at": now,
+                        "items": conversations,
+                        "has_more": len(conversations) == 15,
+                        "next_cursor": conversations[-1].get("updated_at") if conversations else None,
+                    }
+                else:
+                    conversations = cache.get("items") or []
+    
+                previous_selected_id = st.session_state.get("_copilot_conversation_id")
+                selected_id = previous_selected_id
+                conversation_by_id = {
+                    str(item["id"]): item for item in conversations if item.get("id")
                 }
-            else:
-                conversations = cache.get("items") or []
-
-            previous_selected_id = st.session_state.get("_copilot_conversation_id")
-            selected_id = previous_selected_id
-            conversation_by_id = {
-                str(item["id"]): item for item in conversations if item.get("id")
-            }
-
-            selected_conversation = None
-            if selected_id and str(selected_id) not in conversation_by_id:
-                selected_conversation = persistent_store.get_conversation(selected_id)
-                if selected_conversation and not selected_conversation.get("archived_at"):
-                    # Retain the active empty chat in the selector, but never add
-                    # unrelated empty drafts to the recent-history list.
-                    if selected_conversation.get("last_message_at"):
-                        conversations = [selected_conversation, *conversations]
-                    conversation_by_id[str(selected_id)] = selected_conversation
-                else:
-                    selected_id = None
-
-            if not selected_id:
-                if conversations:
-                    selected_id = str(conversations[0]["id"])
-                else:
-                    created = persistent_store.create_conversation()
-                    selected_id = str(created["id"])
-                    selected_conversation = created
-                st.session_state["_copilot_conversation_id"] = selected_id
-                st.session_state["_copilot_history_loaded"] = False
-                st.session_state["strategist_chat_history"] = []
-
-            if str(previous_selected_id or "") != str(selected_id or ""):
-                st.session_state["_copilot_history_loaded"] = False
-                st.session_state["strategist_chat_history"] = []
-
-            if selected_id and not st.session_state.get("_copilot_history_loaded"):
-                messages = persistent_store.load_messages(selected_id, limit=50)
-                st.session_state["strategist_chat_history"] = [
-                    {"role": row["role"], "content": row["content"]} for row in messages
-                ]
-                st.session_state["_copilot_history_loaded"] = True
-
-            # Keep the current empty chat selectable without listing old empty drafts.
-            if selected_id and str(selected_id) not in conversation_by_id:
-                selected_conversation = persistent_store.get_conversation(selected_id)
-                if selected_conversation:
-                    conversation_by_id[str(selected_id)] = selected_conversation
-
-            if conversation_by_id:
-                with st.sidebar:
-                    st.markdown("### Conversations")
-                    st.caption("Recent chats · empty drafts are hidden")
-                    conversation_ids = list(conversation_by_id)
-                    selected_from_sidebar = st.selectbox(
-                        "Open conversation",
-                        options=conversation_ids,
-                        index=(
-                            conversation_ids.index(str(selected_id))
-                            if str(selected_id) in conversation_ids else 0
-                        ),
-                        format_func=lambda conversation_id: (
-                            (
-                                "New chat"
-                                if not conversation_by_id[conversation_id].get("last_message_at")
-                                else str(conversation_by_id[conversation_id].get("title") or "Untitled chat")[:48]
-                            )
-                            + "  ·  "
-                            + str(
-                                conversation_by_id[conversation_id].get("updated_at")
-                                or conversation_by_id[conversation_id].get("created_at")
-                                or ""
-                            )[:10]
-                        ),
-                        label_visibility="collapsed",
-                        key=f"_copilot_history_selector_{selected_id}",
-                    )
-                    if selected_from_sidebar and str(selected_from_sidebar) != str(selected_id):
-                        st.session_state["_copilot_conversation_id"] = selected_from_sidebar
-                        st.session_state["_copilot_history_loaded"] = False
-                        st.session_state["strategist_chat_history"] = []
-                        for key in (
-                            "strategist_target_reference", "strategist_chat_proposal",
-                            "strategist_chat_digest", "batch_metadata_review",
-                            "batch_metadata_payload", "batch_flow_step",
-                        ):
-                            st.session_state.pop(key, None)
-                        st.rerun()
-
-                    current_cache = st.session_state.get("_copilot_conversations_cache") or {}
-                    if current_cache.get("has_more") and st.button(
-                        "Load more chats", key="copilot_load_more_chats", use_container_width=True
-                    ):
-                        cursor = current_cache.get("next_cursor") or (
-                            conversations[-1].get("updated_at") if conversations else None
+    
+                selected_conversation = None
+                if selected_id and str(selected_id) not in conversation_by_id:
+                    selected_conversation = persistent_store.get_conversation(selected_id)
+                    if selected_conversation and not selected_conversation.get("archived_at"):
+                        # Retain the active empty chat in the selector, but never add
+                        # unrelated empty drafts to the recent-history list.
+                        if selected_conversation.get("last_message_at"):
+                            conversations = [selected_conversation, *conversations]
+                        conversation_by_id[str(selected_id)] = selected_conversation
+                    else:
+                        selected_id = None
+    
+                if not selected_id:
+                    if conversations:
+                        selected_id = str(conversations[0]["id"])
+                    else:
+                        created = persistent_store.create_conversation()
+                        selected_id = str(created["id"])
+                        selected_conversation = created
+                    st.session_state["_copilot_conversation_id"] = selected_id
+                    st.session_state["_copilot_history_loaded"] = False
+                    st.session_state["strategist_chat_history"] = []
+    
+                if str(previous_selected_id or "") != str(selected_id or ""):
+                    st.session_state["_copilot_history_loaded"] = False
+                    st.session_state["strategist_chat_history"] = []
+    
+                if selected_id and not st.session_state.get("_copilot_history_loaded"):
+                    messages = persistent_store.load_messages(selected_id, limit=50)
+                    st.session_state["strategist_chat_history"] = [
+                        {"role": row["role"], "content": row["content"]} for row in messages
+                    ]
+                    st.session_state["_copilot_history_loaded"] = True
+    
+                # Keep the current empty chat selectable without listing old empty drafts.
+                if selected_id and str(selected_id) not in conversation_by_id:
+                    selected_conversation = persistent_store.get_conversation(selected_id)
+                    if selected_conversation:
+                        conversation_by_id[str(selected_id)] = selected_conversation
+    
+                if conversation_by_id:
+                    with st.sidebar:
+                        st.markdown("### Conversations")
+                        st.caption("Recent chats · empty drafts are hidden")
+                        conversation_ids = list(conversation_by_id)
+                        selected_from_sidebar = st.selectbox(
+                            "Open conversation",
+                            options=conversation_ids,
+                            index=(
+                                conversation_ids.index(str(selected_id))
+                                if str(selected_id) in conversation_ids else 0
+                            ),
+                            format_func=lambda conversation_id: (
+                                (
+                                    "New chat"
+                                    if not conversation_by_id[conversation_id].get("last_message_at")
+                                    else str(conversation_by_id[conversation_id].get("title") or "Untitled chat")[:48]
+                                )
+                                + "  ·  "
+                                + str(
+                                    conversation_by_id[conversation_id].get("updated_at")
+                                    or conversation_by_id[conversation_id].get("created_at")
+                                    or ""
+                                )[:10]
+                            ),
+                            label_visibility="collapsed",
+                            key=f"_copilot_history_selector_{selected_id}",
                         )
-                        if cursor:
-                            next_page = persistent_store.list_conversations(limit=15, before=cursor)
-                            existing = {
-                                str(item.get("id")) for item in current_cache.get("items", [])
-                            }
-                            merged = list(current_cache.get("items", [])) + [
-                                item for item in next_page
-                                if str(item.get("id")) not in existing
-                            ]
-                            st.session_state["_copilot_conversations_cache"] = {
-                                "loaded_at": time.monotonic(),
-                                "items": merged,
-                                "has_more": len(next_page) == 15,
-                                "next_cursor": next_page[-1].get("updated_at") if next_page else None,
-                            }
+                        if selected_from_sidebar and str(selected_from_sidebar) != str(selected_id):
+                            st.session_state["_copilot_conversation_id"] = selected_from_sidebar
+                            st.session_state["_copilot_history_loaded"] = False
+                            st.session_state["strategist_chat_history"] = []
+                            for key in (
+                                "strategist_target_reference", "strategist_chat_proposal",
+                                "strategist_chat_digest", "batch_metadata_review",
+                                "batch_metadata_payload", "batch_flow_step",
+                            ):
+                                st.session_state.pop(key, None)
                             st.rerun()
-                    populated_count = len([
-                        item for item in conversation_by_id.values()
-                        if item.get("last_message_at")
-                    ])
-                    st.caption(f"Showing {populated_count} saved conversations")
-        except Exception as error:
-            st.session_state["_copilot_persistence_warning"] = (
-                "Could not load saved chat history. Your current session remains available."
-            )
-
+    
+                        current_cache = st.session_state.get("_copilot_conversations_cache") or {}
+                        if current_cache.get("has_more") and st.button(
+                            "Load more chats", key="copilot_load_more_chats", use_container_width=True
+                        ):
+                            cursor = current_cache.get("next_cursor") or (
+                                conversations[-1].get("updated_at") if conversations else None
+                            )
+                            if cursor:
+                                next_page = persistent_store.list_conversations(limit=15, before=cursor)
+                                existing = {
+                                    str(item.get("id")) for item in current_cache.get("items", [])
+                                }
+                                merged = list(current_cache.get("items", [])) + [
+                                    item for item in next_page
+                                    if str(item.get("id")) not in existing
+                                ]
+                                st.session_state["_copilot_conversations_cache"] = {
+                                    "loaded_at": time.monotonic(),
+                                    "items": merged,
+                                    "has_more": len(next_page) == 15,
+                                    "next_cursor": next_page[-1].get("updated_at") if next_page else None,
+                                }
+                                st.rerun()
+                        populated_count = len([
+                            item for item in conversation_by_id.values()
+                            if item.get("last_message_at")
+                        ])
+                        st.caption(f"Showing {populated_count} saved conversations")
+            except Exception as error:
+                st.session_state["_copilot_persistence_warning"] = (
+                    "Could not load saved chat history. Your current session remains available."
+                )
+    
+        
     # Hydrate stored credentials
     yt_creds = None
     memory_creds = None
@@ -411,7 +431,7 @@ def render_app():
                 <div>
                     <span style="font-weight: 800; font-size: 1.1rem; letter-spacing: -0.02em; color: #FFFFFF;">AI Simplified Lab</span>
                     <span style="color: #64748B; margin: 0 6px;">/</span>
-                    <span style="color: #94A3B8; font-size: 0.95rem; font-weight: 500;">Metadata &amp; Engagement Copilot</span>
+                    <span style="color: #94A3B8; font-size: 0.95rem; font-weight: 500;">YouTube Strategist</span>
                 </div>
             </div>
             """,
@@ -454,16 +474,8 @@ def render_app():
                 if yt_err:
                     st.caption(yt_err)
 
-    # Render only the active workspace. st.tabs executes every tab body on each
-    # rerun, which previously made chat interactions redraw the full strategist UI.
-    active_workspace = st.segmented_control(
-        "Workspace",
-        options=["Metadata Copilot", "Metadata Editor", "Comments Inbox", "Channel Strategist"],
-        default="Metadata Copilot",
-        key="active_workspace",
-        label_visibility="collapsed",
-        width="stretch",
-    )
+    # Dispatch exactly one workspace body per rerun.
+    # Workspace selection is rendered in the sidebar before client initialization.
     if active_workspace == "Metadata Copilot":
         render_copilot_chat(
             youtube=youtube,
