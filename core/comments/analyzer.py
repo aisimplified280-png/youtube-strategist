@@ -8,8 +8,6 @@ from core.llm import (
     LLMError,
     LLMRouter,
     _clean_json_text,
-    call_gemini_api,
-    call_groq_api,
 )
 
 
@@ -119,34 +117,12 @@ def _parse_analysis(raw: str) -> dict | None:
 
 
 def _generate_groq_first(secrets: dict, prompt: str) -> tuple[str, str, str]:
-    """Use Groq first, then Gemini, preserving configured model fallback chains."""
-    router = LLMRouter(secrets or {})
-    errors = []
-    if router.groq_key:
-        models = [router.groq_model] + [
-            model for model in router.groq_fallbacks if model != router.groq_model
-        ]
-        for model in models:
-            try:
-                return call_groq_api(router.groq_key, model, prompt), "Groq", model
-            except LLMError as error:
-                errors.append(f"Groq ({model}): {error}")
-                if not error.recoverable:
-                    break
-    if router.gemini_key:
-        models = [router.gemini_model] + [
-            model for model in router.gemini_fallbacks if model != router.gemini_model
-        ]
-        for model in models:
-            try:
-                return call_gemini_api(router.gemini_key, model, prompt), "Gemini", model
-            except LLMError as error:
-                errors.append(f"Gemini ({model}): {error}")
-                if not error.recoverable:
-                    break
-    raise CommentAnalysisError(
-        "Comment analysis providers are unavailable: " + "; ".join(errors or ["No API keys configured."])
-    )
+    """Compatibility wrapper around the task-aware gateway (Gemini-only by default)."""
+    try:
+        router = LLMRouter(secrets or {}, task="comments")
+        return router.generate(prompt)
+    except LLMError as error:
+        raise CommentAnalysisError(str(error)) from error
 
 
 def analyze_comment_thread(
