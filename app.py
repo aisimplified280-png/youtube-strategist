@@ -218,7 +218,7 @@ def render_app():
         _handle_oauth_callback(secrets, subject, token_store)
 
     if active_workspace == "Metadata Copilot":
-    # Restore only populated conversations. Empty drafts remain active in the current
+        # Restore only populated conversations. Empty drafts remain active in the current
         # session but are excluded from the persisted history list.
         if persistent_store:
             try:
