@@ -648,7 +648,11 @@ def sync_creator_memory_to_supabase(
         existing_sync = conn.execute(
             "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_sync_complete'"
         ).fetchone()
-        if existing_sync and existing_sync[0] == owner_id and store.is_backfilled(refresh=True):
+        pending_sync = conn.execute(
+            "SELECT meta_value FROM system_metadata WHERE meta_key = 'creator_memory_sync_pending'"
+        ).fetchone()
+        is_ready = store.is_backfilled(refresh=True)
+        if existing_sync and existing_sync[0] == owner_id and is_ready and not (pending_sync and pending_sync[0] == "1"):
             return {"available": True, "success": True, "skipped": True, "counts": {}}
 
         records = _creator_memory_records_from_sqlite(conn, owner_id)
@@ -656,21 +660,47 @@ def sync_creator_memory_to_supabase(
         for item in records:
             record_type = item["record_type"]
             counts[record_type] = counts.get(record_type, 0) + 1
-        attempted = store.insert_records_ignoring_existing(records)
+
+        if is_ready:
+            # Repair writes that were saved to local recovery storage during a brief
+            # cloud outage. Existing remote rows are never overwritten by the bulk import.
+            remote_preferences = {
+                row.get("record_key"): row
+                for row in store.list_records("preference", limit=1000)
+            }
+            repaired_preferences = 0
+            missing_records = []
+            for item in records:
+                if item["record_type"] == "preference":
+                    remote = remote_preferences.get(item["record_key"])
+                    local_value = str((item.get("payload") or {}).get("updated_at_utc") or "")
+                    remote_payload = (remote or {}).get("payload") or {}
+                    remote_value = str(remote_payload.get("updated_at_utc") or "")
+                    if not remote or local_value > remote_value:
+                        store.upsert_record("preference", item["record_key"], item["payload"])
+                        repaired_preferences += 1
+                else:
+                    missing_records.append(item)
+            attempted = store.insert_records_ignoring_existing(missing_records)
+            attempted += repaired_preferences
+        else:
+            attempted = store.insert_records_ignoring_existing(records)
+
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        store.upsert_record(
-            "migration",
-            store.BACKFILL_KEY,
-            {
-                "state": "completed",
-                "owner_key": store.owner_key,
-                "completed_at": now,
-                "record_count": len(records),
-                "attempted_count": attempted,
-                "counts_by_type": counts,
-                "source": "sqlite_creator_growth_memory",
-            },
-        )
+        if not is_ready:
+            store.upsert_record(
+                "migration",
+                store.BACKFILL_KEY,
+                {
+                    "state": "completed",
+                    "owner_key": store.owner_key,
+                    "completed_at": now,
+                    "record_count": len(records),
+                    "attempted_count": attempted,
+                    "counts_by_type": counts,
+                    "source": "sqlite_creator_growth_memory",
+                },
+            )
         with conn:
             conn.execute(
                 """
@@ -682,6 +712,16 @@ def sync_creator_memory_to_supabase(
                 """,
                 (owner_id, now),
             )
+            conn.execute(
+                """
+                INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                VALUES ('creator_memory_sync_pending', '0', ?)
+                ON CONFLICT(meta_key) DO UPDATE SET
+                    meta_value='0',
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (now,),
+            )
         return {
             "available": True,
             "success": True,
@@ -690,6 +730,20 @@ def sync_creator_memory_to_supabase(
             "counts": counts,
         }
     except Exception as error:
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                    VALUES ('creator_memory_sync_pending', '1', ?)
+                    ON CONFLICT(meta_key) DO UPDATE SET
+                        meta_value='1',
+                        updated_at_utc=excluded.updated_at_utc
+                    """,
+                    (datetime.datetime.now(datetime.timezone.utc).isoformat(),),
+                )
+        except Exception:
+            pass
         logging.getLogger(__name__).exception("Creator memory backfill failed for verified owner.")
         return {
             "available": True,
@@ -698,6 +752,26 @@ def sync_creator_memory_to_supabase(
         }
     finally:
         conn.close()
+
+
+def _mark_creator_memory_sync_pending() -> None:
+    """Flag a successful local recovery write for retry on the next app visit."""
+    try:
+        conn = get_db_connection()
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO system_metadata (meta_key, meta_value, updated_at_utc)
+                VALUES ('creator_memory_sync_pending', '1', ?)
+                ON CONFLICT(meta_key) DO UPDATE SET
+                    meta_value='1',
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (datetime.datetime.now(datetime.timezone.utc).isoformat(),),
+            )
+        conn.close()
+    except Exception:
+        logging.getLogger(__name__).warning("Could not mark creator-memory cloud sync for retry.", exc_info=True)
 
 
 def _ready_creator_memory_store(owner_id: Optional[str]):
@@ -808,8 +882,23 @@ def get_creator_preferences(
         return DEMO_CREATOR_PREFERENCES.copy()
 
     oid = owner_id or DEFAULT_OWNER_ID
-    conn = get_db_connection()
     prefs: Dict[str, Any] = DEMO_CREATOR_PREFERENCES.copy()
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            for row in remote.list_records("preference", limit=1000):
+                payload = row.get("payload") or {}
+                key = payload.get("pref_key") or row.get("record_key")
+                if key:
+                    prefs[str(key)] = payload.get("pref_value", "")
+            return prefs
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not read remote creator preferences; using local recovery data.",
+                exc_info=True,
+            )
+
+    conn = get_db_connection()
     try:
         cur = conn.cursor()
         cur.execute("SELECT pref_key, pref_value FROM creator_preferences WHERE owner_id = ?", (oid,))
@@ -851,6 +940,20 @@ def set_creator_preference(
     finally:
         conn.close()
 
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            remote.upsert_record(
+                "preference",
+                key,
+                {"pref_key": key, "pref_value": value, "updated_at_utc": now_utc},
+            )
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Creator preference saved locally but cloud sync failed."
+            )
+            _mark_creator_memory_sync_pending()
+
 
 # --- Proposal History (Accepted/Declined Tracking) ---
 
@@ -875,15 +978,38 @@ def record_proposal_decision(
     now_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
     try:
         with conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO proposal_history (owner_id, video_id, proposal_digest, status, proposal_json, feedback, updated_at_utc)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (oid, video_id, proposal_digest, status, json.dumps(proposal_dict), feedback, now_utc)
             )
+            record_id = str(cursor.lastrowid)
     finally:
         conn.close()
+
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            remote.upsert_record(
+                "proposal_history",
+                record_id,
+                {
+                    "id": int(record_id),
+                    "video_id": video_id,
+                    "proposal_digest": proposal_digest,
+                    "status": status,
+                    "proposal": proposal_dict or {},
+                    "feedback": feedback or "",
+                    "updated_at": now_utc,
+                },
+            )
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Proposal decision saved locally but cloud sync failed."
+            )
+            _mark_creator_memory_sync_pending()
 
 
 def get_recent_proposal_history(
@@ -899,6 +1025,29 @@ def get_recent_proposal_history(
         return [item.copy() for item in DEMO_PROPOSAL_HISTORY[:limit]]
 
     oid = owner_id or DEFAULT_OWNER_ID
+    remote = _ready_creator_memory_store(owner_id)
+    if remote is not None:
+        try:
+            rows = remote.list_records("proposal_history", limit=max(1, min(int(limit), 1000)))
+            items = []
+            for row in rows:
+                payload = row.get("payload") or {}
+                items.append({
+                    "id": payload.get("id", row.get("record_key")),
+                    "video_id": payload.get("video_id"),
+                    "proposal_digest": payload.get("proposal_digest"),
+                    "status": payload.get("status"),
+                    "proposal": payload.get("proposal") or {},
+                    "feedback": payload.get("feedback") or "",
+                    "updated_at": payload.get("updated_at") or row.get("updated_at"),
+                })
+            return items[:max(1, int(limit))]
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not read remote proposal history; using local recovery data.",
+                exc_info=True,
+            )
+
     conn = get_db_connection()
     try:
         cur = conn.cursor()
