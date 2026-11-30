@@ -40,6 +40,7 @@ class _FakeMemoryStore:
 
     def __init__(self, *, ready=False):
         self.ready = ready
+        self.owner_key = "verified-owner-hash"
         self.imported = []
         self.upserts = []
         self.remote_records = {}
