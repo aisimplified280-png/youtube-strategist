@@ -24,6 +24,7 @@ from strategist_chat import render_copilot_chat
 from ui.strategy_activity import render_strategy_activity
 from ui.metadata_editor import render_metadata_editor
 from ui.comments_inbox import render_comments_inbox
+from ui.creator_overview import render_creator_overview
 
 
 def _read_secrets_safe():
@@ -137,6 +138,7 @@ def render_app():
     # Render only the selected workspace so unrelated API calls and UI components stay idle.
     workspace_options = [
         "Metadata Copilot",
+        "Overview",
         "Metadata Editor",
         "Comments Inbox",
         "Channel Strategist",
@@ -396,7 +398,7 @@ def render_app():
     # Build only the clients required by the active workspace. The reporting API
     # client was never consumed by the current chat or strategist renderers.
     youtube = analytics = reporting = None
-    if yt_creds:
+    if yt_creds and active_workspace != "Overview":
         try:
             cache = st.session_state.get("_youtube_api_client_cache") or {}
             cache_token = (getattr(yt_creds, "token", None), str(getattr(yt_creds, "expiry", None)))
@@ -439,28 +441,29 @@ def render_app():
         )
 
     with col_new_chat:
-        if st.button("＋ New chat", key="btn_new_chat", use_container_width=True):
-            for key in (
-                "strategist_chat_history", "strategist_target_reference", "strategist_chat_proposal",
-                "strategist_chat_digest", "copilot_proposal", "copilot_approval_digest",
-                "strategist_pending_instruction", "copilot_initial_optimization",
-                "copilot_channel_opportunities", "batch_metadata_review", "batch_metadata_payload",
-                "batch_metadata_file_name", "batch_text_instructions_input", "batch_text_input_area",
-                "batch_metadata_uploader", "batch_selected_video_ids", "batch_review_index",
-                "batch_flow_step", "show_batch_metadata",
-            ):
-                st.session_state.pop(key, None)
-            if persistent_store:
-                try:
-                    created = persistent_store.create_conversation()
-                    st.session_state["_copilot_conversation_id"] = created["id"]
-                    st.session_state["_copilot_history_loaded"] = True
-                    st.session_state["strategist_chat_history"] = []
-                    st.session_state.pop("_copilot_conversations_cache", None)
-                except Exception as error:
-                    st.warning(f"Could not create a saved conversation: {error}")
-            st.rerun()
-
+        if active_workspace == "Metadata Copilot":
+            if st.button("＋ New chat", key="btn_new_chat", use_container_width=True):
+                for key in (
+                    "strategist_chat_history", "strategist_target_reference", "strategist_chat_proposal",
+                    "strategist_chat_digest", "copilot_proposal", "copilot_approval_digest",
+                    "strategist_pending_instruction", "copilot_initial_optimization",
+                    "copilot_channel_opportunities", "batch_metadata_review", "batch_metadata_payload",
+                    "batch_metadata_file_name", "batch_text_instructions_input", "batch_text_input_area",
+                    "batch_metadata_uploader", "batch_selected_video_ids", "batch_review_index",
+                    "batch_flow_step", "show_batch_metadata",
+                ):
+                    st.session_state.pop(key, None)
+                if persistent_store:
+                    try:
+                        created = persistent_store.create_conversation()
+                        st.session_state["_copilot_conversation_id"] = created["id"]
+                        st.session_state["_copilot_history_loaded"] = True
+                        st.session_state["strategist_chat_history"] = []
+                        st.session_state.pop("_copilot_conversations_cache", None)
+                    except Exception as error:
+                        st.warning(f"Could not create a saved conversation: {error}")
+                st.rerun()
+    
     with col_youtube:
         if yt_creds:
             st.button("✓ YouTube Connected", key="youtube_connected_button", disabled=True, use_container_width=True)
@@ -476,7 +479,9 @@ def render_app():
 
     # Dispatch exactly one workspace body per rerun.
     # Workspace selection is rendered in the sidebar before client initialization.
-    if active_workspace == "Metadata Copilot":
+    if active_workspace == "Overview":
+        render_creator_overview(persistent_store)
+    elif active_workspace == "Metadata Copilot":
         render_copilot_chat(
             youtube=youtube,
             secrets=secrets,
