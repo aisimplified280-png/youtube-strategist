@@ -1038,16 +1038,25 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         strategy_report = {}
         model_used = "deterministic"
         analysis_error = None
-        progress_state = {"last_write": 0.0, "last_phase": None, "last_chars": 0, "started_at": None}
+        progress_state = {
+            "last_write": 0.0, "last_phase": None, "last_chars": 0,
+            "last_provider": None, "last_model": None, "started_at": None,
+        }
 
         def persist_gemini_progress(event: dict):
             # Stream chunks are frequent; persist at a bounded cadence while always
-            # writing phase changes and terminal states for the live Streamlit view.
+            # writing phase/provider/model changes and terminal states for the live UI.
             try:
                 phase = str(event.get("phase") or "working")
+                provider = str(event.get("provider") or "gemini").strip().lower()
+                model_name = str(event.get("model") or model)
                 now = time_module.monotonic()
                 chars = int(event.get("chars_received") or 0)
-                phase_changed = phase != progress_state["last_phase"]
+                phase_changed = (
+                    phase != progress_state["last_phase"]
+                    or provider != progress_state["last_provider"]
+                    or model_name != progress_state["last_model"]
+                )
                 terminal = phase in {"stream_complete", "validated", "failed"}
                 if (
                     not phase_changed and not terminal
@@ -1057,7 +1066,6 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     return
                 if phase == "connecting" and not progress_state["started_at"]:
                     progress_state["started_at"] = _utc_now()
-                provider = str(event.get("provider") or "gemini").strip().lower()
                 if provider not in {"gemini", "groq"}:
                     provider = "gemini"
                 safe_progress = {
@@ -1081,6 +1089,8 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     "last_write": now,
                     "last_phase": phase,
                     "last_chars": chars,
+                    "last_provider": provider,
+                    "last_model": model_name,
                 })
             except Exception as progress_error:
                 # Observability must never break strategy generation or publishing gates.
