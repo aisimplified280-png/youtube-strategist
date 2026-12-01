@@ -723,7 +723,7 @@ def _consume_gemini_stream(
     usage_metadata: Dict[str, Any] = {}
     first_chunk_seconds = None
 
-    for raw_line in response.iter_lines(decode_unicode=True):
+    for raw_line in response.iter_lines(chunk_size=1, decode_unicode=True):
         if isinstance(raw_line, bytes):
             raw_line = raw_line.decode("utf-8", errors="replace")
         line = str(raw_line or "").strip()
