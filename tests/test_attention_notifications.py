@@ -61,7 +61,7 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
 
         def fake_request(_base, _key, table, params, **_kwargs):
             if table == "metadata_editor_audits":
-                return metadata
+                return metadata if params.get("status") == "eq.pending_review" else []
             if params.get("status") == "eq.pending_review":
                 return comment_pending
             return comment_failures
