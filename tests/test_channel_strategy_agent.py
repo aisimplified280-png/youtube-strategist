@@ -1,5 +1,6 @@
 """Safety tests for the scheduled channel strategist."""
 
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -214,7 +215,7 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         response.json.return_value = {
             "candidates": [{
                 "finishReason": "STOP",
-                "content": {"parts": [{"text": __import__("json").dumps(report)}]},
+                "content": {"parts": [{"text": json.dumps(report)}]},
             }]
         }
         with (
