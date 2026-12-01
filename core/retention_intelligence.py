@@ -239,6 +239,7 @@ def transcript_context_at(
     *,
     before_seconds: float = 8,
     after_seconds: float = 16,
+    max_chars: int = 1600,
 ) -> str:
     """Return a compact transcript excerpt around one video moment."""
     start = max(0.0, float(timestamp_seconds) - before_seconds)
@@ -250,7 +251,7 @@ def transcript_context_at(
         and start <= float(item["start"]) <= end
         and str(item.get("text") or "").strip()
     ]
-    return " ".join(matches)[:1600]
+    return " ".join(matches)[:max(0, int(max_chars))]
 
 
 def _extract_json(raw_text: str) -> dict[str, Any]:
@@ -369,7 +370,7 @@ def generate_retention_insights(
                 "point_index": index,
                 **point,
                 "transcript_excerpt": transcript_context_at(
-                    transcript, point.get("elapsedSeconds") or 0
+                    transcript, point.get("elapsedSeconds") or 0, max_chars=360
                 ),
             }
             for index, point in enumerate(points)
