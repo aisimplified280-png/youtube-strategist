@@ -17,6 +17,9 @@ import youtube_analytics_connector as connector
 from core.metadata_gatekeeper import evaluate_metadata_gatekeeper
 from core.channel_strategy_agent import (
     DEFAULT_STRATEGY_MODEL,
+    DEFAULT_STRATEGY_FALLBACKS,
+    DEFAULT_GROQ_STRATEGY_MODEL,
+    DEFAULT_GROQ_STRATEGY_FALLBACKS,
     _chunks,
     classify_metadata_change,
     collect_channel_snapshot,
@@ -1004,22 +1007,34 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             )
         ai_policy = {
             "provider": os.getenv("AI_PROVIDER", "gemini"),
-            "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "false"),
-            "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "false"),
+            "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "true"),
+            # Groq failover is explicitly implemented only in this strategy pipeline.
+            "allow_cross_provider_fallback": "false",
         }
         route_profile = resolve_ai_profile(
             {
                 "ai": ai_policy,
                 "gemini": {"api_key": gemini_key},
                 "GEMINI_MODEL": os.getenv("GEMINI_MODEL", DEFAULT_STRATEGY_MODEL),
-                "GEMINI_FALLBACK_MODELS": os.getenv("GEMINI_FALLBACK_MODELS", ""),
+                "GEMINI_FALLBACK_MODELS": os.getenv(
+                    "GEMINI_FALLBACK_MODELS", ",".join(DEFAULT_STRATEGY_FALLBACKS)
+                ),
             },
             task="channel_strategy",
         )
         if route_profile["provider"] != "gemini":
-            raise RuntimeError("The channel strategist currently supports the Gemini provider only.")
+            raise RuntimeError("The channel strategist primary provider must remain Gemini.")
         model = route_profile["gemini_model"]
-        fallback_models = route_profile["gemini_fallbacks"]
+        fallback_models = route_profile["gemini_fallbacks"] or list(DEFAULT_STRATEGY_FALLBACKS)
+        groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+        groq_model = os.getenv("GROQ_STRATEGY_MODEL", DEFAULT_GROQ_STRATEGY_MODEL).strip()
+        groq_fallback_models = [
+            item.strip()
+            for item in os.getenv(
+                "GROQ_STRATEGY_FALLBACK_MODELS", ",".join(DEFAULT_GROQ_STRATEGY_FALLBACKS)
+            ).split(",")
+            if item.strip()
+        ]
         strategy_report = {}
         model_used = "deterministic"
         analysis_error = None
@@ -1042,12 +1057,16 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     return
                 if phase == "connecting" and not progress_state["started_at"]:
                     progress_state["started_at"] = _utc_now()
+                provider = str(event.get("provider") or "gemini").strip().lower()
+                if provider not in {"gemini", "groq"}:
+                    provider = "gemini"
                 safe_progress = {
                     "started_at": progress_state["started_at"],
+                    "provider": provider,
                     **{
                         key: event.get(key)
                         for key in (
-                            "phase", "model", "attempt", "preview", "chars_received",
+                            "phase", "model", "attempt", "max_attempts", "preview", "chars_received",
                             "first_chunk_seconds", "elapsed_seconds", "finish_reason", "usage", "error",
                         )
                         if key in event
@@ -1055,7 +1074,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 }
                 store.update_strategy_run(run_id, owner_key, {
                     "gemini_progress": safe_progress,
-                    "model_name": f"gemini:{event.get('model') or model}",
+                    "model_name": f"{provider}:{event.get('model') or model}",
                     "updated_at": _utc_now(),
                 })
                 progress_state.update({
@@ -1076,11 +1095,14 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 learning_feedback=learning_feedback,
                 min_confidence_auto_publish=float(settings.get("min_confidence_auto_publish", 0.85)),
                 progress_callback=persist_gemini_progress,
+                groq_api_key=groq_api_key,
+                groq_model=groq_model,
+                groq_fallback_models=groq_fallback_models,
             )
         except Exception as error:
             analysis_error = f"{type(error).__name__}: {str(error)[:1200]}"
             strategy_report = {
-                "executive_summary": "Gemini strategy analysis was unavailable. Deterministic channel evidence and opportunities were saved; no model-generated content strategy was assumed.",
+                "executive_summary": "The configured Gemini and Groq strategy providers were unavailable. Deterministic channel evidence and opportunities were saved; no model-generated content strategy was assumed.",
                 "patterns": [],
                 "growth_actions": [],
                 "content_ideas": [],
@@ -1132,7 +1154,10 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     "status": "failed",
                     "errors": ["No generated proposal row was returned."],
                 }
-                metadata_model = f"gemini:{model_used}" if model_used else "gemini"
+                metadata_model = (
+                    model_used if str(model_used).startswith(("gemini:", "groq:"))
+                    else f"gemini:{model_used}" if model_used else "gemini"
+                )
                 candidate_settings = settings
                 if target_video_id and str(candidate.get("video_id") or "") == target_video_id:
                     # A focused test is always approval-gated, even if persistent settings
@@ -1158,7 +1183,11 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             "metrics_period": snapshot.get("metrics_period") or {},
             "metrics_snapshot": stored_snapshot,
             "strategy_report": strategy_report,
-            "model_name": model_used,
+            "model_name": (
+                "deterministic" if model_used == "deterministic"
+                else model_used if str(model_used).startswith(("gemini:", "groq:"))
+                else f"gemini:{model_used}"
+            ),
             "error": analysis_error,
             "result": counters,
             "finished_at": _utc_now(),
