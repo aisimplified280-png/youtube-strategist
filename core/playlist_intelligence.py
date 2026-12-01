@@ -119,10 +119,16 @@ def fetch_owner_uploads(youtube) -> tuple[str, str, list[dict[str, Any]]]:
     return CHANNEL_ID, str(uploads_id), videos
 
 
-def fetch_owned_playlists(\n    youtube, channel_id: str = CHANNEL_ID, *, exclude_playlist_ids: set[str] | None = None\n) -> list[dict[str, Any]]:
-    """Return playlists owned by this channel only; never expose another channel's playlists."""
+def fetch_owned_playlists(
+    youtube,
+    channel_id: str = CHANNEL_ID,
+    *,
+    exclude_playlist_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return playlists owned by this channel only; skip system-managed upload shelves."""
     if channel_id != CHANNEL_ID:
         raise ValueError("Playlist inventory is restricted to the configured owner channel.")
+    excluded = set(exclude_playlist_ids or set())
     rows = _pages(
         youtube.playlists(),
         "items",
@@ -133,7 +139,12 @@ def fetch_owned_playlists(\n    youtube, channel_id: str = CHANNEL_ID, *, exclud
     result = []
     for item in rows:
         snippet = item.get("snippet") or {}
-        if snippet.get("channelId") != channel_id or not item.get("id"):
+        playlist_id = str(item.get("id") or "")
+        if (
+            snippet.get("channelId") != channel_id
+            or not playlist_id
+            or playlist_id in excluded
+        ):
             continue
         result.append({
             "playlist_id": playlist_id,
@@ -153,7 +164,7 @@ def fetch_playlist_items(youtube, playlist_id: str) -> list[dict[str, Any]]:
     rows = _pages(
         youtube.playlistItems(),
         "items",
-        part="id,snippet,contentDetails,status",
+        part="id,snippet,contentDetails",
         playlistId=playlist_id,
         maxResults=50,
     )
@@ -180,8 +191,12 @@ def fetch_playlist_items(youtube, playlist_id: str) -> list[dict[str, Any]]:
 
 def collect_playlist_snapshot(youtube) -> dict[str, Any]:
     """Build a live, in-memory catalogue and playlist membership snapshot."""
-    channel_id, videos = fetch_owner_uploads(youtube)
-    playlists = fetch_owned_playlists(youtube, channel_id)
+    channel_id, uploads_playlist_id, videos = fetch_owner_uploads(youtube)
+    playlists = fetch_owned_playlists(
+        youtube,
+        channel_id,
+        exclude_playlist_ids={uploads_playlist_id},
+    )
     video_ids = {item["video_id"] for item in videos}
     memberships: dict[str, list[str]] = {video_id: [] for video_id in video_ids}
     playlist_items: dict[str, list[dict[str, Any]]] = {}
@@ -203,6 +218,7 @@ def collect_playlist_snapshot(youtube) -> dict[str, Any]:
 
     return {
         "channel_id": channel_id,
+        "uploads_playlist_id": uploads_playlist_id,
         "videos": videos,
         "playlists": playlists,
         "playlist_items": playlist_items,
