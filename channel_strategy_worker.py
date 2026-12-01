@@ -1103,28 +1103,33 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         # a separate, non-blocking intelligence layer. The existing strategy scan
         # remains authoritative if this optional source is unavailable.
         try:
-            intelligence_limit = max(25, min(
-                int(os.getenv("STRATEGY_INTELLIGENCE_VIDEO_LIMIT", "150")), 500
-            ))
             scheduled_inventory = snapshot.get("scheduled_uploads") or []
             channel_timezone = os.getenv("STRATEGY_CHANNEL_TIMEZONE", "Asia/Kolkata")
+            derived_metrics_allowed = (
+                os.getenv("STRATEGY_DERIVED_METRICS_ALLOWED", "false").strip().lower()
+                in {"1", "true", "yes", "approved"}
+            )
             intelligence = collect_channel_intelligence(
                 reporting=reporting,
                 credentials=credentials,
                 store=store,
                 owner_key=owner_key,
                 video_rows=snapshot.get("metadata_catalogue") or [],
-                all_video_ids=(snapshot.get("catalogue_video_ids") or [])[:intelligence_limit],
+                all_video_ids=(snapshot.get("catalogue_video_ids") or []),
                 scheduled_uploads=scheduled_inventory,
                 today=datetime.now(ZoneInfo("America/Los_Angeles")).date(),
                 history_days=max(28, min(int(os.getenv("STRATEGY_INTELLIGENCE_HISTORY_DAYS", "60")), 60)),
                 timezone_name=channel_timezone,
+                derived_metrics_allowed=derived_metrics_allowed,
             )
-            schedule_recommendations = recommend_schedule_changes(
-                scheduled_inventory,
-                intelligence.get("patterns") or {},
-                now=datetime.now(timezone.utc),
-                timezone_name=channel_timezone,
+            schedule_recommendations = (
+                recommend_schedule_changes(
+                    scheduled_inventory,
+                    intelligence.get("patterns") or {},
+                    now=datetime.now(timezone.utc),
+                    timezone_name=channel_timezone,
+                )
+                if derived_metrics_allowed else []
             )
             staging_counts = _stage_schedule_recommendations(
                 store, youtube, owner_key, schedule_recommendations
@@ -1138,9 +1143,10 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             # derived cohort summaries, not full descriptions or the whole catalogue.
             snapshot["video_rows"] = enriched_rows
             log.info(
-                "Channel intelligence: %s daily rows, %s scheduled uploads, daily status=%s",
+                "Channel intelligence: %s daily rows, %s scheduled uploads, derived metrics=%s, daily status=%s",
                 intelligence.get("daily_rows_collected", 0),
                 intelligence.get("scheduled_upload_count", 0),
+                intelligence.get("derived_metrics_status", "unknown"),
                 intelligence.get("daily_activity_status", "unknown"),
             )
         except Exception as intelligence_error:
