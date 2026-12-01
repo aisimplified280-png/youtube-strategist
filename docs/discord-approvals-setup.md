@@ -75,7 +75,7 @@ The bot token is used only by the GitHub Actions command-registration workflow. 
    - `DISCORD_WEBHOOK_URL`: the private channel webhook used for notifications.
    Never paste any of these values into chat or commit them to Git.
 6. Open GitHub → Actions → **Register Discord slash commands** → **Run workflow**. This registers `/approvals`, `/status`, and `/attention`. Global command propagation can take a short while.
-7. Apply `supabase/migrations/20261201190000_comment_reply_moderation_attention_statuses.sql` so YouTube-held and likely-spam reply outcomes are stored and deduplicated correctly.
+7. Apply `supabase/migrations/20261201230000_comment_reply_moderation_attention_statuses.sql` so YouTube-held and likely-spam reply outcomes are stored and deduplicated correctly.
 8. Test `/status` and `/attention`, then test `/approvals` with one pending metadata proposal before normal use.
 
 ## Security and operational notes
