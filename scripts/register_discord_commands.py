@@ -1,4 +1,4 @@
-"""Register the AI Simplified Lab /approvals Discord slash command.
+"""Register the AI Simplified Lab owner-only Discord slash commands.
 
 Normally run through the GitHub Actions workflow:
   Actions -> Register Discord slash commands -> Run workflow
@@ -56,11 +56,23 @@ def main() -> None:
             "Authorization": f"Bot {bot_token}",
             "Content-Type": "application/json",
         },
-        json=[{
-            "name": "approvals",
-            "description": "Review pending AI Simplified Lab metadata proposals",
-            "type": 1,
-        }],
+        json=[
+            {
+                "name": "approvals",
+                "description": "Review pending metadata proposals and approve or reject them",
+                "type": 1,
+            },
+            {
+                "name": "status",
+                "description": "Check latest Strategist runs and owner review queue counts",
+                "type": 1,
+            },
+            {
+                "name": "attention",
+                "description": "See pending reviews and recent publishing issues",
+                "type": 1,
+            },
+        ],
         timeout=20,
     )
     if not response.ok:

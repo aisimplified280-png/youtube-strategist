@@ -4,11 +4,19 @@ const encoder = new TextEncoder();
 const EPHEMERAL = 64;
 const MAX_CLOCK_SKEW_SECONDS = 300;
 
-function hexToBytes(value: string, expectedHexLength: number): Uint8Array {
+// Provided by the Supabase Edge Runtime for background work after interaction acknowledgement.
+declare const EdgeRuntime: {
+  waitUntil(promise: Promise<unknown>): void;
+};
+
+function hexToBytes(value: string, expectedHexLength: number): Uint8Array<ArrayBuffer> {
   if (value.length !== expectedHexLength || !/^[0-9a-f]+$/i.test(value)) {
     throw new Error("Invalid hexadecimal encoding");
   }
-  return new Uint8Array(value.match(/.{2}/g)!.map((part) => parseInt(part, 16)));
+  const values = value.match(/.{2}/g)!.map((part) => parseInt(part, 16));
+  const bytes = new Uint8Array(new ArrayBuffer(values.length));
+  bytes.set(values);
+  return bytes;
 }
 
 async function verifyDiscordRequest(request: Request, rawBody: string, publicKey: string): Promise<boolean> {
@@ -423,6 +431,193 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
   return { type: 7, data: { content, embeds: [], components: [] } };
 }
 
+
+const STRATEGIST_APP_URL = "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app/";
+
+type OwnerAttentionSnapshot = {
+  runs: any[];
+  strategyPending: any[];
+  metadataPending: any[];
+  commentPending: any[];
+  strategyIssues: any[];
+  metadataIssues: any[];
+  commentIssues: any[];
+};
+
+function queueCount(rows: any[]): string {
+  return (rows || []).length >= 100 ? "100+" : String((rows || []).length);
+}
+
+async function loadOwnerAttentionSnapshot(ownerKey: string): Promise<OwnerAttentionSnapshot> {
+  const now = Date.now();
+  const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const thirtyDaysAgo = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const owner = { owner_key: `eq.${ownerKey}` };
+  const [runs, strategyPending, metadataPending, commentPending, strategyIssues, metadataIssues, commentIssues] =
+    await Promise.all([
+      supabaseRequest(`channel_strategy_runs?${new URLSearchParams({
+        ...owner, select: "cadence,status,started_at,finished_at,result,error",
+        order: "started_at.desc", limit: "3",
+      }).toString()}`),
+      supabaseRequest(`channel_strategy_actions?${new URLSearchParams({
+        ...owner, status: "eq.pending_review",
+        select: "id,video_id,video_title,reason,created_at",
+        order: "created_at.asc", limit: "100",
+      }).toString()}`),
+      supabaseRequest(`metadata_editor_audits?${new URLSearchParams({
+        ...owner, status: "eq.pending_review",
+        select: "id,video_id,video_title,updated_parts,result,created_at",
+        order: "created_at.asc", limit: "100",
+      }).toString()}`),
+      supabaseRequest(`comment_reply_drafts?${new URLSearchParams({
+        ...owner, status: "eq.pending_review", created_at: `gte.${sevenDaysAgo}`,
+        select: "id,video_id,video_title,comment_author_display_name,comment_text_snapshot,created_at",
+        order: "created_at.asc", limit: "100",
+      }).toString()}`),
+      supabaseRequest(`channel_strategy_actions?${new URLSearchParams({
+        ...owner, status: "in.(failed,verification_unavailable,skipped)",
+        updated_at: `gte.${thirtyDaysAgo}`,
+        select: "id,video_id,video_title,status,error,updated_at",
+        order: "updated_at.desc", limit: "100",
+      }).toString()}`),
+      supabaseRequest(`metadata_editor_audits?${new URLSearchParams({
+        ...owner, status: "in.(failed,stale,verification_unavailable)",
+        updated_at: `gte.${thirtyDaysAgo}`,
+        select: "id,video_id,video_title,status,error,updated_at",
+        order: "updated_at.desc", limit: "100",
+      }).toString()}`),
+      supabaseRequest(`comment_reply_drafts?${new URLSearchParams({
+        ...owner, status: "in.(failed,verification_unavailable,held_for_review,likely_spam)",
+        updated_at: `gte.${thirtyDaysAgo}`,
+        select: "id,video_id,video_title,comment_author_display_name,status,error,updated_at",
+        order: "updated_at.desc", limit: "100",
+      }).toString()}`),
+    ]);
+  return {
+    runs: runs || [],
+    strategyPending: strategyPending || [],
+    metadataPending: metadataPending || [],
+    commentPending: commentPending || [],
+    strategyIssues: strategyIssues || [],
+    metadataIssues: metadataIssues || [],
+    commentIssues: commentIssues || [],
+  };
+}
+
+function queueSection(rows: any[], formatter: (row: any) => string, empty: string): string {
+  if (!rows?.length) return empty;
+  return rows.slice(0, 5).map((row) => `• ${formatter(row)}`).join("\n") +
+    (rows.length > 5 ? `\n• Plus ${rows.length - 5} more.` : "");
+}
+
+function videoLabel(row: any): string {
+  const title = safeText(row.video_title || row.video_id || "YouTube item", 100);
+  const id = String(row.video_id || "");
+  return id.length === 11 ? `[${title}](https://www.youtube.com/watch?v=${encodeURIComponent(id)})` : title;
+}
+
+function buildStatusEmbed(snapshot: OwnerAttentionSnapshot) {
+  const schedulePending = snapshot.metadataPending.filter((row) => row.result?.kind === "schedule_recommendation");
+  const metadataPending = snapshot.metadataPending.filter((row) => row.result?.kind !== "schedule_recommendation");
+  const issueCount = snapshot.strategyIssues.length + snapshot.metadataIssues.length + snapshot.commentIssues.length;
+  const runLines = snapshot.runs.length
+    ? snapshot.runs.map((row) =>
+        `• ${safeText(row.cadence || "strategy", 20)} — ${safeText(row.status || "unknown", 35)} · ${formatScheduleTime(row.started_at)}`
+      ).join("\n")
+    : "No Strategist runs have been recorded.";
+  return {
+    title: "AI Simplified Lab · Channel status",
+    description: "Read-only snapshot of the owner review queues and recent monitoring runs.",
+    color: issueCount ? 15105570 : 3447003,
+    fields: [
+      {
+        name: "Waiting for review",
+        value:
+          `Channel Strategist: **${queueCount(snapshot.strategyPending)}**\n` +
+          `Metadata Editor: **${queueCount(metadataPending)}**\n` +
+          `Schedule recommendations: **${queueCount(schedulePending)}**\n` +
+          `Comment replies: **${queueCount(snapshot.commentPending)}**`,
+        inline: false,
+      },
+      {
+        name: "Recent issues · last 30 days",
+        value:
+          `Strategy: **${queueCount(snapshot.strategyIssues)}** · ` +
+          `Metadata: **${queueCount(snapshot.metadataIssues)}** · ` +
+          `Comments: **${queueCount(snapshot.commentIssues)}**`,
+        inline: false,
+      },
+      { name: "Latest Strategist runs", value: clipEmbed(runLines, 1000), inline: false },
+    ],
+    url: STRATEGIST_APP_URL,
+  };
+}
+
+function buildAttentionEmbed(snapshot: OwnerAttentionSnapshot) {
+  const scheduleRows = snapshot.metadataPending.filter((row) => row.result?.kind === "schedule_recommendation");
+  const metadataRows = snapshot.metadataPending.filter((row) => row.result?.kind !== "schedule_recommendation");
+  const failures = [
+    ...snapshot.strategyIssues.map((row) => ({ ...row, source_label: "Strategy" })),
+    ...snapshot.metadataIssues.map((row) => ({ ...row, source_label: "Metadata" })),
+    ...snapshot.commentIssues.map((row) => ({ ...row, source_label: "Comment reply" })),
+  ];
+  const total = snapshot.strategyPending.length + metadataRows.length + scheduleRows.length +
+    snapshot.commentPending.length + failures.length;
+  if (!total) {
+    return {
+      title: "YouTube Strategist · Nothing needs attention",
+      description: "Your saved review queues are clear, and no recent publishing issues were found.",
+      color: 3066993,
+      url: STRATEGIST_APP_URL,
+    };
+  }
+  const strategyText = queueSection(snapshot.strategyPending, (row) =>
+    `${videoLabel(row)} — ${safeText(row.reason || "Review requested.", 120)}`,
+  "No Channel Strategist proposals are waiting.");
+  const metadataText = queueSection(metadataRows, (row) =>
+    `${videoLabel(row)} — ${safeText((row.updated_parts || []).join(", ") || "Metadata changes", 90)}`,
+  "No full-metadata drafts are waiting.");
+  const scheduleText = queueSection(scheduleRows, (row) =>
+    `${videoLabel(row)} — individual schedule review required`,
+  "No schedule changes are waiting.");
+  const commentText = queueSection(snapshot.commentPending, (row) =>
+    `${safeText(row.video_title || row.video_id || "Video", 70)} · ${safeText(row.comment_author_display_name || "Viewer", 45)}: ${safeText(row.comment_text_snapshot || "New comment", 130)}`,
+  "No recent comment replies are waiting.");
+  const failureText = queueSection(failures, (row) =>
+    `[${safeText(row.source_label, 30)}] ${safeText(row.video_title || row.video_id || "Item", 70)} — ${safeText(row.status || "issue", 40)}. Open the workspace for details.`,
+  "No recent publishing issues were found.");
+  return {
+    title: `YouTube Strategist · ${total} attention item(s)`,
+    description: "Read-only summary. Use /approvals for metadata approval buttons; comment replies remain manually approved in Comments Inbox.",
+    color: failures.length ? 15158332 : 15105570,
+    fields: [
+      { name: `Channel Strategist · ${snapshot.strategyPending.length}`, value: clipEmbed(strategyText, 850), inline: false },
+      { name: `Metadata Editor · ${metadataRows.length}`, value: clipEmbed(metadataText, 850), inline: false },
+      { name: `Schedule recommendations · ${scheduleRows.length}`, value: clipEmbed(scheduleText, 850), inline: false },
+      { name: `Comment replies · ${snapshot.commentPending.length}`, value: clipEmbed(commentText, 850), inline: false },
+      { name: `Recent issues · ${failures.length}`, value: clipEmbed(failureText, 850), inline: false },
+    ],
+    url: STRATEGIST_APP_URL,
+  };
+}
+
+async function renderOwnerReadOnlyCommand(payload: any, ownerKey: string, command: "status" | "attention") {
+  const applicationId = String(payload.application_id || "");
+  const token = String(payload.token || "");
+  if (!applicationId || !token) throw new Error("Discord interaction credentials are missing.");
+  const snapshot = await loadOwnerAttentionSnapshot(ownerKey);
+  const embed = command === "status" ? buildStatusEmbed(snapshot) : buildAttentionEmbed(snapshot);
+  await editOriginalResponse(applicationId, token, {
+    content: "",
+    embeds: [embed],
+    components: [{
+      type: 1,
+      components: [{ type: 2, style: 5, label: "Open YouTube Strategist", url: STRATEGIST_APP_URL }],
+    }],
+    allowed_mentions: { parse: [] },
+  });
+}
+
 Deno.serve(async (request: Request) => {
   if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
   const rawBody = await request.text();
@@ -476,6 +671,33 @@ Deno.serve(async (request: Request) => {
     return deferred;
   }
 
+  // Read-only owner commands are deferred before any Supabase lookup.
+  const readOnlyCommand = String(payload?.data?.name || "");
+  if (payload?.type === 2 && (readOnlyCommand === "status" || readOnlyCommand === "attention")) {
+    const applicationId = String(payload.application_id || "");
+    const token = String(payload.token || "");
+    const deferred = jsonResponse({ type: 5, data: { flags: EPHEMERAL } });
+    EdgeRuntime.waitUntil((async () => {
+      try {
+        const ownerKey = await resolveSingleActiveOwnerKey();
+        await renderOwnerReadOnlyCommand(payload, ownerKey, readOnlyCommand as "status" | "attention");
+      } catch (error) {
+        console.error("Could not build Discord owner status:", error instanceof Error ? error.message : "unknown error");
+        if (applicationId && token) {
+          try {
+            await editOriginalResponse(applicationId, token, {
+              content: "The owner status could not be loaded safely. Please retry the command or open YouTube Strategist.",
+              embeds: [], components: [], allowed_mentions: { parse: [] },
+            });
+          } catch {
+            // The interaction token may have expired.
+          }
+        }
+      }
+    })());
+    return deferred;
+  }
+
   // Acknowledge button clicks immediately by deferring the message update. Owner
   // resolution and the compare-and-set decision then run off the request path.
   if (payload?.type === 3) {
@@ -511,5 +733,5 @@ Deno.serve(async (request: Request) => {
     return deferred;
   }
 
-  return jsonResponse(interactionMessage("Unsupported command. Use /approvals to review metadata proposals."));
+  return jsonResponse(interactionMessage("Unsupported command. Use /approvals, /status, or /attention."));
 });
