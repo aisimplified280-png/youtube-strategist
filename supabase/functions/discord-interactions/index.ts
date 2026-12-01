@@ -273,19 +273,26 @@ async function sendApprovalReview(payload: any, ownerKey: string) {
     return;
   }
 
-  const refs = rows.map((row: any) => ({
+  const bulkRows = rows.filter((row: any) => !(
+    row.source === "meta" && row.result?.kind === "schedule_recommendation"
+  ));
+  const refs = bulkRows.map((row: any) => ({
     source: row.source,
     id: String(row.id),
     digest: String(row.approval_digest || ""),
+    result: row.result || {},
   }));
-  const batchRows = await supabaseRequest("discord_approval_batches", "POST", {
-    owner_key: ownerKey,
-    proposal_refs: refs,
-    status: "pending",
-    expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-  });
-  const batchId = String(batchRows?.[0]?.id || "");
-  if (!batchId) throw new Error("Could not create the approval snapshot for this Discord review.");
+  let batchId = "";
+  if (bulkRows.length) {
+    const batchRows = await supabaseRequest("discord_approval_batches", "POST", {
+      owner_key: ownerKey,
+      proposal_refs: refs,
+      status: "pending",
+      expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+    });
+    batchId = String(batchRows?.[0]?.id || "");
+    if (!batchId) throw new Error("Could not create the approval snapshot for this Discord review.");
+  }
 
   const cardSends = rows.map((row: any) => {
     const digest = String(row.approval_digest || "");
@@ -301,13 +308,15 @@ async function sendApprovalReview(payload: any, ownerKey: string) {
       }],
     });
   });
-  const bulkSend = sendFollowup(applicationId, token, {
-    content: `Review batch: **${rows.length} proposal(s)** shown above. Approve All applies only to these exact proposals, and expires in 15 minutes.`,
-    components: [{
-      type: 1,
-      components: [{ type: 2, style: 3, label: `Approve All ${rows.length}`, custom_id: `batch:approve_all:${batchId}` }],
-    }],
-  });
+  const bulkSend = bulkRows.length
+    ? sendFollowup(applicationId, token, {
+        content: `Bulk review: **${bulkRows.length} metadata proposal(s)** shown above. Schedule changes are excluded and must be approved individually. This batch expires in 15 minutes.`,
+        components: [{
+          type: 1,
+          components: [{ type: 2, style: 3, label: `Approve All ${bulkRows.length}`, custom_id: `batch:approve_all:${batchId}` }],
+        }],
+      })
+    : Promise.resolve();
   // The initial interaction has already been acknowledged. Send review cards concurrently
   // to avoid serial network round-trips while sendFollowup handles explicit Discord 429s.
   const delivery = await Promise.allSettled([...cardSends, bulkSend]);
@@ -348,6 +357,7 @@ async function approveAllBatch(payload: any, ownerKey: string, actorId: string) 
       status: "approved",
       ...(table === "metadata_editor_audits" ? { approved_by: ownerKey, approved_at: now, error: null } : {}),
       result: {
+        ...(ref.result || {}),
         source: "discord", action: "approve", discord_user_id: actorId,
         discord_interaction_id: String(payload.id || ""), bulk_batch_id: batchId, decided_at: now,
       },
@@ -369,7 +379,7 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
   if (!match) return { type: 7, data: { content: "This approval button is invalid or expired.", components: [] } };
   const [, source, decision, auditId, digestPrefix] = match;
   const table = source === "strategy" ? "channel_strategy_actions" : "metadata_editor_audits";
-  const select = "id,video_id,video_title,approval_digest";
+  const select = "id,video_id,video_title,approval_digest,result";
   const params = new URLSearchParams({
     id: `eq.${auditId}`, owner_key: `eq.${ownerKey}`,
     status: "eq.pending_review", select, limit: "1",
@@ -391,10 +401,16 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
       approved_at: decision === "approve" ? now : null,
       error: null,
     } : {}),
-    result: {
-      source: "discord", action: decision, discord_user_id: actorId,
-      discord_interaction_id: String(payload.id || ""), decided_at: now,
-    },
+    result: decision === "approve" && source === "meta"
+      ? {
+          ...(audit.result || {}),
+          source: "discord", action: decision, discord_user_id: actorId,
+          discord_interaction_id: String(payload.id || ""), decided_at: now,
+        }
+      : {
+          source: "discord", action: decision, discord_user_id: actorId,
+          discord_interaction_id: String(payload.id || ""), decided_at: now,
+        },
     updated_at: now,
   });
   if (!result.length) {
