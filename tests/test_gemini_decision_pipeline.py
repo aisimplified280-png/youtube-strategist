@@ -837,6 +837,16 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
              patch("channel_strategy_worker._get_owner_credentials", return_value=MagicMock()), \
              patch("channel_strategy_worker.build", return_value=MagicMock()), \
              patch("channel_strategy_worker.collect_channel_snapshot", return_value={"metrics_period": {}, "catalogue": {"uploads_found": 10}}), \
+             patch(
+                 "channel_strategy_worker.collect_channel_intelligence",
+                 return_value={
+                     "patterns": {},
+                     "daily_rows_collected": 0,
+                     "scheduled_upload_count": 0,
+                     "derived_metrics_status": "disabled_pending_youtube_approval",
+                     "daily_activity_status": "unavailable",
+                 },
+             ), \
              patch("channel_strategy_worker.generate_strategy_report", return_value=({"metadata_candidates": []}, "gemini-3.1-pro-preview")), \
              patch.dict("os.environ", {"GEMINI_API_KEY": "fake_gemini_key"}):
             res = run_strategy_agent(mock_store, MagicMock(), trigger_source="workflow_dispatch", cadence="daily")

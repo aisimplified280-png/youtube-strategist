@@ -113,23 +113,62 @@ function clipEmbed(value: string, max = 700): string {
   return value.slice(0, max - 18) + "\n… [truncated]";
 }
 
+function formatScheduleTime(value: unknown): string {
+  const raw = String(value || "");
+  const parsed = new Date(raw);
+  if (!raw || Number.isNaN(parsed.getTime())) return safeText(raw || "Unavailable", 80);
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(parsed) + " IST";
+}
+
 function proposalEmbed(row: any) {
   const before = row.before_metadata || {};
   const after = row.proposed_metadata || {};
+  const result = row.result || {};
+  const scheduleRecommendation = result.schedule_recommendation || {};
+  const isScheduleChange = result.kind === "schedule_recommendation";
   const fields: any[] = [];
-  for (const [key, label] of [["title", "TITLE"], ["description", "DESCRIPTION"], ["tags", "TAGS"]] as const) {
-    const oldValue = displayMetadata(before, key);
-    const newValue = displayMetadata(after, key);
-    if (oldValue === newValue) continue;
-    fields.push({ name: `BEFORE — ${label}`, value: clipEmbed(oldValue), inline: false });
-    fields.push({ name: `PROPOSED — ${label}`, value: clipEmbed(newValue), inline: false });
+
+  if (isScheduleChange) {
+    const currentTime = before?.status?.publishAt || scheduleRecommendation.current_publish_at;
+    const proposedTime = after?.status?.publishAt || scheduleRecommendation.recommended_publish_at;
+    fields.push({ name: "CURRENT PUBLISH SCHEDULE", value: formatScheduleTime(currentTime), inline: false });
+    fields.push({ name: "PROPOSED PUBLISH SCHEDULE", value: formatScheduleTime(proposedTime), inline: false });
+    const scheduleEvidence = scheduleRecommendation.evidence || {};
+    fields.push({
+      name: "OBSERVED FIRST-7D COMPARISON",
+      value: clipEmbed(
+        `Current slot: ${scheduleEvidence.current_slot_median_first_7d_views ?? "N/A"} median views from ${scheduleEvidence.current_slot_videos ?? 0} videos\n` +
+        `Proposed slot: ${scheduleEvidence.recommended_slot_median_first_7d_views ?? "N/A"} median views from ${scheduleEvidence.recommended_slot_videos ?? 0} videos\n` +
+        `Observed difference: ${scheduleEvidence.observed_median_view_difference_percent ?? "N/A"}%`,
+        700,
+      ),
+      inline: false,
+    });
+    fields.push({
+      name: "IMPORTANT",
+      value: "This is an observed early-performance association, not a prediction. Nothing changes until you approve this individual schedule proposal.",
+      inline: false,
+    });
+  } else {
+    for (const [key, label] of [["title", "TITLE"], ["description", "DESCRIPTION"], ["tags", "TAGS"]] as const) {
+      const oldValue = displayMetadata(before, key);
+      const newValue = displayMetadata(after, key);
+      if (oldValue === newValue) continue;
+      fields.push({ name: `BEFORE — ${label}`, value: clipEmbed(oldValue), inline: false });
+      fields.push({ name: `PROPOSED — ${label}`, value: clipEmbed(newValue), inline: false });
+    }
+    if (!fields.length) {
+      fields.push({ name: "Metadata", value: "No title, description or tag difference was found in the stored proposal. Review it in YouTube Strategist before taking action.", inline: false });
+    }
   }
-  if (!fields.length) {
-    fields.push({ name: "Metadata", value: "No title, description or tag difference was found in the stored proposal. Review it in YouTube Strategist before taking action.", inline: false });
-  }
+
   const evidence = row.evidence || {};
   const confidence = evidence.confidence;
-  const rationale = evidence.rationale || evidence.factual_evidence || row.reason || "No additional rationale was recorded.";
+  const rationale = scheduleRecommendation.rationale || evidence.rationale || evidence.factual_evidence || row.reason || "No additional rationale was recorded.";
   fields.push({ name: "WHY THIS CHANGE", value: clipEmbed(String(rationale), 700), inline: false });
   if (confidence !== null && confidence !== undefined && confidence !== "") {
     const score = Number(confidence);
@@ -141,12 +180,12 @@ function proposalEmbed(row: any) {
     title: safeText(row.video_title || "Untitled video", 240),
     url: `https://www.youtube.com/watch?v=${encodeURIComponent(String(row.video_id || ""))}`,
     description: [
-      `**Source:** ${row.source === "strategy" ? "Channel Strategist" : "Metadata Editor"}`,
+      `**Source:** ${row.source === "strategy" ? "Channel Strategist" : isScheduleChange ? "Schedule Optimizer" : "Metadata Editor"}`,
       `**Video ID:** ${safeText(row.video_id, 20)}`,
-      `**Review reason:** ${safeText(row.reason || evidence.rationale || "Owner review requested.", 500)}`,
+      `**Review reason:** ${safeText(scheduleRecommendation.rationale || row.reason || evidence.rationale || "Owner review requested.", 500)}`,
     ].join("\n"),
     fields,
-    color: 3447003,
+    color: isScheduleChange ? 15105570 : 3447003,
   };
 }
 
@@ -216,7 +255,7 @@ async function sendApprovalReview(payload: any, ownerKey: string) {
   const common = { owner_key: `eq.${ownerKey}`, status: "eq.pending_review", order: "created_at.asc", limit: "5" };
   const [editorRows, strategyRows] = await Promise.all([
     supabaseRequest(`metadata_editor_audits?${new URLSearchParams({
-      ...common, select: "id,video_id,video_title,before_metadata,proposed_metadata,updated_parts,approval_digest,created_at",
+      ...common, select: "id,video_id,video_title,before_metadata,proposed_metadata,updated_parts,approval_digest,created_at,result",
     }).toString()}`),
     supabaseRequest(`channel_strategy_actions?${new URLSearchParams({
       ...common, select: "id,video_id,video_title,before_metadata,proposed_metadata,approval_digest,created_at,evidence,reason,classification",
@@ -234,19 +273,26 @@ async function sendApprovalReview(payload: any, ownerKey: string) {
     return;
   }
 
-  const refs = rows.map((row: any) => ({
+  const bulkRows = rows.filter((row: any) => !(
+    row.source === "meta" && row.result?.kind === "schedule_recommendation"
+  ));
+  const refs = bulkRows.map((row: any) => ({
     source: row.source,
     id: String(row.id),
     digest: String(row.approval_digest || ""),
+    result: row.result || {},
   }));
-  const batchRows = await supabaseRequest("discord_approval_batches", "POST", {
-    owner_key: ownerKey,
-    proposal_refs: refs,
-    status: "pending",
-    expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-  });
-  const batchId = String(batchRows?.[0]?.id || "");
-  if (!batchId) throw new Error("Could not create the approval snapshot for this Discord review.");
+  let batchId = "";
+  if (bulkRows.length) {
+    const batchRows = await supabaseRequest("discord_approval_batches", "POST", {
+      owner_key: ownerKey,
+      proposal_refs: refs,
+      status: "pending",
+      expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+    });
+    batchId = String(batchRows?.[0]?.id || "");
+    if (!batchId) throw new Error("Could not create the approval snapshot for this Discord review.");
+  }
 
   const cardSends = rows.map((row: any) => {
     const digest = String(row.approval_digest || "");
@@ -262,13 +308,15 @@ async function sendApprovalReview(payload: any, ownerKey: string) {
       }],
     });
   });
-  const bulkSend = sendFollowup(applicationId, token, {
-    content: `Review batch: **${rows.length} proposal(s)** shown above. Approve All applies only to these exact proposals, and expires in 15 minutes.`,
-    components: [{
-      type: 1,
-      components: [{ type: 2, style: 3, label: `Approve All ${rows.length}`, custom_id: `batch:approve_all:${batchId}` }],
-    }],
-  });
+  const bulkSend = bulkRows.length
+    ? sendFollowup(applicationId, token, {
+        content: `Bulk review: **${bulkRows.length} metadata proposal(s)** shown above. Schedule changes are excluded and must be approved individually. This batch expires in 15 minutes.`,
+        components: [{
+          type: 1,
+          components: [{ type: 2, style: 3, label: `Approve All ${bulkRows.length}`, custom_id: `batch:approve_all:${batchId}` }],
+        }],
+      })
+    : Promise.resolve();
   // The initial interaction has already been acknowledged. Send review cards concurrently
   // to avoid serial network round-trips while sendFollowup handles explicit Discord 429s.
   const delivery = await Promise.allSettled([...cardSends, bulkSend]);
@@ -309,6 +357,7 @@ async function approveAllBatch(payload: any, ownerKey: string, actorId: string) 
       status: "approved",
       ...(table === "metadata_editor_audits" ? { approved_by: ownerKey, approved_at: now, error: null } : {}),
       result: {
+        ...(ref.result || {}),
         source: "discord", action: "approve", discord_user_id: actorId,
         discord_interaction_id: String(payload.id || ""), bulk_batch_id: batchId, decided_at: now,
       },
@@ -330,7 +379,7 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
   if (!match) return { type: 7, data: { content: "This approval button is invalid or expired.", components: [] } };
   const [, source, decision, auditId, digestPrefix] = match;
   const table = source === "strategy" ? "channel_strategy_actions" : "metadata_editor_audits";
-  const select = "id,video_id,video_title,approval_digest";
+  const select = "id,video_id,video_title,approval_digest,result";
   const params = new URLSearchParams({
     id: `eq.${auditId}`, owner_key: `eq.${ownerKey}`,
     status: "eq.pending_review", select, limit: "1",
@@ -352,10 +401,16 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
       approved_at: decision === "approve" ? now : null,
       error: null,
     } : {}),
-    result: {
-      source: "discord", action: decision, discord_user_id: actorId,
-      discord_interaction_id: String(payload.id || ""), decided_at: now,
-    },
+    result: source === "meta"
+      ? {
+          ...(audit.result || {}),
+          source: "discord", action: decision, discord_user_id: actorId,
+          discord_interaction_id: String(payload.id || ""), decided_at: now,
+        }
+      : {
+          source: "discord", action: decision, discord_user_id: actorId,
+          discord_interaction_id: String(payload.id || ""), decided_at: now,
+        },
     updated_at: now,
   });
   if (!result.length) {

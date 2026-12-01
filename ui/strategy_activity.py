@@ -10,7 +10,7 @@ import streamlit as st
 
 import youtube_analytics_connector as connector
 from core.strategy_learning import rollback_strategy_action
-from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource
+from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource, validate_schedule_recommendation
 
 
 def _pretty_status(value: str) -> str:
@@ -167,6 +167,8 @@ def _publish_metadata_editor_audit(store, youtube, audit: dict) -> tuple[bool, s
     try:
         before = normalize_video_resource(audit.get("before_metadata") or {})
         proposed = normalize_video_resource(audit.get("proposed_metadata") or {})
+        if str((audit.get("result") or {}).get("kind") or "") == "schedule_recommendation":
+            validate_schedule_recommendation(proposed)
         digest = str(audit.get("approval_digest") or "")
         expected = connector.metadata_proposal_digest(video_id, before, proposed)
         if not digest or not hmac.compare_digest(expected, digest):
@@ -199,10 +201,20 @@ def _publish_metadata_editor_audit(store, youtube, audit: dict) -> tuple[bool, s
             })
             return False, "There are no metadata changes to publish."
 
+        prior_result = audit.get("result") or {}
+        final_result = (
+            {
+                "kind": "schedule_recommendation",
+                "schedule_recommendation": prior_result.get("schedule_recommendation") or {},
+                "publish_result": result,
+            }
+            if prior_result.get("kind") == "schedule_recommendation"
+            else result
+        )
         store.update_metadata_editor_audit(audit_id, {
             "status": "approved_published",
             "after_metadata": result.get("resource") or proposed,
-            "result": result,
+            "result": final_result,
             "published_at": datetime.now(timezone.utc).isoformat(),
             "error": None,
         })
@@ -213,6 +225,17 @@ def _publish_metadata_editor_audit(store, youtube, audit: dict) -> tuple[bool, s
             "error": str(error)[:1500],
         })
         return False, "The update may have reached YouTube, but verification is unavailable. Reload the video before retrying."
+    except connector.MetadataValidationError as error:
+        status = (
+            "stale"
+            if str((audit.get("result") or {}).get("kind") or "") == "schedule_recommendation"
+            else "failed"
+        )
+        store.update_metadata_editor_audit(audit_id, {
+            "status": status,
+            "error": str(error)[:1500],
+        })
+        return False, str(error)
     except RuntimeError as error:
         status = "stale" if "changed after review" in str(error).casefold() else "failed"
         store.update_metadata_editor_audit(audit_id, {
@@ -406,6 +429,14 @@ def render_strategy_activity(store, youtube=None):
             )
             if active_section == "Review queue" else []
         )
+        schedule_pending = [
+            item for item in metadata_pending
+            if str((item.get("result") or {}).get("kind") or "") == "schedule_recommendation"
+        ]
+        metadata_editor_pending = [
+            item for item in metadata_pending
+            if str((item.get("result") or {}).get("kind") or "") != "schedule_recommendation"
+        ]
         live_pending_count = None
         if active_section == "Overview":
             try:
@@ -574,6 +605,96 @@ def render_strategy_activity(store, youtube=None):
                 delta_text = f"{delta:+.1f}% vs prior period" if isinstance(delta, (int, float)) else None
                 col.metric(label, number, delta=delta_text)
 
+            intelligence = snapshot.get("channel_intelligence") or {}
+            if intelligence:
+                st.markdown("### Channel intelligence")
+                daily_status = str(intelligence.get("daily_activity_status") or "unknown").replace("_", " ").title()
+                intel_cols = st.columns(3)
+                intel_cols[0].metric("Daily rows collected", int(intelligence.get("daily_rows_collected") or 0))
+                intel_cols[1].metric("Scheduled uploads", int(intelligence.get("scheduled_upload_count") or 0))
+                intel_cols[2].metric("Daily history", daily_status)
+                history_period = intelligence.get("history_period") or {}
+                st.caption(
+                    f"Local upload-time timezone: {intelligence.get('timezone') or 'Asia/Kolkata'} · "
+                    f"Daily activity period: {history_period.get('start', '?')} to {history_period.get('end', '?')} · "
+                    "Daily performance is not hourly attribution."
+                )
+                if intelligence.get("daily_activity_error"):
+                    st.warning(f"Daily activity history unavailable: {intelligence.get('daily_activity_error')}")
+                intel_patterns = intelligence.get("patterns") or {}
+                timing_rows = [
+                    item for item in (intel_patterns.get("timing_by_time_window") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                weekday_rows = [
+                    item for item in (intel_patterns.get("timing_by_weekday") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                joint_rows = [
+                    item for item in (intel_patterns.get("timing_by_weekday_and_window") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                metadata_rows = [
+                    item for item in (intel_patterns.get("metadata_title_features") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                if intelligence.get("derived_metrics_status") == "disabled_pending_youtube_approval":
+                    st.warning(
+                        "Pattern analysis and adaptive schedule recommendations are disabled until YouTube "
+                        "approves this API client's additional Analytics & Reporting derived-metrics use case. "
+                        "Raw authorized daily statistics and scheduled-upload inventory can still be collected."
+                    )
+                    st.markdown(
+                        "[Review YouTube's additional policies for derived metrics and data storage](https://developers.google.com/youtube/terms/derived-metrics-policy)"
+                    )
+                elif timing_rows:
+                    st.markdown("**Early performance by publishing window**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Window (IST)": str(item.get("group") or "").replace("_", " ").title(),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in timing_rows], use_container_width=True, hide_index=True)
+                if weekday_rows:
+                    st.markdown("**Early performance by publishing weekday**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Weekday": item.get("group"),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in weekday_rows], use_container_width=True, hide_index=True)
+                if joint_rows:
+                    st.markdown("**Combined publishing slots used by the schedule optimizer**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Weekday": item.get("weekday"),
+                        "Window (IST)": str(item.get("time_window") or "").replace("_", " ").title(),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Typical publish hour (IST)": item.get("median_publish_hour_local"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in joint_rows], use_container_width=True, hide_index=True)
+                if metadata_rows:
+                    st.markdown("**Title-structure cohorts**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Title feature": str(item.get("title_feature") or "").replace("_", " ").title(),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in metadata_rows], use_container_width=True, hide_index=True)
+                if (
+                    intelligence.get("derived_metrics_status") != "disabled_pending_youtube_approval"
+                    and not (timing_rows or weekday_rows or joint_rows or metadata_rows)
+                ):
+                    st.info(
+                        "Not enough complete first-seven-day observations to identify reliable timing or title patterns yet. "
+                        "Cohorts need at least five comparable uploads; smaller groups are intentionally not promoted as recommendations."
+                    )
+                st.caption(intelligence.get("note") or "Observed patterns are descriptive, not causal.")
+
             report = latest.get("strategy_report") or {}
             st.markdown("### AI strategy briefing")
             if report.get("executive_summary"):
@@ -625,21 +746,21 @@ def render_strategy_activity(store, youtube=None):
             "Review the exact original and proposed metadata. Bulk publishing requires a separate "
             "confirmation that you have reviewed every proposal. Each update is still checked against live YouTube metadata."
         )
-        total_pending = len(pending) + len(metadata_pending)
+        total_pending = len(pending) + len(metadata_editor_pending)
         if total_pending:
             queue_ids = (
                 [f"strategy:{item.get('id')}" for item in pending]
-                + [f"editor:{item.get('id')}" for item in metadata_pending]
+                + [f"editor:{item.get('id')}" for item in metadata_editor_pending]
             )
             bulk_queue_fingerprint = hashlib.sha256(
                 "|".join(sorted(queue_ids)).encode("utf-8")
             ).hexdigest()[:12]
             bulk_confirmed = st.checkbox(
-                f"I reviewed all {total_pending} proposals and approve publishing every item in this queue.",
+                f"I reviewed all {total_pending} metadata proposals and approve publishing every item in this batch.",
                 key=f"strategy_bulk_publish_confirm_{bulk_queue_fingerprint}",
             )
             if st.button(
-                f"Publish all {total_pending} pending proposals",
+                f"Publish all {total_pending} metadata proposals",
                 key="strategy_publish_all",
                 type="primary",
                 disabled=not bulk_confirmed or youtube is None,
@@ -661,7 +782,7 @@ def render_strategy_activity(store, youtube=None):
                     ]
                     eligible_metadata = [
                         fresh_metadata_by_id[str(item.get("id"))]
-                        for item in metadata_pending
+                        for item in metadata_editor_pending
                         if str(item.get("id")) in fresh_metadata_by_id
                     ]
                     eligible_count = len(eligible_strategy) + len(eligible_metadata)
@@ -697,7 +818,10 @@ def render_strategy_activity(store, youtube=None):
                     _invalidate_activity_cache(store)
                     st.error(f"Bulk publish stopped safely: {error}")
         else:
-            st.success("The review queue is clear.")
+            if schedule_pending:
+                st.info("Only individually approved schedule recommendations are waiting below. They are excluded from Publish all.")
+            else:
+                st.success("The review queue is clear.")
         for index, action in enumerate(pending, 1):
             action_id = str(action.get("id") or f"pending-{index}")
             title = action.get("video_title") or "Untitled video"
@@ -822,11 +946,82 @@ def render_strategy_activity(store, youtube=None):
                         except Exception as error:
                             st.error(f"Could not update the action log: {error}")
 
-        if metadata_pending:
+        if schedule_pending:
+            st.divider()
+            st.markdown("### Scheduled upload recommendations")
+            st.caption(
+                "These proposals change when an upcoming private video becomes public. "
+                "They are never included in Publish all; each requires its own explicit approval."
+            )
+            for audit in schedule_pending:
+                audit_id = str(audit.get("id") or "")
+                video_id = str(audit.get("video_id") or "")
+                result_payload = audit.get("result") or {}
+                recommendation = result_payload.get("schedule_recommendation") or {}
+                before_status = (audit.get("before_metadata") or {}).get("status") or {}
+                proposed_status = (audit.get("proposed_metadata") or {}).get("status") or {}
+                current_time = str(before_status.get("publishAt") or recommendation.get("current_publish_at") or "Unavailable")
+                proposed_time = str(proposed_status.get("publishAt") or recommendation.get("recommended_publish_at") or "Unavailable")
+                evidence = recommendation.get("evidence") or {}
+                with st.container(border=True):
+                    st.markdown(f"**{audit.get('video_title') or recommendation.get('title') or video_id}**")
+                    st.caption(f"Video ID: {video_id} · Upcoming private upload")
+                    current_col, proposed_col = st.columns(2)
+                    with current_col:
+                        st.markdown("**Current schedule**")
+                        st.code(current_time)
+                    with proposed_col:
+                        st.markdown("**Recommended schedule**")
+                        st.code(proposed_time)
+                    st.write(recommendation.get("rationale") or "A schedule adjustment was suggested from the channel's historical upload patterns.")
+                    ev_cols = st.columns(3)
+                    ev_cols[0].metric("Current-slot videos", int(evidence.get("current_slot_videos") or 0))
+                    ev_cols[1].metric("Recommended-slot videos", int(evidence.get("recommended_slot_videos") or 0))
+                    uplift = evidence.get("observed_median_view_difference_percent")
+                    ev_cols[2].metric("Observed first-7d difference", f"{float(uplift):+.1f}%" if isinstance(uplift, (int, float)) else "Unavailable")
+                    st.caption(
+                        recommendation.get("evidence_note")
+                        or "This is an observed association, not a prediction. The scheduled time has not been changed."
+                    )
+                    reviewed = st.checkbox(
+                        "I reviewed this exact schedule change and approve moving this video.",
+                        key=f"schedule_review_approve_{audit_id}_{str(audit.get('approval_digest') or '')[:10]}",
+                    )
+                    approve_col, reject_col = st.columns(2)
+                    with approve_col:
+                        if st.button(
+                            "Approve schedule change",
+                            type="primary",
+                            disabled=not reviewed or youtube is None,
+                            key=f"schedule_review_publish_{audit_id}",
+                            use_container_width=True,
+                        ):
+                            success, message = _publish_metadata_editor_audit(store, youtube, audit)
+                            if success:
+                                st.success("Schedule updated and verified in YouTube.")
+                            else:
+                                st.error(message)
+                            _invalidate_activity_cache(store)
+                            st.rerun()
+                    with reject_col:
+                        if st.button(
+                            "Reject schedule suggestion",
+                            key=f"schedule_review_reject_{audit_id}",
+                            use_container_width=True,
+                        ):
+                            store.update_metadata_editor_audit(audit_id, {
+                                "status": "rejected",
+                                "error": "Schedule suggestion rejected by channel owner. YouTube schedule was not changed.",
+                            })
+                            _invalidate_activity_cache(store)
+                            st.toast("Schedule suggestion rejected. YouTube was not changed.")
+                            st.rerun()
+
+        if metadata_editor_pending:
             st.divider()
             st.markdown("### Full metadata editor proposals")
             st.caption("These drafts were created in Metadata Editor. They are now reviewed and published from this central queue.")
-            for audit in metadata_pending:
+            for audit in metadata_editor_pending:
                 audit_id = str(audit.get("id") or "")
                 video_id = str(audit.get("video_id") or "")
                 parts = audit.get("updated_parts") or []
@@ -892,7 +1087,7 @@ def render_strategy_activity(store, youtube=None):
                             _invalidate_activity_cache(store)
                             st.toast("Metadata draft rejected. YouTube was not changed.")
                             st.rerun()
-        elif not pending:
+        elif not pending and not schedule_pending:
             st.caption("No full metadata editor drafts are waiting for review.")
 
     elif active_section == "Run & action history":

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time as time_module
+from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,8 @@ from googleapiclient.discovery import build
 import core.batch_metadata as batch_metadata
 import youtube_analytics_connector as connector
 from core.metadata_gatekeeper import evaluate_metadata_gatekeeper
+from core.channel_intelligence import collect_channel_intelligence, recommend_schedule_changes
+from core.metadata.resource import fetch_video_resource, normalize_video_resource
 from core.channel_strategy_agent import (
     DEFAULT_STRATEGY_MODEL,
     DEFAULT_STRATEGY_FALLBACKS,
@@ -69,7 +72,7 @@ def _compact_snapshot(snapshot: dict) -> dict:
     return {
         key: snapshot.get(key)
         for key in (
-            "metrics_period", "catalogue", "channel_metrics",
+            "metrics_period", "catalogue", "channel_intelligence", "channel_metrics",
             "previous_channel_metrics", "period_deltas_percent",
             "channel_metrics_status", "previous_metrics_status",
             "daily_trend_status", "daily_trend", "traffic_sources_status",
@@ -79,6 +82,102 @@ def _compact_snapshot(snapshot: dict) -> dict:
         )
     }
 
+
+
+
+def _stage_schedule_recommendations(
+    store,
+    youtube,
+    owner_key: str,
+    recommendations: list[dict],
+) -> dict:
+    """Persist exact schedule recommendations for owner review; never writes to YouTube."""
+    counts = {"staged": 0, "duplicate_pending": 0, "stale": 0, "failed": 0}
+    if youtube is None or not recommendations:
+        return counts
+
+    now = datetime.now(timezone.utc)
+    for recommendation in recommendations:
+        video_id = str(recommendation.get("video_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            counts["failed"] += 1
+            continue
+
+        try:
+            recent_audits = store.list_metadata_editor_audits(
+                video_id=video_id,
+                limit=20,
+                include_metadata=False,
+            )
+            expected_current = str(recommendation.get("current_publish_at") or "")
+            expected_target = str(recommendation.get("recommended_publish_at") or "")
+            duplicate = any(
+                str((item.get("result") or {}).get("kind") or "") == "schedule_recommendation"
+                and str(((item.get("result") or {}).get("schedule_recommendation") or {}).get("current_publish_at") or "") == expected_current
+                and str(((item.get("result") or {}).get("schedule_recommendation") or {}).get("recommended_publish_at") or "") == expected_target
+                and str(item.get("status") or "") in {
+                    "pending_review", "approved", "publishing", "approved_published", "rejected"
+                }
+                for item in (recent_audits or [])
+            )
+            if duplicate:
+                counts["duplicate_pending"] += 1
+                continue
+
+            # Re-fetch the live owner resource just before staging. The schedule
+            # recommendation is discarded if the owner changed it after scanning.
+            before = normalize_video_resource(fetch_video_resource(youtube, video_id))
+            current_status = before.get("status") or {}
+            if current_status.get("privacyStatus") != "private":
+                counts["stale"] += 1
+                continue
+            current_raw = str(current_status.get("publishAt") or "")
+            current_time = datetime.fromisoformat(current_raw.replace("Z", "+00:00"))
+            if current_time.tzinfo is None:
+                current_time = current_time.replace(tzinfo=timezone.utc)
+            target_raw = str(recommendation.get("recommended_publish_at") or "")
+            target_time = datetime.fromisoformat(target_raw.replace("Z", "+00:00"))
+            if target_time.tzinfo is None:
+                target_time = target_time.replace(tzinfo=timezone.utc)
+            expected_raw = str(recommendation.get("current_publish_at") or "")
+            expected_time = datetime.fromisoformat(expected_raw.replace("Z", "+00:00"))
+            if expected_time.tzinfo is None:
+                expected_time = expected_time.replace(tzinfo=timezone.utc)
+
+            if (
+                abs((current_time.astimezone(timezone.utc) - expected_time.astimezone(timezone.utc)).total_seconds()) > 1
+                or target_time.astimezone(timezone.utc) <= now + timedelta(hours=48)
+                or target_time == current_time
+            ):
+                counts["stale"] += 1
+                continue
+
+            proposed = deepcopy(before)
+            proposed_status = deepcopy(current_status)
+            proposed_status["privacyStatus"] = "private"
+            proposed_status["publishAt"] = target_time.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            proposed["status"] = proposed_status
+            digest = connector.metadata_proposal_digest(video_id, before, proposed)
+
+            store.create_metadata_editor_audit({
+                "video_id": video_id,
+                "video_title": str(recommendation.get("title") or "")[:200],
+                "before_metadata": before,
+                "proposed_metadata": proposed,
+                "updated_parts": ["status"],
+                "approval_digest": digest,
+                "status": "pending_review",
+                "result": {
+                    "kind": "schedule_recommendation",
+                    "schedule_recommendation": recommendation,
+                    "staging_note": "No schedule change has been made. Owner approval is required.",
+                },
+            })
+            counts["staged"] += 1
+        except Exception as error:
+            counts["failed"] += 1
+            log.warning("Could not stage schedule recommendation for %s: %s", video_id, error)
+    return counts
 
 def _infer_review_only_fields(candidate: dict, source: dict) -> list[str]:
     """Recover an omitted field list only from explicit, non-empty changed proposals.
@@ -1000,6 +1099,67 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             catalogue_limit=catalogue_limit,
             cadence=cadence,
         )
+        # Collect historical daily performance and scheduled-upload inventory as
+        # a separate, non-blocking intelligence layer. The existing strategy scan
+        # remains authoritative if this optional source is unavailable.
+        try:
+            scheduled_inventory = snapshot.get("scheduled_uploads") or []
+            channel_timezone = os.getenv("STRATEGY_CHANNEL_TIMEZONE", "Asia/Kolkata")
+            derived_metrics_allowed = (
+                os.getenv("STRATEGY_DERIVED_METRICS_ALLOWED", "false").strip().lower()
+                in {"1", "true", "yes", "approved"}
+            )
+            intelligence = collect_channel_intelligence(
+                reporting=reporting,
+                credentials=credentials,
+                store=store,
+                owner_key=owner_key,
+                video_rows=snapshot.get("metadata_catalogue") or [],
+                all_video_ids=(snapshot.get("catalogue_video_ids") or []),
+                scheduled_uploads=scheduled_inventory,
+                today=datetime.now(ZoneInfo("America/Los_Angeles")).date(),
+                history_days=max(28, min(int(os.getenv("STRATEGY_INTELLIGENCE_HISTORY_DAYS", "60")), 60)),
+                timezone_name=channel_timezone,
+                derived_metrics_allowed=derived_metrics_allowed,
+            )
+            schedule_recommendations = (
+                recommend_schedule_changes(
+                    scheduled_inventory,
+                    intelligence.get("patterns") or {},
+                    now=datetime.now(timezone.utc),
+                    timezone_name=channel_timezone,
+                )
+                if derived_metrics_allowed else []
+            )
+            staging_counts = _stage_schedule_recommendations(
+                store, youtube, owner_key, schedule_recommendations
+            )
+            intelligence["schedule_recommendation_count"] = len(schedule_recommendations)
+            intelligence["schedule_recommendations_staged"] = staging_counts
+            intelligence.pop("enriched_video_rows", None)
+            intelligence.pop("scheduled_uploads", None)
+            snapshot["channel_intelligence"] = intelligence
+            # Preserve the existing snapshot's authoritative video rows. The new
+            # intelligence collector does not replace any legacy evidence.
+            log.info(
+                "Channel intelligence: %s daily rows, %s scheduled uploads, derived metrics=%s, daily status=%s",
+                intelligence.get("daily_rows_collected", 0),
+                intelligence.get("scheduled_upload_count", 0),
+                intelligence.get("derived_metrics_status", "unknown"),
+                intelligence.get("daily_activity_status", "unknown"),
+            )
+        except Exception as intelligence_error:
+            snapshot["channel_intelligence"] = {
+                "daily_activity_status": "unavailable",
+                "error": f"{type(intelligence_error).__name__}: {str(intelligence_error)[:500]}",
+                "scheduled_upload_count": len(snapshot.get("scheduled_uploads") or []),
+                "patterns": {},
+            }
+            log.warning("Channel intelligence collection failed safely: %s", intelligence_error)
+        # These raw lists are not needed after the intelligence evidence is built.
+        snapshot.pop("metadata_catalogue", None)
+        snapshot.pop("catalogue_video_ids", None)
+
         target_video_id = str(target_video_id or os.getenv("STRATEGY_TARGET_VIDEO_ID", "")).strip()
         if target_video_id:
             snapshot = _inject_targeted_video_evidence(

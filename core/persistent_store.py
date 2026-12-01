@@ -590,7 +590,7 @@ class SupabasePersistentStore:
         """Persist an owner-scoped full-metadata draft for explicit review."""
         allowed = {
             "video_id", "video_title", "before_metadata", "proposed_metadata",
-            "updated_parts", "approval_digest", "status",
+            "updated_parts", "approval_digest", "status", "result", "error",
         }
         payload = {key: value for key, value in (values or {}).items() if key in allowed}
         payload["owner_key"] = self.owner_key
@@ -613,7 +613,7 @@ class SupabasePersistentStore:
         self, *, status: Optional[str] = None, video_id: Optional[str] = None,
         limit: int = 20, include_metadata: bool = False,
     ) -> list[Dict[str, Any]]:
-        projection = "id,video_id,video_title,updated_parts,approval_digest,status,approved_by,created_at,updated_at,published_at,error"
+        projection = "id,video_id,video_title,updated_parts,approval_digest,status,approved_by,created_at,updated_at,published_at,error,result"
         if include_metadata:
             projection += ",before_metadata,proposed_metadata"
         params = {

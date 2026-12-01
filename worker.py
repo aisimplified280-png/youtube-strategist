@@ -22,7 +22,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 from core.persistent_store import SupabasePersistentStore
-from core.metadata.resource import apply_approved_resource_proposal
+from core.metadata.resource import apply_approved_resource_proposal, validate_schedule_recommendation
 import youtube_analytics_connector as connector
 from strategist_chat import build_batch_metadata_generator
 import core.batch_metadata as batch_metadata
@@ -396,6 +396,8 @@ def process_approved_metadata_editor_audits(store, cipher, limit: int = 10) -> i
             continue
         processed += 1
         try:
+            if str((audit.get("result") or {}).get("kind") or "") == "schedule_recommendation":
+                validate_schedule_recommendation(audit.get("proposed_metadata") or {})
             credentials = _get_owner_credentials(store, owner_key, cipher)
             youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
             result = apply_approved_resource_proposal(
@@ -412,16 +414,23 @@ def process_approved_metadata_editor_audits(store, cipher, limit: int = 10) -> i
                     "error": "The approved proposal contained no metadata changes.",
                 })
                 continue
+            prior_result = audit.get("result") or {}
+            completed_result = {
+                "result": "success",
+                "source": "discord",
+                "updated_parts": result.get("updated_parts") or [],
+                "video_id": audit.get("video_id"),
+                "url": f"https://www.youtube.com/watch?v={audit.get('video_id')}",
+            }
+            if prior_result.get("kind") == "schedule_recommendation":
+                completed_result.update({
+                    "kind": "schedule_recommendation",
+                    "schedule_recommendation": prior_result.get("schedule_recommendation") or {},
+                })
             store.update_metadata_editor_audit(audit_id, {
                 "status": "approved_published",
                 "after_metadata": result.get("resource") or {},
-                "result": {
-                    "result": "success",
-                    "source": "discord",
-                    "updated_parts": result.get("updated_parts") or [],
-                    "video_id": audit.get("video_id"),
-                    "url": f"https://www.youtube.com/watch?v={audit.get('video_id')}",
-                },
+                "result": completed_result,
                 "error": None,
                 "published_at": datetime.now(timezone.utc).isoformat(),
             })
@@ -429,6 +438,11 @@ def process_approved_metadata_editor_audits(store, cipher, limit: int = 10) -> i
         except Exception as exc:
             if isinstance(exc, connector.MetadataVerificationUnavailableError):
                 status = "verification_unavailable"
+            elif (
+                str((audit.get("result") or {}).get("kind") or "") == "schedule_recommendation"
+                and isinstance(exc, connector.MetadataValidationError)
+            ):
+                status = "stale"
             elif isinstance(exc, RuntimeError) and "changed after review" in str(exc).casefold():
                 status = "stale"
             else:

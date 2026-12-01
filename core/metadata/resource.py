@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import hmac
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import youtube_analytics_connector as connector
@@ -77,6 +77,48 @@ def fetch_video_resource(youtube, video_id: str) -> dict:
             f"Video {video_id} is not owned by the configured channel."
         )
     return normalize_video_resource(items[0])
+
+
+def validate_schedule_recommendation(
+    proposed_resource: dict,
+    *,
+    now: datetime | None = None,
+    minimum_lead_hours: int = 48,
+) -> datetime:
+    """Fail closed before applying an AI schedule recommendation.
+
+    YouTube may publish immediately when a past publishAt is supplied, so an
+    AI-originated schedule proposal must still be at least 48 hours in the
+    future at the moment the owner approves it.
+    """
+    status = (proposed_resource or {}).get("status") or {}
+    if not isinstance(status, dict) or status.get("privacyStatus") != "private":
+        raise connector.MetadataValidationError(
+            "A schedule recommendation must keep the video private."
+        )
+    raw = status.get("publishAt")
+    if not raw:
+        raise connector.MetadataValidationError(
+            "The schedule recommendation does not contain a publishAt timestamp."
+        )
+    try:
+        scheduled_at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError as error:
+        raise connector.MetadataValidationError(
+            "The recommended publishAt timestamp is invalid."
+        ) from error
+    if scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("now must be timezone-aware.")
+    lead = max(48, int(minimum_lead_hours))
+    if scheduled_at.astimezone(timezone.utc) <= current.astimezone(timezone.utc) + timedelta(hours=lead):
+        raise connector.MetadataValidationError(
+            f"The recommended publish time must remain at least {lead} hours in the future. "
+            "Refresh the schedule recommendation instead of risking immediate publication."
+        )
+    return scheduled_at
 
 
 def _validate_resource(snapshot: dict) -> None:

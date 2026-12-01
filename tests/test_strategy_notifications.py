@@ -23,6 +23,33 @@ class TestStrategyNotifications(unittest.TestCase):
     def test_successful_noop_run_is_silent(self):
         self.assertEqual(build_notifications({"status": "completed"}, [], "success"), [])
 
+    def test_schedule_recommendation_creates_individual_review_notification(self):
+        audits = [{
+            "video_id": "abcdefghijk",
+            "video_title": "Upcoming long-form video",
+            "status": "pending_review",
+            "result": {
+                "kind": "schedule_recommendation",
+                "schedule_recommendation": {
+                    "current_publish_at": "2026-12-04T12:00:00Z",
+                    "recommended_publish_at": "2026-12-05T13:00:00Z",
+                    "evidence": {
+                        "current_slot_videos": 5,
+                        "recommended_slot_videos": 6,
+                        "observed_median_view_difference_percent": 40.0,
+                    },
+                },
+            },
+        }]
+        messages = build_notifications(
+            {"status": "completed"}, [], "success", schedule_audits=audits
+        )
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Schedule recommendation", messages[0]["title"])
+        self.assertIn("40.0%", messages[0]["message"])
+        self.assertIn("/approvals", messages[0]["message"])
+        self.assertIn("No schedule has been changed", messages[0]["message"])
+
     def test_shadow_notification_uses_real_newline_separators(self):
         messages = build_notifications(
             {"status": "completed"},
