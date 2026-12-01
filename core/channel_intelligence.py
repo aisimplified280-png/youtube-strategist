@@ -459,7 +459,10 @@ def build_channel_patterns(video_rows: list[dict[str, Any]]) -> dict[str, Any]:
         if _number(row.get("first_7d_views"))
         and row.get("publish_weekday_local")
         and row.get("publish_time_window")
-        and str(row.get("creator_content_type") or "").upper() not in {"UNSPECIFIED", "MIXED", ""}
+        and (
+            str(row.get("creator_content_type") or "").upper() not in {"UNSPECIFIED", "MIXED", ""}
+            or row.get("format_group") == "Standard videos (>180 sec)"
+        )
     ]
     return {
         "minimum_sample_for_recommendation": MIN_PATTERN_SAMPLE,
@@ -618,6 +621,7 @@ def discover_scheduled_uploads(
             "creator_content_type": None,
             "format_group": "Standard videos (>180 sec)" if duration is not None and duration > 180 else "Format unconfirmed",
             "duration_seconds": duration,
+            "has_live_stream_details": bool(resource.get("liveStreamingDetails")),
             "current_metadata": {
                 "title": str(snippet.get("title") or ""),
                 "description": str(snippet.get("description") or ""),
@@ -686,14 +690,11 @@ def recommend_schedule_changes(
         # remains unconfirmed and is never silently assumed to be a Short.
         duration = video.get("duration_seconds")
         confirmed_format = (
-            video.get("creator_content_type") == "SHORTS"
-            or (
-                video.get("creator_content_type") == "VIDEO_ON_DEMAND"
-                and _number(duration) and duration > 180
-            )
-            or (_number(duration) and duration > 180)
+            _number(duration) and duration > 180
+            and not video.get("has_live_stream_details", False)
+            and video.get("format_group") == "Standard videos (>180 sec)"
         )
-        if not confirmed_format or video.get("format_group") != "Standard videos (>180 sec)":
+        if not confirmed_format:
             continue
 
         current_local = current_utc.astimezone(zone)
