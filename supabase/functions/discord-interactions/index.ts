@@ -576,7 +576,7 @@ function buildAttentionEmbed(snapshot: OwnerAttentionSnapshot) {
     \`\${safeText(row.video_title || row.video_id || "Video", 70)} · \${safeText(row.comment_author_display_name || "Viewer", 45)}: \${safeText(row.comment_text_snapshot || "New comment", 130)}\`,
   "No recent comment replies are waiting.");
   const failureText = queueSection(failures, (row) =>
-    \`[\${safeText(row.source_label, 30)}] \${safeText(row.video_title || row.video_id || "Item", 70)} — \${safeText(row.status || "issue", 40)}\${row.error ? \`: \${safeText(row.error, 90)}\` : ""}\`,
+    \`[\${safeText(row.source_label, 30)}] \${safeText(row.video_title || row.video_id || "Item", 70)} — \${safeText(row.status || "issue", 40)}. Open the workspace for details.\`,
   "No recent publishing issues were found.");
   return {
     title: \`YouTube Strategist · \${total} attention item(s)\`,
