@@ -1136,12 +1136,11 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             )
             intelligence["schedule_recommendation_count"] = len(schedule_recommendations)
             intelligence["schedule_recommendations_staged"] = staging_counts
-            enriched_rows = intelligence.pop("enriched_video_rows", [])
+            intelligence.pop("enriched_video_rows", None)
             intelligence.pop("scheduled_uploads", None)
             snapshot["channel_intelligence"] = intelligence
-            # Enriched records remain worker-side evidence. Compact snapshots persist
-            # derived cohort summaries, not full descriptions or the whole catalogue.
-            snapshot["video_rows"] = enriched_rows
+            # Preserve the existing snapshot's authoritative video rows. The new
+            # intelligence collector does not replace any legacy evidence.
             log.info(
                 "Channel intelligence: %s daily rows, %s scheduled uploads, derived metrics=%s, daily status=%s",
                 intelligence.get("daily_rows_collected", 0),
