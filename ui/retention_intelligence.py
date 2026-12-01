@@ -38,15 +38,18 @@ def _time_label(seconds: float) -> str:
 
 
 def _load_owner_catalogue(youtube):
-    rows = connector.get_owner_channel_videos(youtube, limit=200)
+    # Use the same owner-channel list helpers as the Strategist, but do not
+    # swallow API failures as an empty list.
+    video_ids = connector._list_recent_upload_ids(youtube, 200)
+    details = connector._fetch_video_details(youtube, video_ids)
     return [
         {
-            "video_id": str(item.get("video_id") or item.get("id") or ""),
-            "title": str(item.get("title") or "Untitled video"),
-            "published_at": str(item.get("publishedAt") or item.get("published_at") or ""),
+            "video_id": str(video_id),
+            "title": str((item.get("snippet") or {}).get("title") or "Untitled video"),
+            "published_at": str((item.get("snippet") or {}).get("publishedAt") or ""),
         }
-        for item in rows or []
-        if item.get("video_id") or item.get("id")
+        for video_id in video_ids
+        if (item := details.get(video_id))
     ]
 
 
