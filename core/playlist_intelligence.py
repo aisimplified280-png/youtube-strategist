@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date, timedelta
 from typing import Any
 
 from youtube_analytics_connector import CHANNEL_ID
@@ -48,15 +49,58 @@ def _duration_seconds(value: str) -> int | None:
     return hours * 3600 + minutes * 60 + seconds
 
 
-def _format_label(duration_seconds: int | None) -> str:
+def _format_label(duration_seconds: int | None, creator_content_type: str | None = None) -> str:
+    content_type = str(creator_content_type or "").strip().upper()
+    if content_type == "SHORTS":
+        return "YouTube Short (Analytics-confirmed)"
+    if content_type == "VIDEO_ON_DEMAND":
+        if duration_seconds is not None and duration_seconds > 180:
+            return "Long-form video (Analytics-confirmed)"
+        return "Standard video under 3 minutes (Analytics-confirmed)"
+    if content_type == "LIVE_STREAM":
+        return "Live stream (Analytics-confirmed)"
+    if content_type == "STORY":
+        return "Story (Analytics-confirmed)"
     if duration_seconds is None:
         return "Format unavailable"
     if duration_seconds > 180:
-        return "Long-form (duration confirmed)"
+        return "Long-form by duration; content type unavailable"
     return "Under 3 minutes (Shorts status unconfirmed)"
 
 
-def fetch_owner_uploads(youtube) -> tuple[str, str, list[dict[str, Any]]]:
+def _fetch_creator_content_types(analytics, video_ids: list[str]) -> tuple[dict[str, str], str]:
+    """Use the owner's raw Analytics dimension to distinguish Shorts from VOD uploads."""
+    if analytics is None or not video_ids:
+        return {}, "Analytics client unavailable; short-format classification is unconfirmed."
+    from youtube_analytics_connector import _query_analytics
+
+    today = date.today()
+    end = today - timedelta(days=1)
+    start = end - timedelta(days=364)
+    result: dict[str, str] = {}
+    try:
+        for offset in range(0, len(video_ids), 500):
+            batch = video_ids[offset:offset + 500]
+            rows = _query_analytics(
+                analytics,
+                start.isoformat(),
+                end.isoformat(),
+                "views",
+                video_ids=batch,
+                dimensions="video,creatorContentType",
+                max_results=500,
+            )
+            for row in rows:
+                video_id = str(row.get("video") or "")
+                content_type = str(row.get("creatorContentType") or "").strip().upper()
+                if video_id in batch and content_type:
+                    result[video_id] = content_type
+        return result, f"Creator content type returned for {len(result)} of {len(video_ids)} uploads."
+    except Exception as error:
+        return result, f"Analytics format classification unavailable: {type(error).__name__}."
+
+
+def fetch_owner_uploads(youtube, analytics=None) -> tuple[str, str, list[dict[str, Any]], str]:
     """Fetch the complete uploads playlist and owner video metadata."""
     if youtube is None:
         raise ValueError("Connect the owner YouTube account before scanning uploads.")
@@ -99,6 +143,7 @@ def fetch_owner_uploads(youtube) -> tuple[str, str, list[dict[str, Any]]]:
             if item.get("id") and snippet.get("channelId") == CHANNEL_ID:
                 details[str(item["id"])] = item
 
+    creator_types, classification_status = _fetch_creator_content_types(analytics, video_ids)
     videos = []
     for video_id in video_ids:
         item = details.get(video_id)
@@ -106,6 +151,7 @@ def fetch_owner_uploads(youtube) -> tuple[str, str, list[dict[str, Any]]]:
             continue
         snippet = item.get("snippet") or {}
         duration = _duration_seconds((item.get("contentDetails") or {}).get("duration", ""))
+        creator_content_type = creator_types.get(video_id)
         videos.append({
             "video_id": video_id,
             "title": str(snippet.get("title") or "Untitled video"),
@@ -114,10 +160,11 @@ def fetch_owner_uploads(youtube) -> tuple[str, str, list[dict[str, Any]]]:
             "category_id": str(snippet.get("categoryId") or ""),
             "published_at": str(snippet.get("publishedAt") or ""),
             "duration_seconds": duration,
-            "format_label": _format_label(duration),
+            "creator_content_type": creator_content_type,
+            "format_label": _format_label(duration, creator_content_type),
             "url": f"https://www.youtube.com/watch?v={video_id}",
         })
-    return CHANNEL_ID, str(uploads_id), videos
+    return CHANNEL_ID, str(uploads_id), videos, classification_status
 
 
 def fetch_owned_playlists(
@@ -190,9 +237,9 @@ def fetch_playlist_items(youtube, playlist_id: str) -> list[dict[str, Any]]:
     return result
 
 
-def collect_playlist_snapshot(youtube) -> dict[str, Any]:
+def collect_playlist_snapshot(youtube, analytics=None) -> dict[str, Any]:
     """Build a live, in-memory catalogue and playlist membership snapshot."""
-    channel_id, uploads_playlist_id, videos = fetch_owner_uploads(youtube)
+    channel_id, uploads_playlist_id, videos, classification_status = fetch_owner_uploads(youtube, analytics)
     playlists = fetch_owned_playlists(
         youtube,
         channel_id,
@@ -220,6 +267,7 @@ def collect_playlist_snapshot(youtube) -> dict[str, Any]:
     return {
         "channel_id": channel_id,
         "uploads_playlist_id": uploads_playlist_id,
+        "format_classification_status": classification_status,
         "videos": videos,
         "playlists": playlists,
         "playlist_items": playlist_items,
