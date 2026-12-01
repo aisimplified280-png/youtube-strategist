@@ -718,6 +718,7 @@ def _consume_gemini_stream(
     """Read Gemini SSE events to completion; partial text is never returned as a report."""
     started_at = started_at if started_at is not None else time.monotonic()
     chunks: List[str] = []
+    chars_received = 0
     finish_reason = None
     usage_metadata: Dict[str, Any] = {}
     first_chunk_seconds = None
@@ -741,13 +742,14 @@ def _consume_gemini_stream(
             if first_chunk_seconds is None:
                 first_chunk_seconds = round(time.monotonic() - started_at, 3)
             chunks.append(chunk_text)
+            chars_received += len(chunk_text)
             if progress_callback:
                 progress_callback({
                     "phase": "streaming",
                     "model": model,
                     "attempt": attempt,
                     "preview": "".join(chunks)[-2400:],
-                    "chars_received": sum(len(item) for item in chunks),
+                    "chars_received": chars_received,
                     "first_chunk_seconds": first_chunk_seconds,
                     "elapsed_seconds": round(time.monotonic() - started_at, 2),
                 })
@@ -965,7 +967,7 @@ Evidence:
                 response = requests.post(
                     GEMINI_STREAM_ENDPOINT.format(model=candidate),
                     params={"alt": "sse"},
-                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json", "Accept": "text/event-stream"},
                     json={
                         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                         "generationConfig": {
@@ -988,7 +990,7 @@ Evidence:
                     )
                     response.close()
                     break
-            except (requests.Timeout, requests.ConnectionError) as error:
+            except (requests.Timeout, requests.ConnectionError, requests.ChunkedEncodingError) as error:
                 if response is not None:
                     response.close()
                 # A stream timeout can occur before the first chunk or mid-generation.
