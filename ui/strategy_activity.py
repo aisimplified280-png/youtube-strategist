@@ -10,7 +10,7 @@ import streamlit as st
 
 import youtube_analytics_connector as connector
 from core.strategy_learning import rollback_strategy_action
-from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource
+from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource, validate_schedule_recommendation
 
 
 def _pretty_status(value: str) -> str:
@@ -167,6 +167,8 @@ def _publish_metadata_editor_audit(store, youtube, audit: dict) -> tuple[bool, s
     try:
         before = normalize_video_resource(audit.get("before_metadata") or {})
         proposed = normalize_video_resource(audit.get("proposed_metadata") or {})
+        if str((audit.get("result") or {}).get("kind") or "") == "schedule_recommendation":
+            validate_schedule_recommendation(proposed)
         digest = str(audit.get("approval_digest") or "")
         expected = connector.metadata_proposal_digest(video_id, before, proposed)
         if not digest or not hmac.compare_digest(expected, digest):
@@ -213,6 +215,17 @@ def _publish_metadata_editor_audit(store, youtube, audit: dict) -> tuple[bool, s
             "error": str(error)[:1500],
         })
         return False, "The update may have reached YouTube, but verification is unavailable. Reload the video before retrying."
+    except connector.MetadataValidationError as error:
+        status = (
+            "stale"
+            if str((audit.get("result") or {}).get("kind") or "") == "schedule_recommendation"
+            else "failed"
+        )
+        store.update_metadata_editor_audit(audit_id, {
+            "status": status,
+            "error": str(error)[:1500],
+        })
+        return False, str(error)
     except RuntimeError as error:
         status = "stale" if "changed after review" in str(error).casefold() else "failed"
         store.update_metadata_editor_audit(audit_id, {
