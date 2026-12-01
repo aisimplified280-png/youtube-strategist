@@ -161,22 +161,37 @@ def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tup
     seven_days_ago = (now - timedelta(days=7)).isoformat()
     thirty_days_ago = (now - timedelta(days=30)).isoformat()
 
-    metadata_rows = _supabase_request(base_url, service_key, "metadata_editor_audits", {
+    metadata_pending_rows = _supabase_request(base_url, service_key, "metadata_editor_audits", {
         "owner_key": f"eq.{owner_key}",
-        "status": "in.(pending_review,failed,stale,verification_unavailable)",
+        "status": "eq.pending_review",
         "select": "id,owner_key,video_id,video_title,updated_parts,approval_digest,status,result,error,created_at,updated_at",
-        "order": "updated_at.asc",
+        "order": "created_at.asc",
+        "limit": "100",
+    })
+    metadata_failure_rows = _supabase_request(base_url, service_key, "metadata_editor_audits", {
+        "owner_key": f"eq.{owner_key}",
+        "status": "in.(failed,stale,verification_unavailable)",
+        "updated_at": f"gte.{thirty_days_ago}",
+        "select": "id,owner_key,video_id,video_title,updated_parts,approval_digest,status,result,error,created_at,updated_at",
+        "order": "updated_at.desc",
         "limit": "100",
     })
     # Schedule proposals are already announced by the daily/weekly/monthly strategist
     # notification workflow; skip them here to avoid duplicate Discord alerts.
-    metadata_rows = [
-        row for row in metadata_rows
-        if (row.get("result") or {}).get("kind") != "schedule_recommendation"
+    metadata_pending = [
+        row for row in metadata_pending_rows
+        if (row.get("result") if isinstance(row.get("result"), dict) else {}).get("kind")
+        != "schedule_recommendation"
+        and not _already_notified(row)
+    ]
+    metadata_failures = [
+        row for row in metadata_failure_rows
+        if (row.get("result") if isinstance(row.get("result"), dict) else {}).get("kind")
+        != "schedule_recommendation"
         and not _already_notified(row)
     ]
 
-    comment_pending = _supabase_request(base_url, service_key, "comment_reply_drafts", {
+    comment_pending_rows = _supabase_request(base_url, service_key, "comment_reply_drafts", {
         "owner_key": f"eq.{owner_key}",
         "status": "eq.pending_review",
         "created_at": f"gte.{seven_days_ago}",
@@ -184,38 +199,17 @@ def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tup
         "order": "created_at.asc",
         "limit": "100",
     })
-    comment_failures = _supabase_request(base_url, service_key, "comment_reply_drafts", {
+    comment_failure_rows = _supabase_request(base_url, service_key, "comment_reply_drafts", {
         "owner_key": f"eq.{owner_key}",
         "status": "in.(failed,verification_unavailable,held_for_review,likely_spam)",
         "updated_at": f"gte.{thirty_days_ago}",
         "select": "id,owner_key,video_id,video_title,comment_author_display_name,comment_text_snapshot,approval_digest,status,result,error,created_at,updated_at",
-        "order": "updated_at.asc",
+        "order": "updated_at.desc",
         "limit": "100",
     })
-    comment_rows = [
-        row for row in comment_pending + comment_failures
-        if not _already_notified(row)
-    ]
-
-    metadata_pending = [
-        row for row in metadata_rows
-        if row.get("status") == "pending_review"
-    ]
-    metadata_failures = [
-        row for row in metadata_rows
-        if row.get("status") in {"failed", "stale", "verification_unavailable"}
-        and str(row.get("updated_at") or "") >= thirty_days_ago
-    ]
-    comment_failures = [
-        row for row in comment_rows
-        if row.get("status") in {"failed", "verification_unavailable", "held_for_review", "likely_spam"}
-    ]
-    comment_pending = [
-        row for row in comment_rows
-        if row.get("status") == "pending_review"
-    ]
+    comment_pending = [row for row in comment_pending_rows if not _already_notified(row)]
+    comment_failures = [row for row in comment_failure_rows if not _already_notified(row)]
     return metadata_pending, comment_pending, metadata_failures, comment_failures
-
 
 def _mark_notified(
     base_url: str,
