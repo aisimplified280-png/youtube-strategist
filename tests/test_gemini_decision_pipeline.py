@@ -561,11 +561,13 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
         }
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {
-            "candidates": [{
+        response.iter_lines.return_value = [
+            "data: " + json.dumps({"candidates": [{
                 "content": {"parts": [{"text": json.dumps(model_response)}]}
-            }]
-        }
+            }]}),
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        response.close = MagicMock()
         snapshot = {
             "opportunities": [{
                 "video_id": "vid_context_prompt",
@@ -632,11 +634,13 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
         }
         success = MagicMock()
         success.status_code = 200
-        success.json.return_value = {
-            "candidates": [{
+        success.iter_lines.return_value = [
+            "data: " + json.dumps({"candidates": [{
                 "content": {"parts": [{"text": json.dumps(model_response)}]}
-            }]
-        }
+            }]}),
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        success.close = MagicMock()
 
         with patch("core.channel_strategy_agent.requests.get", return_value=catalogue), \
              patch("core.channel_strategy_agent.requests.post", return_value=success) as mock_post:
@@ -649,7 +653,7 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
 
         self.assertEqual(model_used, "gemini-3.5-flash-lite")
         self.assertEqual(mock_post.call_count, 1)
-        self.assertIn("/models/gemini-3.5-flash-lite:generateContent", mock_post.call_args.args[0])
+        self.assertIn("/models/gemini-3.5-flash-lite:streamGenerateContent", mock_post.call_args.args[0])
         self.assertEqual(report["executive_summary"], "Fallback model succeeded.")
 
     def test_gemini_retries_temporary_503_before_fallback(self):
@@ -675,11 +679,13 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
         }
         success = MagicMock()
         success.status_code = 200
-        success.json.return_value = {
-            "candidates": [{
+        success.iter_lines.return_value = [
+            "data: " + json.dumps({"candidates": [{
                 "content": {"parts": [{"text": json.dumps(model_response)}]}
-            }]
-        }
+            }]}),
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        success.close = MagicMock()
 
         with patch("core.channel_strategy_agent.requests.get", return_value=catalogue), \
              patch("core.channel_strategy_agent.requests.post", side_effect=[overloaded, success]) as mock_post, \
@@ -728,11 +734,13 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
         }
         success = MagicMock()
         success.status_code = 200
-        success.json.return_value = {
-            "candidates": [{
+        success.iter_lines.return_value = [
+            "data: " + json.dumps({"candidates": [{
                 "content": {"parts": [{"text": json.dumps(model_response)}]}
-            }]
-        }
+            }]}),
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        success.close = MagicMock()
 
         with patch("core.channel_strategy_agent.requests.get", return_value=catalogue), \
              patch("core.channel_strategy_agent.requests.post", side_effect=[quota_error, success]) as mock_post, \
