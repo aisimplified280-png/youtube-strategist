@@ -32,6 +32,25 @@ class DiscordInteractionLatencyTests(unittest.TestCase):
         self.assertIn('approval_digest: `eq.${ref.digest}`', block)
         self.assertNotIn("const found = await supabaseRequest", block)
 
+    def test_read_only_status_commands_are_deferred_before_owner_lookup(self):
+        command = HANDLER.split(
+            'if (payload?.type === 2 && (readOnlyCommand === "status" || readOnlyCommand === "attention")) {',
+            1,
+        )[1].split("// Acknowledge button clicks immediately", 1)[0]
+        ack = command.index("const deferred = jsonResponse({ type: 5, data: { flags: EPHEMERAL } });")
+        owner_lookup = command.index("await resolveSingleActiveOwnerKey()")
+        self.assertLess(ack, owner_lookup)
+        self.assertIn("renderOwnerReadOnlyCommand", command)
+        self.assertIn('readOnlyCommand === "status"', HANDLER)
+        self.assertIn('readOnlyCommand === "attention"', HANDLER)
+
+    def test_status_commands_only_read_data_and_do_not_approve(self):
+        block = SOURCE.split("async function renderOwnerReadOnlyCommand", 1)[1].split("Deno.serve", 1)[0]
+        self.assertIn("loadOwnerAttentionSnapshot", block)
+        self.assertIn("editOriginalResponse", block)
+        self.assertNotIn('"PATCH"', block)
+        self.assertNotIn("approveAllBatch", block)
+
 
 if __name__ == "__main__":
     unittest.main()
