@@ -17,6 +17,7 @@ import youtube_analytics_connector as connector
 import youtube_dashboard
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_STREAM_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 # Candidate fallback IDs are retained for explicit owner opt-in only.
 # Normal scheduled runs use one configured model and do not switch implicitly.
@@ -682,6 +683,107 @@ def _gemini_error_message(response) -> str:
     return str(getattr(response, "text", "") or "No error details returned.")[:500]
 
 
+def _extract_gemini_stream_chunk(payload: Any) -> Tuple[str, Optional[str], Dict[str, Any]]:
+    """Extract visible text and terminal metadata from one Gemini SSE event."""
+    if not isinstance(payload, dict):
+        return "", None, {}
+    candidates = payload.get("candidates") or []
+    if not candidates or not isinstance(candidates[0], dict):
+        return "", None, payload.get("usageMetadata") or {}
+    candidate = candidates[0]
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else []
+    visible = [
+        part.get("text", "")
+        for part in (parts or [])
+        if isinstance(part, dict)
+        and isinstance(part.get("text"), str)
+        and not part.get("thought", False)
+    ]
+    return (
+        "".join(visible),
+        str(candidate.get("finishReason") or "").strip() or None,
+        payload.get("usageMetadata") or {},
+    )
+
+
+def _consume_gemini_stream(
+    response,
+    *,
+    progress_callback=None,
+    model: str = "",
+    attempt: int = 1,
+    started_at: Optional[float] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Read Gemini SSE events to completion; partial text is never returned as a report."""
+    started_at = started_at if started_at is not None else time.monotonic()
+    chunks: List[str] = []
+    finish_reason = None
+    usage_metadata: Dict[str, Any] = {}
+    first_chunk_seconds = None
+
+    for raw_line in response.iter_lines(decode_unicode=True):
+        if isinstance(raw_line, bytes):
+            raw_line = raw_line.decode("utf-8", errors="replace")
+        line = str(raw_line or "").strip()
+        if not line or line.startswith(":") or not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            payload = json.loads(data)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Gemini streaming response contained an invalid SSE JSON event.") from error
+
+        chunk_text, chunk_finish, chunk_usage = _extract_gemini_stream_chunk(payload)
+        if chunk_text:
+            if first_chunk_seconds is None:
+                first_chunk_seconds = round(time.monotonic() - started_at, 3)
+            chunks.append(chunk_text)
+            if progress_callback:
+                progress_callback({
+                    "phase": "streaming",
+                    "model": model,
+                    "attempt": attempt,
+                    "preview": "".join(chunks)[-2400:],
+                    "chars_received": sum(len(item) for item in chunks),
+                    "first_chunk_seconds": first_chunk_seconds,
+                    "elapsed_seconds": round(time.monotonic() - started_at, 2),
+                })
+        if chunk_finish:
+            finish_reason = chunk_finish
+        if chunk_usage:
+            usage_metadata = chunk_usage
+
+    if not chunks:
+        raise ValueError("Gemini stream ended without any visible response text.")
+    if finish_reason != "STOP":
+        if finish_reason:
+            raise ValueError(f"Gemini streaming response finished with {finish_reason}.")
+        raise ValueError("Gemini stream ended before a final STOP finish reason was received.")
+
+    final_text = "".join(chunks).strip()
+    if progress_callback:
+        progress_callback({
+            "phase": "stream_complete",
+            "model": model,
+            "attempt": attempt,
+            "preview": final_text[-2400:],
+            "chars_received": len(final_text),
+            "first_chunk_seconds": first_chunk_seconds,
+            "elapsed_seconds": round(time.monotonic() - started_at, 2),
+            "finish_reason": finish_reason,
+            "usage": usage_metadata,
+        })
+    return final_text, {
+        "finish_reason": finish_reason,
+        "usage": usage_metadata,
+        "first_chunk_seconds": first_chunk_seconds,
+        "elapsed_seconds": round(time.monotonic() - started_at, 2),
+    }
+
+
 def _is_gemini_quota_exhaustion(message: str) -> bool:
     text_value = str(message or "").casefold()
     return any(term in text_value for term in (
@@ -701,6 +803,7 @@ def generate_strategy_report(
     cadence: str = "daily",
     learning_feedback: str = "",
     min_confidence_auto_publish: float = 0.85,
+    progress_callback=None,
 ) -> Tuple[Dict[str, Any], str]:
     """Use Gemini as the central decision maker interpreting channel performance evidence."""
     if not api_key:
@@ -845,10 +948,23 @@ Evidence:
 
     for candidate in candidates:
         response = None
+        streamed_text = ""
+        stream_metadata = {}
         for attempt in range(3):
+            attempt_started = time.monotonic()
+            if progress_callback:
+                progress_callback({
+                    "phase": "connecting",
+                    "model": candidate,
+                    "attempt": attempt + 1,
+                    "preview": "",
+                    "chars_received": 0,
+                    "elapsed_seconds": 0,
+                })
             try:
                 response = requests.post(
-                    GEMINI_ENDPOINT.format(model=candidate),
+                    GEMINI_STREAM_ENDPOINT.format(model=candidate),
+                    params={"alt": "sse"},
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json={
                         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -859,62 +975,88 @@ Evidence:
                             "thinkingConfig": {"thinkingLevel": "LOW"},
                         },
                     },
-                    timeout=timeout_seconds,
+                    stream=True,
+                    timeout=(15, timeout_seconds),
                 )
+                if response.status_code < 400:
+                    streamed_text, stream_metadata = _consume_gemini_stream(
+                        response,
+                        progress_callback=progress_callback,
+                        model=candidate,
+                        attempt=attempt + 1,
+                        started_at=attempt_started,
+                    )
+                    response.close()
+                    break
             except (requests.Timeout, requests.ConnectionError) as error:
-                # Generation can legitimately take longer for large channel snapshots.
-                # Retry transient transport failures up to three total attempts; never
-                # switch models or providers unless the owner explicitly configured it.
+                if response is not None:
+                    response.close()
+                # A stream timeout can occur before the first chunk or mid-generation.
+                # Discard that attempt's partial JSON and retry the complete request.
+                streamed_text = ""
+                stream_metadata = {}
                 if attempt < 2:
+                    if progress_callback:
+                        progress_callback({
+                            "phase": "retrying",
+                            "model": candidate,
+                            "attempt": attempt + 1,
+                            "preview": "",
+                            "chars_received": 0,
+                            "error": type(error).__name__,
+                            "elapsed_seconds": round(time.monotonic() - attempt_started, 2),
+                        })
                     time.sleep(2 ** attempt)
                     continue
                 failures.append(
                     f"{candidate}: {type(error).__name__} after {attempt + 1} attempts"
                 )
                 break
+            except ValueError as error:
+                if response is not None:
+                    response.close()
+                failures.append(f"{candidate}: invalid streaming response ({str(error)[:300]})")
+                break
             except requests.RequestException as error:
+                if response is not None:
+                    response.close()
                 failures.append(f"{candidate}: non-retryable {type(error).__name__}")
                 break
 
-            if response.status_code < 400:
+            if response is not None and response.status_code >= 400:
+                error_text = _gemini_error_message(response)
+                status_code = response.status_code
+                response.close()
+
+                if status_code == 401:
+                    raise RuntimeError(
+                        "Gemini API authentication failed (HTTP 401). Check the GEMINI_API_KEY secret."
+                    )
+                if status_code == 403 and any(
+                    phrase in error_text.casefold()
+                    for phrase in ("project has been denied access", "project is denied", "permission denied")
+                ):
+                    raise RuntimeError(
+                        "Gemini API access is denied for this Google Cloud project (HTTP 403). "
+                        "Check AI Studio project access and API billing/permissions."
+                    )
+
+                if status_code == 503 and attempt < 2:
+                    time.sleep(1 * (2 ** attempt))
+                    continue
+
+                if status_code == 429 and not _is_gemini_quota_exhaustion(error_text) and attempt < 1:
+                    time.sleep(1)
+                    continue
+
+                failures.append(f"{candidate}: HTTP {status_code} ({error_text})")
                 break
 
-            error_text = _gemini_error_message(response)
-            status_code = response.status_code
-
-            if status_code == 401:
-                raise RuntimeError(
-                    "Gemini API authentication failed (HTTP 401). Check the GEMINI_API_KEY secret."
-                )
-            if status_code == 403 and any(
-                phrase in error_text.casefold()
-                for phrase in ("project has been denied access", "project is denied", "permission denied")
-            ):
-                raise RuntimeError(
-                    "Gemini API access is denied for this Google Cloud project (HTTP 403). "
-                    "Check AI Studio project access and API billing/permissions."
-                )
-
-            # Retry temporary overloads with short exponential backoff.
-            if status_code == 503 and attempt < 2:
-                time.sleep(1 * (2 ** attempt))
-                continue
-
-            # Retry only transient per-minute/per-second throttles once. Daily
-            # quota exhaustion will not recover in a few seconds; move to the
-            # next stable model instead.
-            if status_code == 429 and not _is_gemini_quota_exhaustion(error_text) and attempt < 1:
-                time.sleep(1)
-                continue
-
-            failures.append(f"{candidate}: HTTP {status_code} ({error_text})")
-            break
-
-        if response is None or response.status_code >= 400:
+        if not streamed_text:
             continue
 
         try:
-            text = _extract_gemini_candidate_text(response.json())
+            text = streamed_text
             report = _clean_json(text)
             allowed_ids = {
                 str(item.get("video_id")) for item in opportunities if item.get("video_id")
@@ -974,6 +1116,15 @@ Evidence:
             report["growth_actions"] = _dict_list(report.get("growth_actions"), 8)
             report["content_ideas"] = _dict_list(report.get("content_ideas"), 5)
             report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
+            if progress_callback:
+                progress_callback({
+                    "phase": "validated", "model": candidate,
+                    "preview": text[-2400:], "chars_received": len(text),
+                    "elapsed_seconds": stream_metadata.get("elapsed_seconds"),
+                    "first_chunk_seconds": stream_metadata.get("first_chunk_seconds"),
+                    "finish_reason": stream_metadata.get("finish_reason"),
+                    "usage": stream_metadata.get("usage") or {},
+                })
             return report, candidate
         except (ValueError, KeyError, IndexError, TypeError) as error:
             failures.append(f"{candidate}: invalid structured response ({type(error).__name__}: {str(error)[:300]})")
