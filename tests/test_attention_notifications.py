@@ -35,7 +35,7 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
             "error": "Could not confirm YouTube read-back",
         }])
         self.assertEqual(message["priority"], "5")
-        self.assertIn("verification_unavailable", message["message"])
+        self.assertIn("verification unavailable", message["message"])
         self.assertIn("before retrying", message["message"])
 
     def test_schedule_audits_are_not_duplicate_alerts_from_background_worker(self):
