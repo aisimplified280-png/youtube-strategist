@@ -1017,7 +1017,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 all_video_ids=(snapshot.get("catalogue_video_ids") or [])[:intelligence_limit],
                 scheduled_uploads=snapshot.get("scheduled_uploads") or [],
                 today=datetime.now(ZoneInfo("America/Los_Angeles")).date(),
-                history_days=max(28, min(int(os.getenv("STRATEGY_INTELLIGENCE_HISTORY_DAYS", "90")), 180)),
+                history_days=max(28, min(int(os.getenv("STRATEGY_INTELLIGENCE_HISTORY_DAYS", "60")), 60)),
                 timezone_name=os.getenv("STRATEGY_CHANNEL_TIMEZONE", "Asia/Kolkata"),
             )
             enriched_rows = intelligence.pop("enriched_video_rows", [])
