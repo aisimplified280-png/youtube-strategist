@@ -574,6 +574,69 @@ def render_strategy_activity(store, youtube=None):
                 delta_text = f"{delta:+.1f}% vs prior period" if isinstance(delta, (int, float)) else None
                 col.metric(label, number, delta=delta_text)
 
+            intelligence = snapshot.get("channel_intelligence") or {}
+            if intelligence:
+                st.markdown("### Channel intelligence")
+                daily_status = str(intelligence.get("daily_activity_status") or "unknown").replace("_", " ").title()
+                intel_cols = st.columns(3)
+                intel_cols[0].metric("Daily rows collected", int(intelligence.get("daily_rows_collected") or 0))
+                intel_cols[1].metric("Scheduled uploads", int(intelligence.get("scheduled_upload_count") or 0))
+                intel_cols[2].metric("Daily history", daily_status)
+                history_period = intelligence.get("history_period") or {}
+                st.caption(
+                    f"Local upload-time timezone: {intelligence.get('timezone') or 'Asia/Kolkata'} · "
+                    f"Daily activity period: {history_period.get('start', '?')} to {history_period.get('end', '?')} · "
+                    "Daily performance is not hourly attribution."
+                )
+                if intelligence.get("daily_activity_error"):
+                    st.warning(f"Daily activity history unavailable: {intelligence.get('daily_activity_error')}")
+                intel_patterns = intelligence.get("patterns") or {}
+                timing_rows = [
+                    item for item in (intel_patterns.get("timing_by_time_window") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                weekday_rows = [
+                    item for item in (intel_patterns.get("timing_by_weekday") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                metadata_rows = [
+                    item for item in (intel_patterns.get("metadata_title_features") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
+                if timing_rows:
+                    st.markdown("**Early performance by publishing window**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Window (IST)": str(item.get("group") or "").replace("_", " ").title(),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in timing_rows], use_container_width=True, hide_index=True)
+                if weekday_rows:
+                    st.markdown("**Early performance by publishing weekday**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Weekday": item.get("group"),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in weekday_rows], use_container_width=True, hide_index=True)
+                if metadata_rows:
+                    st.markdown("**Title-structure cohorts**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Title feature": str(item.get("title_feature") or "").replace("_", " ").title(),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in metadata_rows], use_container_width=True, hide_index=True)
+                if not (timing_rows or weekday_rows or metadata_rows):
+                    st.info(
+                        "Not enough complete first-seven-day observations to identify reliable timing or title patterns yet. "
+                        "Cohorts need at least five comparable uploads; smaller groups are intentionally not promoted as recommendations."
+                    )
+                st.caption(intelligence.get("note") or "Observed patterns are descriptive, not causal.")
+
             report = latest.get("strategy_report") or {}
             st.markdown("### AI strategy briefing")
             if report.get("executive_summary"):
