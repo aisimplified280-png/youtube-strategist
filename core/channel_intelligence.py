@@ -281,13 +281,6 @@ def enrich_with_early_performance(
             by_video.setdefault(video_id, []).append(source)
 
     analytics_zone = ZoneInfo(ANALYTICS_TIMEZONE)
-    available_days = []
-    for source in daily_rows or []:
-        try:
-            available_days.append(date.fromisoformat(str(source.get("day") or source.get("metric_date") or "")))
-        except ValueError:
-            continue
-    latest_metric_day = max(available_days) if available_days else None
     result = []
     for source in video_rows or []:
         row = dict(source)
@@ -310,8 +303,15 @@ def enrich_with_early_performance(
             except ValueError:
                 continue
             parsed_rows.append((item_day, item))
-        first7_complete = bool(latest_metric_day and latest_metric_day >= release_day + timedelta(days=6))
-        first28_complete = bool(latest_metric_day and latest_metric_day >= release_day + timedelta(days=27))
+        video_days = []
+        for item in rows:
+            try:
+                video_days.append(date.fromisoformat(str(item.get("day") or item.get("metric_date") or "")))
+            except ValueError:
+                continue
+        latest_video_day = max(video_days) if video_days else None
+        first7_complete = bool(latest_video_day and latest_video_day >= release_day + timedelta(days=6))
+        first28_complete = bool(latest_video_day and latest_video_day >= release_day + timedelta(days=27))
         first7 = [
             item for item_day, item in parsed_rows
             if release_day <= item_day < release_day + timedelta(days=7)
@@ -505,7 +505,7 @@ def persist_intelligence_history(
             "video_id": video_id,
             "metadata_hash": hashlib.sha256(serialized.encode("utf-8")).hexdigest(),
             "metadata_snapshot": metadata,
-            "published_at": row.get("published_at"),
+            "published_at": _parse_datetime(row.get("published_at")).isoformat() if _parse_datetime(row.get("published_at")) else None,
             "creator_content_type": row.get("creator_content_type"),
             "duration_seconds": row.get("duration_seconds"),
             "observed_at": now,
