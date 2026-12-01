@@ -515,6 +515,7 @@ def persist_intelligence_history(
     video_rows: list[dict[str, Any]],
     daily_rows: list[dict[str, Any]],
     scheduled_uploads: list[dict[str, Any]],
+    allow_extended_storage: bool = False,
 ) -> dict[str, int]:
     """Persist a deduplicated daily history, metadata revisions and current schedule state."""
     if not owner_key:
@@ -630,6 +631,7 @@ def persist_intelligence_history(
             "p_owner_key": owner_key,
             "p_active_video_ids": active_video_ids,
             "p_scheduled_video_ids": scheduled_video_ids,
+            "p_allow_extended_storage": bool(allow_extended_storage),
         })
 
     return {
@@ -934,6 +936,7 @@ def collect_channel_intelligence(
         video_rows=metadata_rows_to_persist,
         daily_rows=raw_daily,
         scheduled_uploads=scheduled_uploads,
+        allow_extended_storage=derived_metrics_allowed,
     )
     return {
         "timezone": timezone_name,
