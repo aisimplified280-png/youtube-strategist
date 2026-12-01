@@ -15,6 +15,7 @@ from googleapiclient.discovery import build
 import core.batch_metadata as batch_metadata
 import youtube_analytics_connector as connector
 from core.metadata_gatekeeper import evaluate_metadata_gatekeeper
+from core.channel_intelligence import collect_channel_intelligence
 from core.channel_strategy_agent import (
     DEFAULT_STRATEGY_MODEL,
     DEFAULT_STRATEGY_FALLBACKS,
@@ -69,7 +70,7 @@ def _compact_snapshot(snapshot: dict) -> dict:
     return {
         key: snapshot.get(key)
         for key in (
-            "metrics_period", "catalogue", "channel_metrics",
+            "metrics_period", "catalogue", "channel_intelligence", "channel_metrics",
             "previous_channel_metrics", "period_deltas_percent",
             "channel_metrics_status", "previous_metrics_status",
             "daily_trend_status", "daily_trend", "traffic_sources_status",
@@ -1000,6 +1001,48 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             catalogue_limit=catalogue_limit,
             cadence=cadence,
         )
+        # Collect historical daily performance and scheduled-upload inventory as
+        # a separate, non-blocking intelligence layer. The existing strategy scan
+        # remains authoritative if this optional source is unavailable.
+        try:
+            intelligence_limit = max(25, min(
+                int(os.getenv("STRATEGY_INTELLIGENCE_VIDEO_LIMIT", "150")), 500
+            ))
+            intelligence = collect_channel_intelligence(
+                analytics=analytics,
+                store=store,
+                owner_key=owner_key,
+                video_rows=snapshot.get("metadata_catalogue") or [],
+                all_video_ids=(snapshot.get("catalogue_video_ids") or [])[:intelligence_limit],
+                scheduled_uploads=snapshot.get("scheduled_uploads") or [],
+                today=datetime.now(ZoneInfo("America/Los_Angeles")).date(),
+                history_days=max(28, min(int(os.getenv("STRATEGY_INTELLIGENCE_HISTORY_DAYS", "90")), 180)),
+                timezone_name=os.getenv("STRATEGY_CHANNEL_TIMEZONE", "Asia/Kolkata"),
+            )
+            enriched_rows = intelligence.pop("enriched_video_rows", [])
+            intelligence.pop("scheduled_uploads", None)
+            snapshot["channel_intelligence"] = intelligence
+            # Enriched records remain worker-side evidence. Compact snapshots persist
+            # derived cohort summaries, not full descriptions or the whole catalogue.
+            snapshot["video_rows"] = enriched_rows
+            log.info(
+                "Channel intelligence: %s daily rows, %s scheduled uploads, daily status=%s",
+                intelligence.get("daily_rows_collected", 0),
+                intelligence.get("scheduled_upload_count", 0),
+                intelligence.get("daily_activity_status", "unknown"),
+            )
+        except Exception as intelligence_error:
+            snapshot["channel_intelligence"] = {
+                "daily_activity_status": "unavailable",
+                "error": f"{type(intelligence_error).__name__}: {str(intelligence_error)[:500]}",
+                "scheduled_upload_count": len(snapshot.get("scheduled_uploads") or []),
+                "patterns": {},
+            }
+            log.warning("Channel intelligence collection failed safely: %s", intelligence_error)
+        # These raw lists are not needed after the intelligence evidence is built.
+        snapshot.pop("metadata_catalogue", None)
+        snapshot.pop("catalogue_video_ids", None)
+
         target_video_id = str(target_video_id or os.getenv("STRATEGY_TARGET_VIDEO_ID", "")).strip()
         if target_video_id:
             snapshot = _inject_targeted_video_evidence(
