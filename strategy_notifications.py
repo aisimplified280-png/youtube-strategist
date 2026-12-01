@@ -14,7 +14,13 @@ log = logging.getLogger("strategy-notifications")
 DEFAULT_APP_URL = "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app/"
 
 
-def build_notifications(run: dict | None, actions: list[dict], workflow_conclusion: str, app_url: str = DEFAULT_APP_URL) -> list[dict]:
+def build_notifications(
+    run: dict | None,
+    actions: list[dict],
+    workflow_conclusion: str,
+    app_url: str = DEFAULT_APP_URL,
+    schedule_audits: list[dict] | None = None,
+) -> list[dict]:
     """Create concise actionable alerts; quiet successful no-op runs stay silent."""
     messages = []
     pending = [item for item in actions if item.get("status") == "pending_review"]
@@ -38,6 +44,31 @@ def build_notifications(run: dict | None, actions: list[dict], workflow_conclusi
             "message": body,
             "priority": "4",
             "tags": "warning",
+            "click": app_url,
+        })
+
+    for audit in schedule_audits or []:
+        result = audit.get("result") or {}
+        recommendation = result.get("schedule_recommendation") or {}
+        evidence = recommendation.get("evidence") or {}
+        title = str(audit.get("video_title") or recommendation.get("title") or audit.get("video_id") or "Scheduled video")[:110]
+        current_time = str(recommendation.get("current_publish_at") or "Unavailable")
+        proposed_time = str(recommendation.get("recommended_publish_at") or "Unavailable")
+        uplift = evidence.get("observed_median_view_difference_percent")
+        uplift_text = f"{float(uplift):+.1f}%" if isinstance(uplift, (int, float)) else "Unavailable"
+        body = (
+            f"Current schedule (UTC): {current_time}\\n"
+            f"Recommended schedule (UTC): {proposed_time}\\n"
+            f"Observed first-7d median difference: {uplift_text}\\n"
+            f"Evidence: {evidence.get('current_slot_videos', 0)} current-slot videos; "
+            f"{evidence.get('recommended_slot_videos', 0)} proposed-slot videos.\\n"
+            "No schedule has been changed. Run /approvals in Discord to review and approve this change individually."
+        )
+        messages.append({
+            "title": f"Schedule recommendation: {title}",
+            "message": body,
+            "priority": "4",
+            "tags": "calendar",
             "click": app_url,
         })
 
@@ -189,7 +220,20 @@ def main() -> int:
                 "order": "created_at.asc",
                 "limit": "30",
             })
-        messages = build_notifications(run, actions, conclusion, app_url)
+        schedule_params = {
+            "select": "id,video_id,video_title,status,result,created_at",
+            "status": "eq.pending_review",
+            "result->>kind": "eq.schedule_recommendation",
+            "order": "created_at.asc",
+            "limit": "10",
+        }
+        if started_at:
+            schedule_params["created_at"] = f"gte.{started_at}"
+        schedule_audits = (
+            _supabase_get(base_url, service_key, "metadata_editor_audits", schedule_params)
+            if started_at else []
+        )
+        messages = build_notifications(run, actions, conclusion, app_url, schedule_audits)
         for message in messages:
             send_discord_message(message, webhook_url=discord_webhook)
         log.info("Sent %s Discord notification(s) for strategy run %s.", len(messages), (run or {}).get("id") or "unresolved")
