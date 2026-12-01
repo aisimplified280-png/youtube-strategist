@@ -547,6 +547,66 @@ def collect_channel_snapshot(
     }
 
 
+def _extract_gemini_candidate_text(payload: Any) -> str:
+    """Return only final visible candidate text and explain truncated responses."""
+    if not isinstance(payload, dict):
+        raise ValueError("Gemini returned a non-object response.")
+
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        prompt_feedback = payload.get("promptFeedback")
+        block_reason = (
+            prompt_feedback.get("blockReason")
+            if isinstance(prompt_feedback, dict)
+            else None
+        )
+        detail = f" (prompt blocked: {block_reason})" if block_reason else ""
+        raise ValueError("Gemini returned no candidates" + detail + ".")
+
+    candidate = candidates[0]
+    if not isinstance(candidate, dict):
+        raise ValueError("Gemini candidate was not an object.")
+
+    finish_reason = str(candidate.get("finishReason") or "").strip()
+    if finish_reason == "MAX_TOKENS":
+        raise ValueError(
+            "Gemini response reached MAX_TOKENS before the final JSON was complete."
+        )
+    if finish_reason and finish_reason != "STOP":
+        raise ValueError(f"Gemini response finished with {finish_reason}.")
+
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        raise ValueError("Gemini candidate contained no response parts.")
+
+    visible_text = [
+        part.get("text", "")
+        for part in parts
+        if isinstance(part, dict)
+        and isinstance(part.get("text"), str)
+        and not part.get("thought", False)
+    ]
+    text = "\n".join(item for item in visible_text if item.strip()).strip()
+    if not text:
+        raise ValueError("Gemini candidate contained no visible final text.")
+    return text
+
+
+def _dict_list(value: Any, limit: int) -> list[dict]:
+    """Normalize a model-provided array without allowing malformed values to abort a run."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)][:limit]
+
+
+def _string_list(value: Any, limit: int) -> list[str]:
+    """Normalize a model-provided string array safely."""
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if isinstance(item, str) and item.strip()][:limit]
+
+
 def _clean_json(raw: str) -> Dict[str, Any]:
     text = (raw or "").strip()
     if text.startswith("```"):
@@ -796,7 +856,7 @@ Evidence:
                             "responseMimeType": "application/json",
                             "temperature": 0.2,
                             "maxOutputTokens": 8000,
-                            "thinkingConfig": {"thinkingLevel": "HIGH"},
+                            "thinkingConfig": {"thinkingLevel": "LOW"},
                         },
                     },
                     timeout=timeout_seconds,
@@ -846,13 +906,13 @@ Evidence:
             continue
 
         try:
-            text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+            text = _extract_gemini_candidate_text(response.json())
             report = _clean_json(text)
             allowed_ids = {
                 str(item.get("video_id")) for item in opportunities if item.get("video_id")
             }
             clean_candidates = []
-            for item in report.get("metadata_candidates", []):
+            for item in _dict_list(report.get("metadata_candidates"), 5):
                 if not isinstance(item, dict) or str(item.get("video_id")) not in allowed_ids:
                     continue
                 v_id = str(item["video_id"])
@@ -891,8 +951,8 @@ Evidence:
                     "fields_to_modify": fields,
                     "proposed_title": str(item.get("proposed_title") or "").strip()[:100],
                     "proposed_description": str(item.get("proposed_description") or "").strip()[:5000],
-                    "proposed_tags": [str(t).strip() for t in (item.get("proposed_tags") or []) if str(t).strip()][:30],
-                    "proposed_hashtags": [str(h).strip() for h in (item.get("proposed_hashtags") or []) if str(h).strip()][:15],
+                    "proposed_tags": _string_list(item.get("proposed_tags"), 30),
+                    "proposed_hashtags": _string_list(item.get("proposed_hashtags"), 15),
                     "confidence": conf_float,
                     "factual_evidence": str(item.get("factual_evidence") or "")[:1200],
                     "risk_classification": risk,
@@ -902,15 +962,9 @@ Evidence:
                 if len(clean_candidates) == 5:
                     break
             report["metadata_candidates"] = clean_candidates
-            report["patterns"] = [
-                item for item in report.get("patterns", [])[:8] if isinstance(item, dict)
-            ]
-            report["growth_actions"] = [
-                item for item in report.get("growth_actions", [])[:8] if isinstance(item, dict)
-            ]
-            report["content_ideas"] = [
-                item for item in report.get("content_ideas", [])[:5] if isinstance(item, dict)
-            ]
+            report["patterns"] = _dict_list(report.get("patterns"), 8)
+            report["growth_actions"] = _dict_list(report.get("growth_actions"), 8)
+            report["content_ideas"] = _dict_list(report.get("content_ideas"), 5)
             report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
             return report, candidate
         except (ValueError, KeyError, IndexError, TypeError) as error:
