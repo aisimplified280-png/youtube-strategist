@@ -5,7 +5,10 @@ but they never manufacture metrics or move scheduled uploads.
 """
 from __future__ import annotations
 
+import csv
+import gzip
 import hashlib
+import io
 import json
 import logging
 import re
@@ -13,6 +16,8 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from google.auth.transport.requests import AuthorizedSession
 
 log = logging.getLogger("youtube-channel-intelligence")
 
@@ -106,51 +111,146 @@ def enrich_upload_timing(
     return result
 
 
+def _reporting_items(resource, item_key: str, **parameters) -> list[dict[str, Any]]:
+    items = []
+    page_token = None
+    while True:
+        values = dict(parameters)
+        if page_token:
+            values["pageToken"] = page_token
+        response = resource.list(**values).execute()
+        items.extend(response.get(item_key, []) or [])
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return items
+
+
+def _get_activity_report_job(reporting):
+    """Find or create the documented channel_basic_a3 daily activity report job."""
+    jobs = _reporting_items(reporting.jobs(), "jobs")
+    now = datetime.now(timezone.utc)
+    for job in jobs:
+        if job.get("reportTypeId") != "channel_basic_a3":
+            continue
+        expires = job.get("expireTime")
+        if expires:
+            parsed = _parse_datetime(expires)
+            if parsed and parsed <= now:
+                continue
+        return job, False
+
+    report_types = _reporting_items(reporting.reportTypes(), "reportTypes")
+    if "channel_basic_a3" not in {item.get("id") for item in report_types}:
+        raise RuntimeError("YouTube Reporting API does not offer channel_basic_a3 for this channel.")
+    job = reporting.jobs().create(
+        body={
+            "reportTypeId": "channel_basic_a3",
+            "name": "AI Simplified Lab daily video activity intelligence",
+        }
+    ).execute()
+    return job, True
+
+
+def _aggregate_reporting_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse channel_basic_a3's country/subscription/live dimensions to video/day."""
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        video_id = str(row.get("video_id") or "")
+        metric_day = str(row.get("date") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or not metric_day:
+            continue
+        try:
+            date.fromisoformat(metric_day)
+        except ValueError:
+            continue
+        grouped.setdefault((video_id, metric_day), []).append(row)
+
+    output = []
+    sum_fields = {
+        "views": "views",
+        "estimatedMinutesWatched": "watch_time_minutes",
+        "likes": "likes",
+        "comments": "comments",
+        "shares": "shares",
+        "subscribersGained": "subscribers_gained",
+        "subscribersLost": "subscribers_lost",
+    }
+    average_fields = {
+        "averageViewDuration": "average_view_duration_seconds",
+        "averageViewPercentage": "average_view_duration_percentage",
+    }
+    for (video_id, metric_day), members in grouped.items():
+        item: dict[str, Any] = {"video": video_id, "day": metric_day}
+        for target, source in sum_fields.items():
+            values = []
+            for member in members:
+                try:
+                    value = float(member.get(source) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if value >= 0:
+                    values.append(value)
+            item[target] = sum(values) if values else None
+
+        total_views = item.get("views") or 0
+        for target, source in average_fields.items():
+            weighted = []
+            for member in members:
+                try:
+                    value = float(member.get(source))
+                    views = float(member.get("views") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if views > 0 and value >= 0:
+                    weighted.append((value, views))
+            denominator = sum(views for _, views in weighted)
+            item[target] = (
+                sum(value * views for value, views in weighted) / denominator
+                if denominator else None
+            )
+        output.append(item)
+    return output
+
+
 def fetch_daily_video_activity(
-    analytics,
-    video_ids: list[str],
+    reporting,
+    credentials,
     start_date: date,
     end_date: date,
-    *,
-    batch_size: int = 100,
-    page_size: int = 200,
 ) -> list[dict[str, Any]]:
-    """Fetch daily video activity with reports.query pagination; returns source rows unchanged."""
-    if analytics is None:
-        raise ValueError("YouTube Analytics client is required.")
-    ids = list(dict.fromkeys(
-        str(value) for value in (video_ids or [])
-        if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(value or ""))
-    ))
-    output: list[dict[str, Any]] = []
-    for batch in _chunks(ids, max(1, min(int(batch_size), 200))):
-        page_token = None
-        pages = 0
-        while True:
-            params = {
-                "ids": "channel==MINE",
-                "startDate": start_date.isoformat(),
-                "endDate": end_date.isoformat(),
-                "metrics": DAILY_METRICS,
-                "dimensions": "day,video",
-                "filters": f"video=={','.join(batch)}",
-                "maxResults": max(1, min(int(page_size), 200)),
-            }
-            if page_token:
-                params["pageToken"] = page_token
-            response = analytics.reports().query(**params).execute()
-            headers = [column.get("name") for column in response.get("columnHeaders", [])]
-            for raw in response.get("rows", []) or []:
-                row = dict(zip(headers, raw))
-                video_id = str(row.get("video") or "")
-                metric_day = str(row.get("day") or "")
-                if video_id in batch and metric_day:
-                    output.append(row)
-            page_token = response.get("nextPageToken")
-            pages += 1
-            if not page_token or pages >= 100:
-                break
-    return output
+    """Download the scalable channel_basic_a3 bulk report and aggregate to video/day."""
+    if reporting is None or credentials is None:
+        raise ValueError("YouTube Reporting API client and credentials are required.")
+    job, job_created = _get_activity_report_job(reporting)
+    end_exclusive = end_date + timedelta(days=1)
+    reports = _reporting_items(
+        reporting.jobs().reports(),
+        "reports",
+        jobId=job["id"],
+        startTimeAtOrAfter=start_date.isoformat() + "T00:00:00Z",
+        startTimeBefore=end_exclusive.isoformat() + "T00:00:00Z",
+    )
+    if not reports:
+        if job_created:
+            raise RuntimeError(
+                "The channel_basic_a3 report job was just created; YouTube has not generated its first daily file yet."
+            )
+        return []
+
+    session = AuthorizedSession(credentials)
+    raw_rows = []
+    for report in reports:
+        response = session.get(report["downloadUrl"], timeout=60)
+        response.raise_for_status()
+        payload = response.content
+        if payload.startswith(b"\x1f\x8b"):
+            payload = gzip.decompress(payload)
+        reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig")))
+        required = {"date", "video_id", "views"}
+        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+            raise ValueError("channel_basic_a3 report is missing documented date/video_id/views columns.")
+        raw_rows.extend(dict(row) for row in reader)
+    return _aggregate_reporting_rows(raw_rows)
 
 
 def _sum_rows(rows: list[dict[str, Any]], key: str) -> float | None:
@@ -493,7 +593,8 @@ def discover_scheduled_uploads(
 
 def collect_channel_intelligence(
     *,
-    analytics,
+    reporting,
+    credentials,
     store,
     owner_key: str,
     video_rows: list[dict[str, Any]],
@@ -510,7 +611,7 @@ def collect_channel_intelligence(
     daily_error = None
     try:
         raw_daily = fetch_daily_video_activity(
-            analytics, all_video_ids, start_date, end_date
+            reporting, credentials, start_date, end_date
         )
     except Exception as error:
         # Intelligence collection must never block the existing strategist or its
