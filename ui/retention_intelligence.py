@@ -223,6 +223,11 @@ def render_retention_intelligence(youtube, analytics, secrets):
         st.info("No owner uploads were returned by YouTube.")
         return
     st.caption("The video picker loads the latest 200 owner uploads. Refresh to update the list.")
+    if analytics is None:
+        st.warning(
+            "YouTube Analytics is unavailable in this session. You can browse uploads, "
+            "but loading retention curves requires the Analytics API client."
+        )
 
     video_by_id = {item["video_id"]: item for item in catalogue}
     video_ids = list(video_by_id)
