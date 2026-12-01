@@ -57,11 +57,11 @@ def build_notifications(
         uplift = evidence.get("observed_median_view_difference_percent")
         uplift_text = f"{float(uplift):+.1f}%" if isinstance(uplift, (int, float)) else "Unavailable"
         body = (
-            f"Current schedule (UTC): {current_time}\\n"
-            f"Recommended schedule (UTC): {proposed_time}\\n"
-            f"Observed first-7d median difference: {uplift_text}\\n"
+            f"Current schedule (UTC): {current_time}\n"
+            f"Recommended schedule (UTC): {proposed_time}\n"
+            f"Observed first-7d median difference: {uplift_text}\n"
             f"Evidence: {evidence.get('current_slot_videos', 0)} current-slot videos; "
-            f"{evidence.get('recommended_slot_videos', 0)} proposed-slot videos.\\n"
+            f"{evidence.get('recommended_slot_videos', 0)} proposed-slot videos.\n"
             "No schedule has been changed. Run /approvals in Discord to review and approve this change individually."
         )
         messages.append({
