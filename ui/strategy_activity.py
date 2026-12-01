@@ -638,7 +638,16 @@ def render_strategy_activity(store, youtube=None):
                     item for item in (intel_patterns.get("metadata_title_features") or [])
                     if int(item.get("sample_size") or 0) >= 5
                 ]
-                if timing_rows:
+                if intelligence.get("derived_metrics_status") == "disabled_pending_youtube_approval":
+                    st.warning(
+                        "Pattern analysis and adaptive schedule recommendations are disabled until YouTube "
+                        "approves this API client's additional Analytics & Reporting derived-metrics use case. "
+                        "Raw authorized daily statistics and scheduled-upload inventory can still be collected."
+                    )
+                    st.markdown(
+                        "[Review YouTube's additional policies for derived metrics and data storage](https://developers.google.com/youtube/terms/derived-metrics-policy)"
+                    )
+                elif timing_rows:
                     st.markdown("**Early performance by publishing window**")
                     st.dataframe([{
                         "Format": item.get("format_group"),
@@ -676,7 +685,10 @@ def render_strategy_activity(store, youtube=None):
                         "Median first-7d views": item.get("median_first_7d_views"),
                         "Evidence": item.get("evidence_strength"),
                     } for item in metadata_rows], use_container_width=True, hide_index=True)
-                if not (timing_rows or weekday_rows or joint_rows or metadata_rows):
+                if (
+                    intelligence.get("derived_metrics_status") != "disabled_pending_youtube_approval"
+                    and not (timing_rows or weekday_rows or joint_rows or metadata_rows)
+                ):
                     st.info(
                         "Not enough complete first-seven-day observations to identify reliable timing or title patterns yet. "
                         "Cohorts need at least five comparable uploads; smaller groups are intentionally not promoted as recommendations."
