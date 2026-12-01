@@ -475,19 +475,19 @@ async function loadOwnerAttentionSnapshot(ownerKey: string): Promise<OwnerAttent
         ...owner, status: "in.(failed,verification_unavailable,skipped)",
         updated_at: `gte.${thirtyDaysAgo}`,
         select: "id,video_id,video_title,status,error,updated_at",
-        order: "updated_at.desc", limit: "20",
+        order: "updated_at.desc", limit: "100",
       }).toString()}`),
       supabaseRequest(`metadata_editor_audits?${new URLSearchParams({
         ...owner, status: "in.(failed,stale,verification_unavailable)",
         updated_at: `gte.${thirtyDaysAgo}`,
         select: "id,video_id,video_title,status,error,updated_at",
-        order: "updated_at.desc", limit: "20",
+        order: "updated_at.desc", limit: "100",
       }).toString()}`),
       supabaseRequest(`comment_reply_drafts?${new URLSearchParams({
         ...owner, status: "in.(failed,verification_unavailable,held_for_review,likely_spam)",
         updated_at: `gte.${thirtyDaysAgo}`,
         select: "id,video_id,video_title,comment_author_display_name,status,error,updated_at",
-        order: "updated_at.desc", limit: "20",
+        order: "updated_at.desc", limit: "100",
       }).toString()}`),
     ]);
   return {
