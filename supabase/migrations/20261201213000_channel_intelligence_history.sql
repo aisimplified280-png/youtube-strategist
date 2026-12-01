@@ -158,7 +158,8 @@ for each row execute function public.track_scheduled_video_state_change();
 create or replace function public.prune_channel_intelligence_history(
   p_owner_key text,
   p_active_video_ids text[],
-  p_scheduled_video_ids text[]
+  p_scheduled_video_ids text[],
+  p_allow_extended_storage boolean default false
 )
 returns void
 language plpgsql
@@ -176,9 +177,20 @@ begin
     raise exception 'scheduled_video_ids must be supplied, even when empty';
   end if;
 
+  -- Until YouTube approves extended analytics storage, statistical
+  -- API data is retained for no more than 30 days. Approved analytics
+  -- clients may retain statistical data for up to 36 calendar months.
   delete from public.channel_video_daily_metrics
    where owner_key = p_owner_key
-     and not (video_id = any(p_active_video_ids));
+     and (
+       metric_date < (
+         current_date - case
+           when coalesce(p_allow_extended_storage, false) then interval '36 months'
+           else interval '30 days'
+         end
+       )::date
+       or not (video_id = any(p_active_video_ids))
+     );
 
   delete from public.channel_video_metadata_revisions
    where owner_key = p_owner_key
@@ -196,8 +208,8 @@ begin
 end;
 $fn$;
 
-revoke all on function public.prune_channel_intelligence_history(text, text[], text[]) from public, anon, authenticated;
-grant execute on function public.prune_channel_intelligence_history(text, text[], text[]) to service_role;
+revoke all on function public.prune_channel_intelligence_history(text, text[], text[], boolean) from public, anon, authenticated;
+grant execute on function public.prune_channel_intelligence_history(text, text[], text[], boolean) to service_role;
 
 alter table public.channel_video_daily_metrics enable row level security;
 alter table public.channel_video_metadata_revisions enable row level security;
