@@ -78,7 +78,7 @@ class FakePlaylistItems:
 
     def list(self, *, part, playlistId, maxResults=None, pageToken=None, **kwargs):
         def response():
-            items = list(self.parent.items.get(playlistId, []))
+            items = sorted(self.parent.items.get(playlistId, []), key=lambda item: item.get("snippet", {}).get("position", 0))
             return {"items": items}
         return FakeRequest(response)
 
@@ -107,6 +107,17 @@ class FakePlaylistItems:
             return {}
         return FakeRequest(response)
 
+    def update(self, *, part, body):
+        def response():
+            self.parent.events.append(("update", body["id"], body["snippet"]["position"]))
+            for items in self.parent.items.values():
+                for item in items:
+                    if item.get("id") == body["id"]:
+                        item["snippet"]["position"] = body["snippet"]["position"]
+                        return item
+            raise AssertionError("playlist item not found")
+        return FakeRequest(response)
+
 
 class FakeYoutube:
     def __init__(self):
@@ -129,7 +140,12 @@ class FakeYoutube:
                     "id": "item-a",
                     "snippet": {"position": 0, "resourceId": {"videoId": VIDEO_A}},
                     "contentDetails": {"videoId": VIDEO_A},
-                }
+                },
+                {
+                    "id": "item-b",
+                    "snippet": {"position": 1, "resourceId": {"videoId": VIDEO_B}},
+                    "contentDetails": {"videoId": VIDEO_B},
+                },
             ],
             PLAYLIST_TARGET: [],
         }
@@ -201,6 +217,29 @@ class PlaylistPlanTests(unittest.TestCase):
             }],
         }, snapshot())
         self.assertEqual(plan["actions"][0]["privacy_status"], "private")
+
+
+    def test_reorder_requires_every_owner_video_in_the_playlist(self):
+        with self.assertRaisesRegex(ValueError, "every owner video"):
+            validate_recommendation_plan({
+                "actions": [{
+                    "action": "reorder_playlist",
+                    "playlist_id": PLAYLIST_SOURCE,
+                    "video_ids": [VIDEO_B],
+                }],
+            }, snapshot())
+
+    def test_reorder_updates_positions_and_verifies_order(self):
+        youtube = FakeYoutube()
+        result = apply_playlist_action(youtube, {
+            "action": "reorder_playlist",
+            "playlist_id": PLAYLIST_SOURCE,
+            "video_ids": [VIDEO_B, VIDEO_A],
+        }, snapshot())
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["ordered_video_ids"], [VIDEO_B, VIDEO_A])
+        updates = [event for event in youtube.events if event[0] == "update"]
+        self.assertEqual([event[2] for event in updates], [0, 1])
 
     def test_move_quota_is_two_writes_per_video(self):
         action = {
