@@ -306,7 +306,7 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["scheduled_uploads"], 1)
         self.assertEqual(store._request.call_count, 4)
         self.assertTrue(any(
-            call.args[1] == "rpc/record_channel_video_metadata_revision"
+            call.args[1] == "rpc/record_channel_video_metadata_revisions"
             for call in store._request.call_args_list
         ))
         self.assertTrue(any(
