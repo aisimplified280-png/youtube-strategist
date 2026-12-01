@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from core.retention_intelligence import (
     _extract_json,
     build_retention_query,
+    fetch_video_metadata,
     fetch_video_retention,
     normalize_retention_rows,
     transcript_context_at,
@@ -64,6 +65,22 @@ class RetentionQueryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier"):
             build_retention_query(VIDEO_ID, "2026-11-02", "2026-11-01")
 
+
+class RetentionOwnershipTests(unittest.TestCase):
+    def test_video_metadata_rejects_a_video_from_another_channel(self):
+        youtube = MagicMock()
+        youtube.videos.return_value.list.return_value.execute.return_value = {
+            "items": [{
+                "id": VIDEO_ID,
+                "snippet": {
+                    "channelId": "UC_EXTERNAL_CHANNEL",
+                    "title": "Not an owner upload",
+                },
+                "contentDetails": {"duration": "PT1M"},
+            }]
+        }
+        with self.assertRaisesRegex(PermissionError, "only analyses videos owned"):
+            fetch_video_metadata(youtube, VIDEO_ID)
 
 class RetentionFetchTests(unittest.TestCase):
     def test_fetch_uses_single_video_filter_and_normalizes_response(self):
@@ -212,6 +229,11 @@ class RetentionInsightTests(unittest.TestCase):
                 },
                 {
                     "point_index": 99,
+                    "type": "sharp_drop",
+                    "severity": "high",
+                },
+                {
+                    "point_index": 1.5,
                     "type": "sharp_drop",
                     "severity": "high",
                 },
