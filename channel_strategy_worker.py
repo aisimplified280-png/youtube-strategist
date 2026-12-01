@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-import time
+import time as time_module
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -1030,7 +1030,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             # writing phase changes and terminal states for the live Streamlit view.
             try:
                 phase = str(event.get("phase") or "working")
-                now = time.monotonic()
+                now = time_module.monotonic()
                 chars = int(event.get("chars_received") or 0)
                 phase_changed = phase != progress_state["last_phase"]
                 terminal = phase in {"stream_complete", "validated", "failed"}
