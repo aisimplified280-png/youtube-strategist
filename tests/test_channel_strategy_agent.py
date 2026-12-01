@@ -398,6 +398,39 @@ class GeminiGroqFallbackTests(unittest.TestCase):
                 )
         post.assert_called_once()
 
+    def test_groq_120b_unavailable_advances_to_20b(self):
+        responses = [
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._groq_success(self.report),
+        ]
+        with patch.object(strategy_agent.requests, "post", side_effect=responses) as post:
+            result, model_used = strategy_agent.generate_strategy_report(
+                {}, "gemini-key",
+                model=DEFAULT_STRATEGY_MODEL,
+                fallback_models=list(DEFAULT_STRATEGY_FALLBACKS),
+                groq_api_key="groq-key",
+                groq_model=DEFAULT_GROQ_STRATEGY_MODEL,
+                groq_fallback_models=list(DEFAULT_GROQ_STRATEGY_FALLBACKS),
+            )
+        self.assertEqual(post.call_count, 6)
+        self.assertEqual(post.call_args_list[4].kwargs["json"]["model"], DEFAULT_GROQ_STRATEGY_MODEL)
+        self.assertEqual(post.call_args_list[5].kwargs["json"]["model"], DEFAULT_GROQ_STRATEGY_FALLBACKS[0])
+        self.assertEqual(model_used, f"groq:{DEFAULT_GROQ_STRATEGY_FALLBACKS[0]}")
+        self.assertEqual(result["executive_summary"], self.report["executive_summary"])
+
+    def test_groq_stream_rejects_missing_terminal_stop(self):
+        response = Mock()
+        response.iter_lines.return_value = [
+            'data: {"choices":[{"delta":{"content":"partial JSON"},"finish_reason":null}]}',
+            "data: [DONE]",
+        ]
+        with self.assertRaisesRegex(ValueError, "before a final stop"):
+            strategy_agent._consume_groq_stream(response)
+
     def test_groq_stream_requires_final_stop_and_discards_reasoning_field(self):
         response = Mock()
         response.iter_lines.return_value = [
