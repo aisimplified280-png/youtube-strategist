@@ -806,7 +806,10 @@ def render_strategy_activity(store, youtube=None):
                     _invalidate_activity_cache(store)
                     st.error(f"Bulk publish stopped safely: {error}")
         else:
-            st.success("The review queue is clear.")
+            if schedule_pending:
+                st.info("Only individually approved schedule recommendations are waiting below. They are excluded from Publish all.")
+            else:
+                st.success("The review queue is clear.")
         for index, action in enumerate(pending, 1):
             action_id = str(action.get("id") or f"pending-{index}")
             title = action.get("video_title") or "Untitled video"
