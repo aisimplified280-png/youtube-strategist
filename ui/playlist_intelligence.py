@@ -438,7 +438,7 @@ def _render_ai_plan(youtube, snapshot, secrets):
         st.rerun()
 
 
-def render_playlist_intelligence(youtube, secrets):
+def render_playlist_intelligence(youtube, secrets, analytics=None):
     st.title("Playlist Intelligence")
     st.caption(
         "See the channel's current playlist structure, inspect every upload's membership, "
@@ -458,7 +458,7 @@ def render_playlist_intelligence(youtube, secrets):
     if snapshot is None:
         try:
             with st.spinner("Loading all owner uploads and playlist contents..."):
-                snapshot = collect_playlist_snapshot(youtube)
+                snapshot = collect_playlist_snapshot(youtube, analytics=analytics)
             st.session_state["_playlist_intel_snapshot"] = snapshot
         except Exception as error:
             st.error(f"Could not load playlist inventory: {type(error).__name__}: {str(error)[:500]}")
@@ -469,6 +469,8 @@ def render_playlist_intelligence(youtube, secrets):
     metric_cols[1].metric("Owned playlists", len(snapshot.get("playlists") or []))
     no_playlist = sum(1 for item in snapshot.get("videos") or [] if not item.get("playlist_ids"))
     metric_cols[2].metric("Uploads in no playlist", no_playlist)
+    if snapshot.get("format_classification_status"):
+        st.caption(snapshot["format_classification_status"])
 
     _render_inventory(snapshot)
     st.divider()
