@@ -201,10 +201,20 @@ def _publish_metadata_editor_audit(store, youtube, audit: dict) -> tuple[bool, s
             })
             return False, "There are no metadata changes to publish."
 
+        prior_result = audit.get("result") or {}
+        final_result = (
+            {
+                "kind": "schedule_recommendation",
+                "schedule_recommendation": prior_result.get("schedule_recommendation") or {},
+                "publish_result": result,
+            }
+            if prior_result.get("kind") == "schedule_recommendation"
+            else result
+        )
         store.update_metadata_editor_audit(audit_id, {
             "status": "approved_published",
             "after_metadata": result.get("resource") or proposed,
-            "result": result,
+            "result": final_result,
             "published_at": datetime.now(timezone.utc).isoformat(),
             "error": None,
         })
