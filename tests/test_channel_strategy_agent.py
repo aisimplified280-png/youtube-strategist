@@ -1,7 +1,12 @@
 """Safety tests for the scheduled channel strategist."""
 
 import unittest
+from unittest.mock import Mock, patch
+
+import requests
 from datetime import date, datetime, timezone
+
+import core.channel_strategy_agent as strategy_agent
 
 from core.channel_strategy_agent import (
     classify_metadata_change, _complete_reach_value, _benchmarkable_video_rows,
@@ -195,6 +200,50 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         self.assertEqual(_dict_list([{"n": i} for i in range(8)], 3), [{"n": 0}, {"n": 1}, {"n": 2}])
         self.assertEqual(_string_list(None, 5), [])
         self.assertEqual(_string_list([" AI ", None, 7, "", "Gemini"], 5), ["AI", "Gemini"])
+
+    def test_strategy_generation_retries_read_timeouts_three_times(self):
+        report = {
+            "executive_summary": "ok",
+            "patterns": [],
+            "growth_actions": [],
+            "content_ideas": [],
+            "metadata_candidates": [],
+        }
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [{"text": __import__("json").dumps(report)}]},
+            }]
+        }
+        with (
+            patch.object(
+                strategy_agent, "_list_available_strategy_models",
+                return_value={"gemini-3.6-flash"},
+            ),
+            patch.object(
+                strategy_agent.requests, "post",
+                side_effect=[
+                    requests.ReadTimeout("first timeout"),
+                    requests.ReadTimeout("second timeout"),
+                    response,
+                ],
+            ) as post,
+            patch.object(strategy_agent.time, "sleep") as sleep,
+        ):
+            result, used_model = strategy_agent.generate_strategy_report(
+                {}, "test-api-key"
+            )
+
+        self.assertEqual(result["executive_summary"], "ok")
+        self.assertEqual(used_model, "gemini-3.6-flash")
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in post.call_args_list],
+            [150, 150, 150],
+        )
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
 
 if __name__ == "__main__":
     unittest.main()
