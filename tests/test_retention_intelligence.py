@@ -1,11 +1,13 @@
 """Tests for single-video YouTube audience retention retrieval and analysis."""
 import unittest
 from datetime import date, timedelta
+from unittest.mock import MagicMock
 from unittest.mock import MagicMock, patch
 
 from core.retention_intelligence import (
     _extract_json,
     build_retention_query,
+    fetch_video_retention,
     normalize_retention_rows,
     transcript_context_at,
     validate_retention_insights,
@@ -62,6 +64,61 @@ class RetentionQueryTests(unittest.TestCase):
     def test_query_rejects_end_before_start(self):
         with self.assertRaisesRegex(ValueError, "earlier"):
             build_retention_query(VIDEO_ID, "2026-11-02", "2026-11-01")
+
+
+class RetentionFetchTests(unittest.TestCase):
+    def test_fetch_uses_single_video_filter_and_normalizes_response(self):
+        analytics = MagicMock()
+        analytics.reports.return_value.query.return_value.execute.return_value = {
+            "columnHeaders": [
+                {"name": "elapsedVideoTimeRatio"},
+                {"name": "audienceWatchRatio"},
+                {"name": "relativeRetentionPerformance"},
+                {"name": "startedWatching"},
+                {"name": "stoppedWatching"},
+                {"name": "totalSegmentImpressions"},
+            ],
+            "rows": [
+                [0.5, 0.7, 0.1, 2, 8, 100],
+                [0.0, 1.0, 0.3, 20, 1, 150],
+            ],
+        }
+        video = {
+            "video_id": VIDEO_ID,
+            "title": "Retention test",
+            "published_at": "2026-11-15T10:00:00Z",
+            "duration_seconds": 600,
+        }
+        result = fetch_video_retention(
+            analytics,
+            video,
+            days=28,
+            audience_type="ORGANIC",
+            today=date(2026, 12, 1),
+        )
+        params = analytics.reports.return_value.query.call_args.kwargs
+        self.assertEqual(params["filters"], f"video=={VIDEO_ID};audienceType==ORGANIC")
+        self.assertEqual(params["dimensions"], "elapsedVideoTimeRatio")
+        self.assertEqual(params["startDate"], "2026-11-15")
+        self.assertEqual(params["endDate"], "2026-11-30")
+        self.assertEqual(result["point_count"], 2)
+        self.assertEqual(result["points"][0]["elapsedSeconds"], 0.0)
+        self.assertEqual(result["points"][1]["elapsedSeconds"], 300.0)
+
+    def test_fetch_rejects_unpublished_video(self):
+        analytics = MagicMock()
+        video = {
+            "video_id": VIDEO_ID,
+            "published_at": "2026-12-02T10:00:00Z",
+            "duration_seconds": 600,
+        }
+        with self.assertRaisesRegex(ValueError, "not been published yet"):
+            fetch_video_retention(
+                analytics,
+                video,
+                days=28,
+                today=date(2026, 12, 1),
+            )
 
 
 class RetentionNormalizationTests(unittest.TestCase):
