@@ -188,11 +188,21 @@ class PlaylistPlanTests(unittest.TestCase):
 
     def test_add_plan_omits_items_already_in_destination(self):
         current = snapshot()
+        # A is already in the destination; B is not. Keep A in the source too
+        # to verify that multiple playlist memberships are supported.
+        current["videos"][0]["playlist_ids"] = [PLAYLIST_SOURCE, PLAYLIST_TARGET]
+        current["playlist_items"][PLAYLIST_TARGET] = [{
+            "playlist_item_id": "item-target-a",
+            "playlist_id": PLAYLIST_TARGET,
+            "video_id": VIDEO_A,
+            "position": 0,
+        }]
+        self.assertNotIn(PLAYLIST_TARGET, current["videos"][1]["playlist_ids"])
         plan = validate_recommendation_plan({
             "summary": "Add B",
             "actions": [{
                 "action": "add_to_playlist",
-                "playlist_id": PLAYLIST_SOURCE,
+                "playlist_id": PLAYLIST_TARGET,
                 "video_ids": [VIDEO_A, VIDEO_B],
                 "reason": "Keep the series together",
             }],
