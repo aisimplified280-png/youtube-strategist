@@ -232,6 +232,28 @@ class PlaylistPlanTests(unittest.TestCase):
                 }],
             }, snapshot())
 
+
+    def test_ai_created_playlist_cannot_be_public(self):
+        with self.assertRaisesRegex(ValueError, "must be private"):
+            validate_recommendation_plan({
+                "actions": [{
+                    "action": "create_playlist",
+                    "title": "Public learning path",
+                    "privacy_status": "public",
+                    "video_ids": [VIDEO_A, VIDEO_B, VIDEO_C],
+                }],
+            }, snapshot())
+
+    def test_rename_rejects_existing_playlist_title(self):
+        with self.assertRaisesRegex(ValueError, "already uses this title"):
+            validate_recommendation_plan({
+                "actions": [{
+                    "action": "rename_playlist",
+                    "playlist_id": PLAYLIST_SOURCE,
+                    "new_title": "Target",
+                }],
+            }, snapshot())
+
     def test_new_playlist_is_private_by_default_and_uses_three_uploads(self):
         plan = validate_recommendation_plan({
             "actions": [{
