@@ -401,7 +401,7 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
       approved_at: decision === "approve" ? now : null,
       error: null,
     } : {}),
-    result: decision === "approve" && source === "meta"
+    result: source === "meta"
       ? {
           ...(audit.result || {}),
           source: "discord", action: decision, discord_user_id: actorId,
