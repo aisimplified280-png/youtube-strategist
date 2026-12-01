@@ -490,9 +490,17 @@ def collect_channel_intelligence(
     today = today or date.today()
     end_date = today - timedelta(days=3)
     start_date = end_date - timedelta(days=max(28, min(int(history_days), 365)) - 1)
-    raw_daily = fetch_daily_video_activity(
-        analytics, all_video_ids, start_date, end_date
-    )
+    daily_error = None
+    try:
+        raw_daily = fetch_daily_video_activity(
+            analytics, all_video_ids, start_date, end_date
+        )
+    except Exception as error:
+        # Intelligence collection must never block the existing strategist or its
+        # publishing pipeline. Metadata/schedule snapshots are still persisted.
+        raw_daily = []
+        daily_error = f"{type(error).__name__}: {str(error)[:500]}"
+        log.warning("Daily video activity query unavailable: %s", daily_error)
     enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
     enriched = enrich_with_early_performance(enriched, raw_daily)
     patterns = build_channel_patterns(enriched)
@@ -507,6 +515,8 @@ def collect_channel_intelligence(
         "analytics_timezone": ANALYTICS_TIMEZONE,
         "history_period": {"start": start_date.isoformat(), "end": end_date.isoformat()},
         "daily_rows_collected": len(raw_daily),
+        "daily_activity_status": "available" if raw_daily else ("unavailable" if daily_error else "no_rows"),
+        "daily_activity_error": daily_error,
         "videos_enriched": len(enriched),
         "patterns": patterns,
         "persistence": persistence,
