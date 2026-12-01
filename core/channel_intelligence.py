@@ -583,19 +583,36 @@ def persist_intelligence_history(
             "schedule_snapshot": item,
         })
 
+    daily_written = _persist_batches(
+        store, "channel_video_daily_metrics", daily_payload,
+        "owner_key,video_id,metric_date",
+    )
+
+    # Video titles, descriptions and tags are Authorized Data that must be
+    # refreshed or deleted within 30 days. The SQL RPC preserves the first
+    # observation timestamp while refreshing last_verified_at for the exact
+    # current revision. Old revisions not seen again expire after 30 days.
+    metadata_written = 0
+    for item in metadata_payload:
+        store._request("POST", "rpc/record_channel_video_metadata_revision", payload={
+            "p_owner_key": item["owner_key"],
+            "p_video_id": item["video_id"],
+            "p_metadata_hash": item["metadata_hash"],
+            "p_metadata_snapshot": item["metadata_snapshot"],
+            "p_published_at": item.get("published_at"),
+            "p_creator_content_type": item.get("creator_content_type"),
+            "p_duration_seconds": item.get("duration_seconds"),
+        })
+        metadata_written += 1
+
+    schedule_written = _persist_batches(
+        store, "channel_scheduled_video_state", schedule_payload,
+        "owner_key,video_id",
+    )
     return {
-        "daily_rows": _persist_batches(
-            store, "channel_video_daily_metrics", daily_payload,
-            "owner_key,video_id,metric_date",
-        ),
-        "metadata_revisions": _persist_batches(
-            store, "channel_video_metadata_revisions", metadata_payload,
-            "owner_key,video_id,metadata_hash", ignore_duplicates=True,
-        ),
-        "scheduled_uploads": _persist_batches(
-            store, "channel_scheduled_video_state", schedule_payload,
-            "owner_key,video_id",
-        ),
+        "daily_rows": daily_written,
+        "metadata_revisions": metadata_written,
+        "scheduled_uploads": schedule_written,
     }
 
 
