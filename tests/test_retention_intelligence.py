@@ -32,7 +32,7 @@ class RetentionQueryTests(unittest.TestCase):
             query["filters"],
             f"video=={VIDEO_ID};audienceType==ORGANIC",
         )
-        self.assertEqual(query["maxResults"], 500)
+        self.assertEqual(query["maxResults"], 200)
 
     def test_query_can_request_all_audience_types(self):
         query = build_retention_query(
