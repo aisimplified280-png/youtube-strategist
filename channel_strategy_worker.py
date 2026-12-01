@@ -1009,7 +1009,8 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 int(os.getenv("STRATEGY_INTELLIGENCE_VIDEO_LIMIT", "150")), 500
             ))
             intelligence = collect_channel_intelligence(
-                analytics=analytics,
+                reporting=reporting,
+                credentials=credentials,
                 store=store,
                 owner_key=owner_key,
                 video_rows=snapshot.get("metadata_catalogue") or [],
