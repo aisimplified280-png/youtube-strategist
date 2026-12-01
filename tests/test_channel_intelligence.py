@@ -9,6 +9,7 @@ from core.channel_intelligence import (
     enrich_with_early_performance,
     fetch_daily_video_activity,
     persist_intelligence_history,
+    recommend_schedule_changes,
 )
 
 
@@ -94,6 +95,106 @@ class ChannelIntelligenceTests(unittest.TestCase):
         scheduled = discover_scheduled_uploads(details, now=now)
         self.assertEqual([item["video_id"] for item in scheduled], ["abcdefghijk"])
         self.assertEqual(scheduled[0]["privacy_status"], "private")
+
+    def test_schedule_recommendation_requires_minimum_same_format_samples_and_uplift(self):
+        now = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        scheduled = [{
+            "video_id": "abcdefghijk",
+            "title": "Scheduled long-form",
+            "publish_at": "2026-12-04T12:00:00Z",
+            "privacy_status": "private",
+            "duration_seconds": 480,
+            "format_group": "Standard videos (>180 sec)",
+            "creator_content_type": None,
+            "has_live_stream_details": False,
+        }]
+        patterns = {
+            "timing_by_weekday_and_window": [
+                {
+                    "format_group": "Standard videos (>180 sec)",
+                    "weekday": "Friday",
+                    "time_window": "evening",
+                    "sample_size": 5,
+                    "median_first_7d_views": 100,
+                    "median_publish_hour_local": 18,
+                    "median_publish_minute_local": 0,
+                },
+                {
+                    "format_group": "Standard videos (>180 sec)",
+                    "weekday": "Saturday",
+                    "time_window": "evening",
+                    "sample_size": 6,
+                    "median_first_7d_views": 140,
+                    "median_publish_hour_local": 18,
+                    "median_publish_minute_local": 30,
+                },
+            ]
+        }
+        result = recommend_schedule_changes(scheduled, patterns, now=now)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["recommended_slot"]["weekday"], "Saturday")
+        self.assertEqual(result[0]["evidence"]["observed_median_view_difference_percent"], 40.0)
+        self.assertTrue(result[0]["requires_owner_approval"])
+        self.assertIn("not proof", result[0]["rationale"])
+
+    def test_schedule_recommendation_skips_short_duration_unconfirmed_upload(self):
+        now = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        scheduled = [{
+            "video_id": "abcdefghijk",
+            "title": "Short-duration candidate",
+            "publish_at": "2026-12-04T12:00:00Z",
+            "privacy_status": "private",
+            "duration_seconds": 55,
+            "format_group": "Format unconfirmed",
+            "creator_content_type": None,
+        }]
+        patterns = {
+            "timing_by_weekday_and_window": [
+                {
+                    "format_group": "Shorts",
+                    "weekday": "Saturday",
+                    "time_window": "evening",
+                    "sample_size": 20,
+                    "median_first_7d_views": 1000,
+                    "median_publish_hour_local": 18,
+                    "median_publish_minute_local": 0,
+                }
+            ]
+        }
+        self.assertEqual(recommend_schedule_changes(scheduled, patterns, now=now), [])
+
+    def test_schedule_recommendation_skips_when_target_is_too_close_to_another_upload(self):
+        now = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        scheduled = [
+            {
+                "video_id": "abcdefghijk",
+                "title": "Scheduled long-form",
+                "publish_at": "2026-12-04T12:00:00Z",
+                "privacy_status": "private",
+                "duration_seconds": 480,
+                "format_group": "Standard videos (>180 sec)",
+                "has_live_stream_details": False,
+            },
+            {
+                "video_id": "bcdefghijkl",
+                "title": "Existing upload",
+                "publish_at": "2026-12-05T13:00:00Z",
+                "privacy_status": "private",
+                "duration_seconds": 900,
+                "format_group": "Standard videos (>180 sec)",
+            },
+        ]
+        patterns = {
+            "timing_by_weekday_and_window": [
+                {"format_group": "Standard videos (>180 sec)", "weekday": "Friday",
+                 "time_window": "evening", "sample_size": 5, "median_first_7d_views": 100,
+                 "median_publish_hour_local": 18, "median_publish_minute_local": 0},
+                {"format_group": "Standard videos (>180 sec)", "weekday": "Saturday",
+                 "time_window": "evening", "sample_size": 6, "median_first_7d_views": 150,
+                 "median_publish_hour_local": 18, "median_publish_minute_local": 30},
+            ]
+        }
+        self.assertEqual(recommend_schedule_changes(scheduled, patterns, now=now), [])
 
     def test_reporting_api_daily_report_is_aggregated_by_video_and_day(self):
         from unittest.mock import patch
