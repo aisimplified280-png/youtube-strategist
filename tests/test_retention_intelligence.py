@@ -1,7 +1,6 @@
 """Tests for single-video YouTube audience retention retrieval and analysis."""
 import unittest
 from datetime import date, timedelta
-from unittest.mock import MagicMock
 from unittest.mock import MagicMock, patch
 
 from core.retention_intelligence import (
@@ -218,6 +217,7 @@ class RetentionInsightTests(unittest.TestCase):
         self.assertEqual(len(result["moments"]), 1)
         self.assertEqual(result["moments"][0]["timestamp_seconds"], 120.0)
         self.assertEqual(result["moments"][0]["elapsed_ratio"], 0.2)
+        self.assertIn("audienceWatchRatio=0.68", result["moments"][0]["source_evidence"])
         self.assertIn("not the percentage of viewers", result["limitations"][1])
 
     def test_transcript_context_is_limited_to_the_selected_time_window(self):
