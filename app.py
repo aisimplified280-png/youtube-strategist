@@ -427,21 +427,41 @@ def render_app():
             cache_token = (getattr(yt_creds, "token", None), str(getattr(yt_creds, "expiry", None)))
             if cache.get("credential_fingerprint") == cache_token and cache.get("youtube") is not None:
                 youtube = cache["youtube"]
-                analytics = cache.get("analytics") if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"} else None
-            else:
-                youtube = build("youtube", "v3", credentials=yt_creds, cache_discovery=False)
                 analytics = (
-                    build("youtubeAnalytics", "v2", credentials=yt_creds, cache_discovery=False)
-                    if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"} else None
+                    cache.get("analytics")
+                    if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"}
+                    else None
                 )
-                st.session_state["_youtube_api_client_cache"] = {
+            else:
+                # Keep the core Data API client independent from optional Analytics setup.
+                youtube = build("youtube", "v3", credentials=yt_creds, cache_discovery=False)
+                analytics = None
+                cache = {
                     "credential_fingerprint": cache_token,
                     "youtube": youtube,
-                    "analytics": analytics,
+                    "analytics": None,
                 }
-            if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"} and analytics is None:
-                analytics = build("youtubeAnalytics", "v2", credentials=yt_creds, cache_discovery=False)
-                st.session_state["_youtube_api_client_cache"]["analytics"] = analytics
+                st.session_state["_youtube_api_client_cache"] = cache
+
+            if (
+                active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"}
+                and analytics is None
+            ):
+                try:
+                    analytics = build(
+                        "youtubeAnalytics", "v2",
+                        credentials=yt_creds,
+                        cache_discovery=False,
+                    )
+                    cache = st.session_state.get("_youtube_api_client_cache") or {}
+                    cache["analytics"] = analytics
+                    st.session_state["_youtube_api_client_cache"] = cache
+                except Exception as analytics_error:
+                    # Playlist inventory and owner-confirmed manual actions only need Data API v3.
+                    analytics = None
+                    st.session_state["_playlist_analytics_unavailable"] = (
+                        f"Analytics format classification unavailable: {type(analytics_error).__name__}."
+                    )
         except Exception:
             youtube = None
             analytics = None
