@@ -1070,6 +1070,13 @@ CADENCE SPECIFICS:
 - WEEKLY cycle: cross-video pattern recognition, weekly upload optimization sweep, cohort comparisons, systematic topic gaps.
 - MONTHLY cycle: strategic macro review, subscriber conversion compounding, back-catalogue packaging refreshes, evergreen vs decay analysis.
 
+CHANNEL INTELLIGENCE EVIDENCE:
+- The channel_intelligence object contains deterministic upload-time and title-feature cohorts derived from YouTube Analytics daily video data.
+- A cohort with fewer than 5 videos is insufficient for a recommendation. 5–9 videos is provisional; 10 or more is stronger evidence.
+- Compare only within the same confirmed creator-content format. Do not infer a causal effect from an observed correlation.
+- Publish time may be discussed as an early-viewership pattern only; do not claim it improves long-term recommendation performance.
+- If daily activity data is unavailable or a first-seven-day window is incomplete, say so and do not estimate missing values.
+
 COHORT RULES:
 - Standard videos (>180 sec duration) are benchmarked against cohort medians (Median CTR: {benchmarks.get('median_ctr_percent', 4.0)}%, Median AVP: {benchmarks.get('median_average_view_percentage', 40.0)}%).
 - Use creator_content_type from YouTube Analytics as the format authority: SHORTS, VIDEO_ON_DEMAND, LIVE_STREAM, STORY. Compare each confirmed type only within its own group. VIDEO_ON_DEMAND uploads under 180 seconds are not Shorts. If the value is UNSPECIFIED or MIXED, keep format unconfirmed and do not infer from duration or compare performance.
@@ -1147,6 +1154,7 @@ Evidence:
     "video_analytics_statuses": snapshot.get("video_analytics_statuses"),
     "daily_trend_status": snapshot.get("daily_trend_status"),
     "daily_trend_90_days": daily_trend,
+    "channel_intelligence": snapshot.get("channel_intelligence") or {},
     "top_videos_by_views": top_views,
     "top_videos_by_subscriber_conversion": winners,
     "unscored_short_duration_uploads": snapshot.get("unscored_short_duration_uploads") or [],
