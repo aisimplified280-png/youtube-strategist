@@ -990,7 +990,7 @@ Evidence:
                     )
                     response.close()
                     break
-            except (requests.Timeout, requests.ConnectionError, requests.ChunkedEncodingError) as error:
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
                 if response is not None:
                     response.close()
                 # A stream timeout can occur before the first chunk or mid-generation.
