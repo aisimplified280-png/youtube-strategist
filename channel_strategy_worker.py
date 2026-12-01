@@ -104,15 +104,21 @@ def _stage_schedule_recommendations(
             continue
 
         try:
-            pending = store.list_metadata_editor_audits(
-                status="pending_review",
+            recent_audits = store.list_metadata_editor_audits(
                 video_id=video_id,
                 limit=20,
                 include_metadata=False,
             )
+            expected_current = str(recommendation.get("current_publish_at") or "")
+            expected_target = str(recommendation.get("recommended_publish_at") or "")
             duplicate = any(
                 str((item.get("result") or {}).get("kind") or "") == "schedule_recommendation"
-                for item in (pending or [])
+                and str(((item.get("result") or {}).get("schedule_recommendation") or {}).get("current_publish_at") or "") == expected_current
+                and str(((item.get("result") or {}).get("schedule_recommendation") or {}).get("recommended_publish_at") or "") == expected_target
+                and str(item.get("status") or "") in {
+                    "pending_review", "approved", "publishing", "approved_published", "rejected"
+                }
+                for item in (recent_audits or [])
             )
             if duplicate:
                 counts["duplicate_pending"] += 1
