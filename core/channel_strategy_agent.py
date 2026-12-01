@@ -316,7 +316,7 @@ def collect_channel_snapshot(
                 if duration_seconds is not None and duration_seconds > 180
                 else "Short-form videos on demand (<180 sec)"
             )
-        elif creator_content_type == "LIVE_STREAM" or (video.get("liveStreamingDetails") or {}).get("actualStartTime"):
+        elif creator_content_type == "LIVE_STREAM" or (video.get("liveStreamingDetails") or {}).get("actualStartTime") or (video.get("liveStreamingDetails") or {}).get("scheduledStartTime"):
             format_group = "Live streams"
         elif creator_content_type == "STORY":
             format_group = "Stories"
