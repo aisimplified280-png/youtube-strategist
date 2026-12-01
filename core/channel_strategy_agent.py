@@ -1281,7 +1281,7 @@ Evidence:
                         "model": candidate,
                         "messages": [{"role": "user", "content": prompt}],
                         "stream": True,
-                        "max_completion_tokens": 8000,
+                        "max_completion_tokens": 16000,
                         "reasoning_effort": "high",
                         "include_reasoning": False,
                         "response_format": {"type": "json_object"},
