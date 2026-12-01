@@ -706,11 +706,11 @@ def render_strategy_activity(store, youtube=None):
                 "|".join(sorted(queue_ids)).encode("utf-8")
             ).hexdigest()[:12]
             bulk_confirmed = st.checkbox(
-                f"I reviewed all {total_pending} proposals and approve publishing every item in this queue.",
+                f"I reviewed all {total_pending} metadata proposals and approve publishing every item in this batch.",
                 key=f"strategy_bulk_publish_confirm_{bulk_queue_fingerprint}",
             )
             if st.button(
-                f"Publish all {total_pending} pending proposals",
+                f"Publish all {total_pending} metadata proposals",
                 key="strategy_publish_all",
                 type="primary",
                 disabled=not bulk_confirmed or youtube is None,
@@ -968,7 +968,7 @@ def render_strategy_activity(store, youtube=None):
             st.divider()
             st.markdown("### Full metadata editor proposals")
             st.caption("These drafts were created in Metadata Editor. They are now reviewed and published from this central queue.")
-            for audit in metadata_pending:
+            for audit in metadata_editor_pending:
                 audit_id = str(audit.get("id") or "")
                 video_id = str(audit.get("video_id") or "")
                 parts = audit.get("updated_parts") or []
