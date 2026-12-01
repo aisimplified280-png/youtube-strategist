@@ -53,7 +53,11 @@ def _load_owner_catalogue(youtube):
 def _retention_chart(points, metric: str, title: str, *, axis_label: str):
     values = [
         {
-            "Video time": _time_label(point.get("elapsedSeconds", point["elapsedVideoTimeRatio"] * 100)),
+            "Video time": (
+                _time_label(point["elapsedSeconds"])
+                if isinstance(point.get("elapsedSeconds"), (int, float))
+                else f"{point['elapsedVideoTimeRatio'] * 100:.1f}%"
+            ),
             metric: point.get(metric),
         }
         for point in points
@@ -186,6 +190,17 @@ def render_retention_intelligence(youtube, analytics, secrets):
         st.warning("Connect or reconnect the owner YouTube account to load uploads.")
         return
 
+    if st.button("Refresh upload list", key="retention_intel_refresh_uploads"):
+        for key in (
+            "_retention_intel_catalogue",
+            "_retention_intel_retention",
+            "_retention_intel_retention_key",
+            "_retention_intel_insights",
+            "_retention_intel_insight_key",
+        ):
+            st.session_state.pop(key, None)
+        st.rerun()
+
     catalogue = st.session_state.get("_retention_intel_catalogue")
     if catalogue is None:
         with st.spinner("Loading your latest owner-channel uploads..."):
@@ -198,6 +213,7 @@ def render_retention_intelligence(youtube, analytics, secrets):
     if not catalogue:
         st.info("No owner uploads were returned by YouTube.")
         return
+    st.caption("The video picker loads the latest 200 owner uploads. Refresh to update the list.")
 
     video_by_id = {item["video_id"]: item for item in catalogue}
     video_ids = list(video_by_id)
