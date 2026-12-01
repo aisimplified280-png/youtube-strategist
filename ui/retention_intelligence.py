@@ -164,11 +164,17 @@ def _render_ai_analysis(retention, secrets):
     st.write(result.get("summary") or "Review the evidence-backed moments below.")
     st.caption(f"Model: {result.get('provider', 'Unknown')} · {result.get('model', 'Unknown')}")
     for moment in result.get("moments") or []:
-        timestamp = _time_label(moment.get("timestamp_seconds") or 0)
+        seconds = int(moment.get("timestamp_seconds") or 0)
+        timestamp = _time_label(seconds)
         heading = str(moment.get("type") or "Retention moment").replace("_", " ").title()
         st.markdown(f"**{timestamp} · {heading} · {str(moment.get('severity') or 'medium').title()} priority**")
-        if moment.get("evidence"):
-            st.write(f"Evidence: {moment['evidence']}")
+        video_id = (retention.get("video") or {}).get("video_id")
+        if video_id:
+            st.markdown(f"[Open video at {timestamp}](https://www.youtube.com/watch?v={video_id}&t={seconds}s)")
+        if moment.get("source_evidence"):
+            st.caption(f"YouTube source values: {moment['source_evidence']}")
+        if moment.get("model_observation"):
+            st.write(f"Model observation: {moment['model_observation']}")
         if moment.get("interpretation"):
             st.write(f"Editorial interpretation: {moment['interpretation']}")
         if moment.get("transcript_excerpt"):
