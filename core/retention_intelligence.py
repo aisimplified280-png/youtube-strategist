@@ -298,9 +298,14 @@ def validate_retention_insights(
     for item in payload["moments"][:8]:
         if not isinstance(item, dict):
             continue
-        try:
-            point_index = int(item.get("point_index"))
-        except (TypeError, ValueError):
+        raw_index = item.get("point_index")
+        if isinstance(raw_index, bool):
+            continue
+        if isinstance(raw_index, int):
+            point_index = raw_index
+        elif isinstance(raw_index, str) and raw_index.strip().isdigit():
+            point_index = int(raw_index.strip())
+        else:
             continue
         if point_index < 0 or point_index >= len(points):
             continue
