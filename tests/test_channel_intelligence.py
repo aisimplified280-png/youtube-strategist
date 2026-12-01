@@ -14,6 +14,32 @@ from core.channel_intelligence import (
 
 
 class ChannelIntelligenceTests(unittest.TestCase):
+    def test_ai_schedule_change_requires_private_and_more_than_48_hours_lead(self):
+        from core.metadata.resource import validate_schedule_recommendation
+        from youtube_analytics_connector import MetadataValidationError
+
+        now = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        valid = {"status": {
+            "privacyStatus": "private",
+            "publishAt": "2026-12-04T12:00:00Z",
+        }}
+        parsed = validate_schedule_recommendation(valid, now=now)
+        self.assertEqual(parsed, datetime(2026, 12, 4, 12, tzinfo=timezone.utc))
+
+        too_soon = {"status": {
+            "privacyStatus": "private",
+            "publishAt": "2026-12-02T12:00:00Z",
+        }}
+        with self.assertRaises(MetadataValidationError):
+            validate_schedule_recommendation(too_soon, now=now)
+
+        not_private = {"status": {
+            "privacyStatus": "public",
+            "publishAt": "2026-12-04T12:00:00Z",
+        }}
+        with self.assertRaises(MetadataValidationError):
+            validate_schedule_recommendation(not_private, now=now)
+
     def test_upload_timestamp_is_converted_to_channel_local_time(self):
         rows = enrich_upload_timing([{
             "video_id": "abcdefghijk",
