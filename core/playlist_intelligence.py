@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date, timedelta
 from typing import Any
 
@@ -527,8 +528,9 @@ def _owned_video_ids(youtube, video_ids: list[str]) -> set[str]:
     return valid
 
 
-def _insert_playlist_video(youtube, playlist_id: str, video_id: str) -> None:
-    youtube.playlistItems().insert(
+def _insert_playlist_video(youtube, playlist_id: str, video_id: str) -> dict[str, Any]:
+    """Send exactly one playlist insertion request and return YouTube's response."""
+    response = youtube.playlistItems().insert(
         part="snippet",
         body={
             "snippet": {
@@ -537,6 +539,52 @@ def _insert_playlist_video(youtube, playlist_id: str, video_id: str) -> None:
             }
         },
     ).execute()
+    return response if isinstance(response, dict) else {}
+
+
+def _verify_playlist_video_membership(
+    youtube,
+    playlist_id: str,
+    video_id: str,
+    *,
+    attempts: int = 3,
+    initial_delay_seconds: float = 0.5,
+) -> bool:
+    """Verify one exact playlist/video membership, retrying only the read."""
+    request = youtube.playlistItems()
+    for attempt in range(max(1, min(int(attempts), 5))):
+        response = request.list(
+            part="id,snippet,contentDetails",
+            playlistId=playlist_id,
+            videoId=video_id,
+            maxResults=50,
+        ).execute()
+        for item in response.get("items") or []:
+            snippet = item.get("snippet") or {}
+            resource_id = snippet.get("resourceId") or {}
+            returned_video_id = str(
+                (item.get("contentDetails") or {}).get("videoId")
+                or resource_id.get("videoId")
+                or ""
+            )
+            returned_playlist_id = str(snippet.get("playlistId") or "")
+            if returned_video_id == video_id and returned_playlist_id == playlist_id:
+                return True
+        if attempt < max(1, min(int(attempts), 5)) - 1:
+            time.sleep(max(0.0, min(float(initial_delay_seconds) * (attempt + 1), 2.0)))
+    return False
+
+
+def _insert_and_verify_playlist_video(youtube, playlist_id: str, video_id: str) -> None:
+    """Insert once, then poll the exact membership read endpoint without repeating the write."""
+    _insert_playlist_video(youtube, playlist_id, video_id)
+    if not _verify_playlist_video_membership(youtube, playlist_id, video_id):
+        raise RuntimeError(
+            f"YouTube accepted the addition request for video {video_id}, but the new playlist "
+            "entry did not appear in three verification checks. The addition may still have "
+            "succeeded. Check the playlist in YouTube Studio before trying again; the app did "
+            "not repeat the insert request."
+        )
 
 
 def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -579,12 +627,7 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
         _owned_playlist_resource(youtube, playlist_id)
         completed = []
         for video_id in ids:
-            _insert_playlist_video(youtube, playlist_id, video_id)
-            if video_id not in {item["video_id"] for item in fetch_playlist_items(youtube, playlist_id)}:
-                raise RuntimeError(
-                    f"Playlist was created, but YouTube did not verify video {video_id}; "
-                    "the remaining additions were not attempted."
-                )
+            _insert_and_verify_playlist_video(youtube, playlist_id, video_id)
             completed.append(video_id)
         return {"status": "completed", "playlist_id": playlist_id, "added_video_ids": completed}
 
@@ -599,10 +642,7 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
             for video_id in ids:
                 if video_id in current_ids:
                     continue
-                _insert_playlist_video(youtube, playlist_id, video_id)
-                refreshed = fetch_playlist_items(youtube, playlist_id)
-                if video_id not in {item["video_id"] for item in refreshed}:
-                    raise RuntimeError(f"YouTube did not verify addition of video {video_id}.")
+                _insert_and_verify_playlist_video(youtube, playlist_id, video_id)
                 current_ids.add(video_id)
                 added.append(video_id)
             return {"status": "completed", "playlist_id": playlist_id, "added_video_ids": added}
@@ -706,10 +746,8 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
             if video_id not in source_video_ids:
                 raise RuntimeError(f"Video {video_id} is no longer in the source playlist.")
             if video_id not in target_video_ids:
-                _insert_playlist_video(youtube, target_id, video_id)
+                _insert_and_verify_playlist_video(youtube, target_id, video_id)
                 target_items = fetch_playlist_items(youtube, target_id)
-                if video_id not in {item["video_id"] for item in target_items}:
-                    raise RuntimeError(f"Could not verify destination addition for {video_id}; source was preserved.")
             # Remove every source occurrence only after destination verification.
             source_items = fetch_playlist_items(youtube, source_id)
             for item in [row for row in source_items if row["video_id"] == video_id]:
