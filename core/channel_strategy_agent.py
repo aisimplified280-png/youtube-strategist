@@ -697,7 +697,7 @@ def generate_strategy_report(
     *,
     model: str = DEFAULT_STRATEGY_MODEL,
     fallback_models: Optional[List[str]] = None,
-    timeout_seconds: int = 90,
+    timeout_seconds: int = 150,
     cadence: str = "daily",
     learning_feedback: str = "",
     min_confidence_auto_publish: float = 0.85,
@@ -861,11 +861,19 @@ Evidence:
                     },
                     timeout=timeout_seconds,
                 )
-            except requests.RequestException as error:
-                if attempt < 1:
-                    time.sleep(1)
+            except (requests.Timeout, requests.ConnectionError) as error:
+                # Generation can legitimately take longer for large channel snapshots.
+                # Retry transient transport failures up to three total attempts; never
+                # switch models or providers unless the owner explicitly configured it.
+                if attempt < 2:
+                    time.sleep(2 ** attempt)
                     continue
-                failures.append(f"{candidate}: {type(error).__name__}")
+                failures.append(
+                    f"{candidate}: {type(error).__name__} after {attempt + 1} attempts"
+                )
+                break
+            except requests.RequestException as error:
+                failures.append(f"{candidate}: non-retryable {type(error).__name__}")
                 break
 
             if response.status_code < 400:
