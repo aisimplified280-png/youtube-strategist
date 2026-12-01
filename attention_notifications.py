@@ -99,8 +99,7 @@ def build_failure_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> d
             or "YouTube item",
             85,
         )
-        error = _safe_text(row.get("error") or "", 180)
-        lines.append(f"• {title} — {status}" + (f": {error}" if error else ""))
+        lines.append(f"• {title} — {status}. Open the relevant workspace for details.")
     if len(rows) > 6:
         lines.append(f"• Plus {len(rows) - 6} more item(s).")
     lines.append("Check the relevant workspace and YouTube Studio before retrying an unverified write.")
