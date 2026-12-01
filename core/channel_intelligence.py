@@ -217,8 +217,9 @@ def fetch_daily_video_activity(
     credentials,
     start_date: date,
     end_date: date,
+    video_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Download the scalable channel_basic_a3 bulk report and aggregate to video/day."""
+    """Download channel_basic_a3 and aggregate requested videos to daily rows."""
     if reporting is None or credentials is None:
         raise ValueError("YouTube Reporting API client and credentials are required.")
     job, job_created = _get_activity_report_job(reporting)
@@ -238,6 +239,7 @@ def fetch_daily_video_activity(
         return []
 
     session = AuthorizedSession(credentials)
+    selected_ids = set(video_ids or [])
     raw_rows = []
     for report in reports:
         response = session.get(report["downloadUrl"], timeout=60)
@@ -249,7 +251,10 @@ def fetch_daily_video_activity(
         required = {"date", "video_id", "views"}
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
             raise ValueError("channel_basic_a3 report is missing documented date/video_id/views columns.")
-        raw_rows.extend(dict(row) for row in reader)
+        raw_rows.extend(
+            dict(row) for row in reader
+            if not selected_ids or str(row.get("video_id") or "") in selected_ids
+        )
     return _aggregate_reporting_rows(raw_rows)
 
 
@@ -601,17 +606,17 @@ def collect_channel_intelligence(
     all_video_ids: list[str],
     scheduled_uploads: list[dict[str, Any]],
     today: date | None = None,
-    history_days: int = 90,
+    history_days: int = 60,
     timezone_name: str = DEFAULT_LOCAL_TIMEZONE,
 ) -> dict[str, Any]:
     """Fetch daily history, derive timing/metadata cohorts, and persist verified evidence."""
     today = today or date.today()
     end_date = today - timedelta(days=3)
-    start_date = end_date - timedelta(days=max(28, min(int(history_days), 365)) - 1)
+    start_date = end_date - timedelta(days=max(28, min(int(history_days), 60)) - 1)
     daily_error = None
     try:
         raw_daily = fetch_daily_video_activity(
-            reporting, credentials, start_date, end_date
+            reporting, credentials, start_date, end_date, video_ids=all_video_ids
         )
     except Exception as error:
         # Intelligence collection must never block the existing strategist or its
