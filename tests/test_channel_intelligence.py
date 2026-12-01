@@ -122,6 +122,35 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertEqual([item["video_id"] for item in scheduled], ["abcdefghijk"])
         self.assertEqual(scheduled[0]["privacy_status"], "private")
 
+    def test_derived_metrics_are_disabled_without_explicit_approval(self):
+        from unittest.mock import patch
+        from core.channel_intelligence import collect_channel_intelligence
+
+        with (
+            patch("core.channel_intelligence.fetch_daily_video_activity", return_value=[
+                {"video": "abcdefghijk", "day": "2026-11-20", "views": 12}
+            ]),
+            patch("core.channel_intelligence.persist_intelligence_history", return_value={
+                "daily_rows": 1, "metadata_revisions": 1, "scheduled_uploads": 0
+            }),
+            patch("core.channel_intelligence.enrich_upload_timing") as enrich,
+        ):
+            result = collect_channel_intelligence(
+                reporting=object(), credentials=object(), store=object(), owner_key="owner",
+                video_rows=[{
+                    "video_id": "abcdefghijk",
+                    "published_at": "2026-11-10T12:00:00Z",
+                    "current_metadata": {"title": "A title", "description": "", "tags": []},
+                }],
+                all_video_ids=["abcdefghijk"],
+                scheduled_uploads=[],
+                today=date(2026, 12, 1),
+            )
+        self.assertEqual(result["derived_metrics_status"], "disabled_pending_youtube_approval")
+        self.assertEqual(result["patterns"]["status"], "disabled_pending_youtube_approval")
+        self.assertEqual(result["enriched_video_rows"], [])
+        enrich.assert_not_called()
+
     def test_schedule_recommendation_requires_minimum_same_format_samples_and_uplift(self):
         now = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
         scheduled = [{
@@ -275,7 +304,15 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["daily_rows"], 1)
         self.assertEqual(result["metadata_revisions"], 1)
         self.assertEqual(result["scheduled_uploads"], 1)
-        self.assertEqual(store._request.call_count, 3)
+        self.assertEqual(store._request.call_count, 4)
+        self.assertTrue(any(
+            call.args[1] == "rpc/record_channel_video_metadata_revision"
+            for call in store._request.call_args_list
+        ))
+        self.assertTrue(any(
+            call.args[1] == "rpc/prune_channel_intelligence_history"
+            for call in store._request.call_args_list
+        ))
 
 
 if __name__ == "__main__":
