@@ -189,7 +189,8 @@ class PlaylistPlanTests(unittest.TestCase):
     def test_add_plan_omits_items_already_in_destination(self):
         current = snapshot()
         # A is already in the destination; B is not. Keep A in the source too
-        # to verify that multiple playlist memberships are supported.
+        # to verify that multiple playlist memberships are supported. The plan
+        # must retain only the missing membership instead of dropping the action.
         current["videos"][0]["playlist_ids"] = [PLAYLIST_SOURCE, PLAYLIST_TARGET]
         current["playlist_items"][PLAYLIST_TARGET] = [{
             "playlist_item_id": "item-target-a",
