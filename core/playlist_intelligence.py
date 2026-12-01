@@ -55,7 +55,7 @@ def _format_label(duration_seconds: int | None) -> str:
     return "Under 3 minutes (Shorts status unconfirmed)"
 
 
-def fetch_owner_uploads(youtube) -> tuple[str, list[dict[str, Any]]]:
+def fetch_owner_uploads(youtube) -> tuple[str, str, list[dict[str, Any]]]:
     """Fetch the complete uploads playlist and owner video metadata."""
     if youtube is None:
         raise ValueError("Connect the owner YouTube account before scanning uploads.")
@@ -116,10 +116,10 @@ def fetch_owner_uploads(youtube) -> tuple[str, list[dict[str, Any]]]:
             "format_label": _format_label(duration),
             "url": f"https://www.youtube.com/watch?v={video_id}",
         })
-    return CHANNEL_ID, videos
+    return CHANNEL_ID, str(uploads_id), videos
 
 
-def fetch_owned_playlists(youtube, channel_id: str = CHANNEL_ID) -> list[dict[str, Any]]:
+def fetch_owned_playlists(\n    youtube, channel_id: str = CHANNEL_ID, *, exclude_playlist_ids: set[str] | None = None\n) -> list[dict[str, Any]]:
     """Return playlists owned by this channel only; never expose another channel's playlists."""
     if channel_id != CHANNEL_ID:
         raise ValueError("Playlist inventory is restricted to the configured owner channel.")
@@ -136,7 +136,7 @@ def fetch_owned_playlists(youtube, channel_id: str = CHANNEL_ID) -> list[dict[st
         if snippet.get("channelId") != channel_id or not item.get("id"):
             continue
         result.append({
-            "playlist_id": str(item["id"]),
+            "playlist_id": playlist_id,
             "title": str(snippet.get("title") or "Untitled playlist"),
             "description": str(snippet.get("description") or ""),
             "privacy_status": str((item.get("status") or {}).get("privacyStatus") or "unknown"),
@@ -400,7 +400,7 @@ def generate_playlist_recommendations(snapshot: dict[str, Any], secrets: dict[st
         "CURRENT PLAYLISTS:\n" + json.dumps(playlist_rows, ensure_ascii=False)
         + "\n\nOWNER UPLOADS:\n" + json.dumps(video_rows, ensure_ascii=False)
     )
-    router = LLMRouter(secrets or {}, task="playlist_intelligence")
+    router = LLMRouter(secrets or {}, task="channel_strategy")
     raw, provider, model = router.generate(prompt)
     plan = validate_recommendation_plan(_extract_json(raw), snapshot)
     plan["provider"] = provider
