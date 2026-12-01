@@ -1,0 +1,237 @@
+import unittest
+
+from core.playlist_intelligence import (
+    CHANNEL_ID,
+    apply_playlist_action,
+    estimate_action_quota,
+    validate_recommendation_plan,
+)
+
+
+VIDEO_A = "AAAAAAAAAAA"
+VIDEO_B = "BBBBBBBBBBB"
+VIDEO_C = "CCCCCCCCCCC"
+VIDEO_X = "XXXXXXXXXXX"
+PLAYLIST_SOURCE = "PL_SOURCE"
+PLAYLIST_TARGET = "PL_TARGET"
+
+
+def snapshot():
+    return {
+        "channel_id": CHANNEL_ID,
+        "videos": [
+            {"video_id": VIDEO_A, "title": "A", "playlist_ids": [PLAYLIST_SOURCE]},
+            {"video_id": VIDEO_B, "title": "B", "playlist_ids": [PLAYLIST_SOURCE]},
+            {"video_id": VIDEO_C, "title": "C", "playlist_ids": []},
+        ],
+        "playlists": [
+            {"playlist_id": PLAYLIST_SOURCE, "title": "Source", "description": "S", "channel_id": CHANNEL_ID},
+            {"playlist_id": PLAYLIST_TARGET, "title": "Target", "description": "T", "channel_id": CHANNEL_ID},
+        ],
+        "playlist_items": {
+            PLAYLIST_SOURCE: [
+                {"playlist_item_id": "item-a", "playlist_id": PLAYLIST_SOURCE, "video_id": VIDEO_A, "position": 0},
+                {"playlist_item_id": "item-b", "playlist_id": PLAYLIST_SOURCE, "video_id": VIDEO_B, "position": 1},
+            ],
+            PLAYLIST_TARGET: [],
+        },
+    }
+
+
+class FakeRequest:
+    def __init__(self, callback):
+        self.callback = callback
+
+    def execute(self):
+        return self.callback()
+
+
+class FakeVideos:
+    def list(self, *, part, id, maxResults=None):
+        ids = id.split(",")
+        return FakeRequest(lambda: {
+            "items": [
+                {"id": video_id, "snippet": {"channelId": CHANNEL_ID}}
+                for video_id in ids
+                if video_id in {VIDEO_A, VIDEO_B, VIDEO_C}
+            ]
+        })
+
+
+class FakePlaylists:
+    def __init__(self, parent):
+        self.parent = parent
+
+    def list(self, *, part, id=None, mine=None, maxResults=None, **kwargs):
+        def response():
+            if id:
+                items = [self.parent.playlists_by_id[id]] if id in self.parent.playlists_by_id else []
+            else:
+                items = list(self.parent.playlists_by_id.values()) if mine else []
+            return {"items": items}
+        return FakeRequest(response)
+
+
+class FakePlaylistItems:
+    def __init__(self, parent):
+        self.parent = parent
+
+    def list(self, *, part, playlistId, maxResults=None, pageToken=None, **kwargs):
+        def response():
+            items = list(self.parent.items.get(playlistId, []))
+            return {"items": items}
+        return FakeRequest(response)
+
+    def insert(self, *, part, body):
+        def response():
+            playlist_id = body["snippet"]["playlistId"]
+            video_id = body["snippet"]["resourceId"]["videoId"]
+            item_id = f"item-{playlist_id}-{video_id}"
+            self.parent.events.append(("insert", playlist_id, video_id))
+            self.parent.items.setdefault(playlist_id, []).append({
+                "id": item_id,
+                "snippet": {
+                    "position": len(self.parent.items.get(playlist_id, [])),
+                    "resourceId": {"videoId": video_id},
+                },
+                "contentDetails": {"videoId": video_id},
+            })
+            return {"id": item_id}
+        return FakeRequest(response)
+
+    def delete(self, *, id):
+        def response():
+            self.parent.events.append(("delete", id))
+            for items in self.parent.items.values():
+                items[:] = [item for item in items if item.get("id") != id]
+            return {}
+        return FakeRequest(response)
+
+
+class FakeYoutube:
+    def __init__(self):
+        self.events = []
+        self.playlists_by_id = {
+            playlist_id: {
+                "id": playlist_id,
+                "snippet": {"channelId": CHANNEL_ID, "title": title, "description": description},
+                "status": {"privacyStatus": "private"},
+                "contentDetails": {"itemCount": 0},
+            }
+            for playlist_id, title, description in (
+                (PLAYLIST_SOURCE, "Source", "S"),
+                (PLAYLIST_TARGET, "Target", "T"),
+            )
+        }
+        self.items = {
+            PLAYLIST_SOURCE: [
+                {
+                    "id": "item-a",
+                    "snippet": {"position": 0, "resourceId": {"videoId": VIDEO_A}},
+                    "contentDetails": {"videoId": VIDEO_A},
+                }
+            ],
+            PLAYLIST_TARGET: [],
+        }
+
+    def videos(self):
+        return FakeVideos()
+
+    def playlists(self):
+        return FakePlaylists(self)
+
+    def playlistItems(self):
+        return FakePlaylistItems(self)
+
+
+class PlaylistPlanTests(unittest.TestCase):
+    def test_add_plan_omits_items_already_in_destination(self):
+        current = snapshot()
+        plan = validate_recommendation_plan({
+            "summary": "Add B",
+            "actions": [{
+                "action": "add_to_playlist",
+                "playlist_id": PLAYLIST_SOURCE,
+                "video_ids": [VIDEO_A, VIDEO_B],
+                "reason": "Keep the series together",
+            }],
+        }, current)
+        self.assertEqual(len(plan["actions"]), 1)
+        self.assertEqual(plan["actions"][0]["video_ids"], [VIDEO_B])
+
+    def test_new_playlist_requires_at_least_three_videos(self):
+        with self.assertRaisesRegex(ValueError, "at least three"):
+            validate_recommendation_plan({
+                "actions": [{
+                    "action": "create_playlist",
+                    "title": "A new series",
+                    "description": "A useful description",
+                    "video_ids": [VIDEO_A, VIDEO_B],
+                }],
+            }, snapshot())
+
+    def test_plan_rejects_video_outside_owner_upload_catalogue(self):
+        with self.assertRaisesRegex(ValueError, "outside the owner catalogue"):
+            validate_recommendation_plan({
+                "actions": [{
+                    "action": "add_to_playlist",
+                    "playlist_id": PLAYLIST_TARGET,
+                    "video_ids": [VIDEO_X],
+                }],
+            }, snapshot())
+
+    def test_move_requires_video_in_source_playlist(self):
+        with self.assertRaisesRegex(ValueError, "not in the source"):
+            validate_recommendation_plan({
+                "actions": [{
+                    "action": "move_between_playlists",
+                    "source_playlist_id": PLAYLIST_SOURCE,
+                    "playlist_id": PLAYLIST_TARGET,
+                    "video_ids": [VIDEO_C],
+                }],
+            }, snapshot())
+
+    def test_new_playlist_is_private_by_default_and_uses_three_uploads(self):
+        plan = validate_recommendation_plan({
+            "actions": [{
+                "action": "create_playlist",
+                "title": "New learning path",
+                "description": "Videos in sequence",
+                "video_ids": [VIDEO_A, VIDEO_B, VIDEO_C],
+            }],
+        }, snapshot())
+        self.assertEqual(plan["actions"][0]["privacy_status"], "private")
+
+    def test_move_quota_is_two_writes_per_video(self):
+        action = {
+            "action": "move_between_playlists",
+            "video_ids": [VIDEO_A, VIDEO_B],
+        }
+        self.assertEqual(estimate_action_quota(action), 200)
+
+    def test_move_adds_and_verifies_destination_before_source_delete(self):
+        youtube = FakeYoutube()
+        result = apply_playlist_action(youtube, {
+            "action": "move_between_playlists",
+            "source_playlist_id": PLAYLIST_SOURCE,
+            "playlist_id": PLAYLIST_TARGET,
+            "video_ids": [VIDEO_A],
+        }, snapshot())
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["moved_video_ids"], [VIDEO_A])
+        operations = [event[0] for event in youtube.events]
+        self.assertEqual(operations[0], "insert")
+        self.assertIn("delete", operations)
+        self.assertLess(operations.index("insert"), operations.index("delete"))
+        self.assertFalse(any(
+            item.get("contentDetails", {}).get("videoId") == VIDEO_A
+            for item in youtube.items[PLAYLIST_SOURCE]
+        ))
+        self.assertTrue(any(
+            item.get("contentDetails", {}).get("videoId") == VIDEO_A
+            for item in youtube.items[PLAYLIST_TARGET]
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main()
