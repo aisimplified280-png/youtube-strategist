@@ -356,6 +356,8 @@ def validate_recommendation_plan(plan: dict[str, Any], snapshot: dict[str, Any])
                 raise ValueError("The proposed playlist description exceeds 5,000 characters.")
             if privacy not in PRIVACY_STATES:
                 raise ValueError("New playlist visibility must be private, unlisted or public.")
+            if privacy != "private":
+                raise ValueError("AI-created playlists must be private; the owner can change visibility later.")
             if len(ids) < 3:
                 raise ValueError("A new playlist needs at least three owner videos to justify creation.")
             if any(title.casefold() == item["title"].casefold() for item in playlists.values()):
@@ -378,6 +380,11 @@ def validate_recommendation_plan(plan: dict[str, Any], snapshot: dict[str, Any])
                 new_title = " ".join(str(raw.get("new_title") or "").split())
                 if not new_title or len(new_title) > 150:
                     raise ValueError("A playlist rename needs a title of 1–150 characters.")
+                if any(
+                    other_id != playlist_id and new_title.casefold() == row["title"].casefold()
+                    for other_id, row in playlists.items()
+                ):
+                    raise ValueError("Another playlist already uses this title.")
                 action["new_title"] = new_title
             elif kind == "update_playlist_description":
                 description = str(raw.get("new_description") or "").strip()
