@@ -418,6 +418,40 @@ def _metadata_pattern_cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return sorted(output, key=lambda item: (item["format_group"], -item["median_first_7d_views"]))
 
 
+def _joint_timing_cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = (
+            str(row.get("format_group") or "Format unconfirmed"),
+            str(row.get("publish_weekday_local") or ""),
+            str(row.get("publish_time_window") or ""),
+        )
+        if not key[1] or not key[2] or not _number(row.get("first_7d_views")):
+            continue
+        groups.setdefault(key, []).append(row)
+    result = []
+    for (format_group, weekday, window), members in groups.items():
+        n = len(members)
+        result.append({
+            "format_group": format_group,
+            "weekday": weekday,
+            "time_window": window,
+            "sample_size": n,
+            "median_first_7d_views": round(_median_field(members, "first_7d_views") or 0, 2),
+            "median_first_7d_subscribers": round(_median_field(members, "first_7d_subscribers") or 0, 2),
+            "median_publish_hour_local": round(_median_field(members, "publish_hour_local") or 0, 1),
+            "median_publish_minute_local": round(_median_field(members, "publish_minute_local") or 0, 1),
+            "evidence_strength": (
+                "strong" if n >= STRONG_PATTERN_SAMPLE
+                else "provisional" if n >= MIN_PATTERN_SAMPLE
+                else "insufficient"
+            ),
+        })
+    return sorted(result, key=lambda item: (
+        item["format_group"], -item["median_first_7d_views"], item["weekday"], item["time_window"]
+    ))
+
+
 def build_channel_patterns(video_rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Build auditable cohorts. Small samples remain visible but cannot drive rescheduling."""
     mature = [
@@ -432,12 +466,14 @@ def build_channel_patterns(video_rows: list[dict[str, Any]]) -> dict[str, Any]:
         "strong_sample_threshold": STRONG_PATTERN_SAMPLE,
         "timing_by_weekday": _cohort(mature, group_field="publish_weekday_local", score_field="first_7d_views"),
         "timing_by_time_window": _cohort(mature, group_field="publish_time_window", score_field="first_7d_views"),
+        "timing_by_weekday_and_window": _joint_timing_cohorts(mature),
         "metadata_title_features": _metadata_pattern_cohorts(mature),
         "videos_with_first_7d_history": len(mature),
         "note": (
-            "First-seven-day measures come from YouTube Analytics daily video rows. "
-            "Groups below five videos are descriptive only; no schedule action may be based on them. "
-            "Observed association is not proof that publishing time caused the result."
+            "First-seven-day measures come from YouTube Reporting API daily video rows. "
+            "Groups below five videos are descriptive only; schedule recommendations require at least five "
+            "comparable videos in both the current and proposed slot. Observed association is not proof "
+            "that publishing time caused the result."
         ),
     }
 
@@ -580,7 +616,7 @@ def discover_scheduled_uploads(
             "publish_at": publish_at.isoformat(),
             "privacy_status": "private",
             "creator_content_type": None,
-            "format_group": "Format unconfirmed",
+            "format_group": "Standard videos (>180 sec)" if duration is not None and duration > 180 else "Format unconfirmed",
             "duration_seconds": duration,
             "current_metadata": {
                 "title": str(snippet.get("title") or ""),
@@ -595,6 +631,193 @@ def discover_scheduled_uploads(
         })
     return sorted(scheduled, key=lambda item: item["publish_at"])
 
+
+
+
+def recommend_schedule_changes(
+    scheduled_uploads: list[dict[str, Any]],
+    patterns: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    timezone_name: str = DEFAULT_LOCAL_TIMEZONE,
+    min_improvement_ratio: float = 1.20,
+    minimum_lead_hours: int = 48,
+    max_shift_days: int = 7,
+    collision_hours: int = 12,
+) -> list[dict[str, Any]]:
+    """Propose evidence-backed schedule moves; never writes to YouTube.
+
+    Only confirmed standard long-form videos are eligible. Short-duration
+    scheduled uploads remain unclassified until YouTube supplies a confirmed
+    creatorContentType; duration alone is not used to label Shorts.
+    """
+    zone = ZoneInfo(timezone_name)
+    now_utc = (now or datetime.now(timezone.utc))
+    if now_utc.tzinfo is None:
+        raise ValueError("now must be timezone-aware.")
+    now_utc = now_utc.astimezone(timezone.utc)
+    minimum_lead = now_utc + timedelta(hours=max(48, int(minimum_lead_hours)))
+    max_shift = max(1, min(int(max_shift_days), 7))
+    collision = timedelta(hours=max(1, int(collision_hours)))
+    try:
+        improvement = max(1.01, float(min_improvement_ratio))
+    except (TypeError, ValueError):
+        improvement = 1.20
+
+    cohorts = [
+        item for item in (patterns or {}).get("timing_by_weekday_and_window", [])
+        if isinstance(item, dict)
+    ]
+    scheduled = [
+        item for item in (scheduled_uploads or [])
+        if isinstance(item, dict) and _parse_datetime(item.get("publish_at"))
+    ]
+    recommendations = []
+    reserved_targets: list[tuple[str, datetime]] = []
+
+    for video in scheduled:
+        video_id = str(video.get("video_id") or "")
+        current_utc = _parse_datetime(video.get("publish_at"))
+        if not video_id or not current_utc or current_utc <= minimum_lead:
+            continue
+
+        # An unpublished item cannot yet receive Analytics creatorContentType.
+        # Duration >180 sec safely identifies a long-form upload; <=180 sec
+        # remains unconfirmed and is never silently assumed to be a Short.
+        duration = video.get("duration_seconds")
+        confirmed_format = (
+            video.get("creator_content_type") == "SHORTS"
+            or (
+                video.get("creator_content_type") == "VIDEO_ON_DEMAND"
+                and _number(duration) and duration > 180
+            )
+            or (_number(duration) and duration > 180)
+        )
+        if not confirmed_format or video.get("format_group") != "Standard videos (>180 sec)":
+            continue
+
+        current_local = current_utc.astimezone(zone)
+        current_window = time_window(current_local.hour)
+        format_group = "Standard videos (>180 sec)"
+        baseline = next((
+            item for item in cohorts
+            if item.get("format_group") == format_group
+            and item.get("weekday") == current_local.strftime("%A")
+            and item.get("time_window") == current_window
+            and int(item.get("sample_size") or 0) >= MIN_PATTERN_SAMPLE
+        ), None)
+        if not baseline or not _number(baseline.get("median_first_7d_views")):
+            continue
+        baseline_views = float(baseline["median_first_7d_views"])
+        if baseline_views <= 0:
+            continue
+
+        alternatives = [
+            item for item in cohorts
+            if item.get("format_group") == format_group
+            and int(item.get("sample_size") or 0) >= MIN_PATTERN_SAMPLE
+            and _number(item.get("median_first_7d_views"))
+            and float(item["median_first_7d_views"]) >= baseline_views * improvement
+            and (
+                item.get("weekday") != current_local.strftime("%A")
+                or item.get("time_window") != current_window
+            )
+        ]
+        if not alternatives:
+            continue
+        alternatives.sort(key=lambda item: (
+            -float(item.get("median_first_7d_views") or 0),
+            -int(item.get("sample_size") or 0),
+            str(item.get("weekday") or ""),
+            str(item.get("time_window") or ""),
+        ))
+        best = alternatives[0]
+
+        target_hour = int(round(float(best.get("median_publish_hour_local") or 0))) % 24
+        target_minute = int(round(float(best.get("median_publish_minute_local") or 0))) % 60
+        target_weekday = str(best.get("weekday") or "")
+        current_date = current_local.date()
+        possible_targets = []
+        for offset in range(-max_shift, max_shift + 1):
+            target_date = current_date + timedelta(days=offset)
+            if target_date.strftime("%A") != target_weekday:
+                continue
+            target_local = datetime(
+                target_date.year, target_date.month, target_date.day,
+                target_hour, target_minute, tzinfo=zone,
+            )
+            target_utc = target_local.astimezone(timezone.utc)
+            if target_utc <= minimum_lead or target_utc == current_utc:
+                continue
+            if abs(target_utc - current_utc) > timedelta(days=max_shift):
+                continue
+            possible_targets.append((abs(target_utc - current_utc), target_utc, target_local))
+        if not possible_targets:
+            continue
+        possible_targets.sort(key=lambda item: (item[0], item[1]))
+        _, target_utc, target_local = possible_targets[0]
+
+        # Avoid colliding with any other already scheduled video or another
+        # recommendation staged during this same run.
+        collision_found = False
+        for other in scheduled:
+            other_id = str(other.get("video_id") or "")
+            other_time = _parse_datetime(other.get("publish_at"))
+            if other_id != video_id and other_time and abs(other_time - target_utc) < collision:
+                collision_found = True
+                break
+        if collision_found:
+            continue
+        if any(abs(existing_time - target_utc) < collision for _, existing_time in reserved_targets):
+            continue
+
+        uplift = (float(best["median_first_7d_views"]) / baseline_views) - 1.0
+        recommendation = {
+            "video_id": video_id,
+            "title": str(video.get("title") or "Untitled video"),
+            "format_group": format_group,
+            "current_publish_at": current_utc.isoformat(),
+            "recommended_publish_at": target_utc.isoformat(),
+            "current_slot": {
+                "weekday": current_local.strftime("%A"),
+                "time_window": current_window,
+                "local_time": current_local.isoformat(),
+                "sample_size": int(baseline.get("sample_size") or 0),
+                "median_first_7d_views": baseline_views,
+            },
+            "recommended_slot": {
+                "weekday": target_local.strftime("%A"),
+                "time_window": time_window(target_local.hour),
+                "local_time": target_local.isoformat(),
+                "sample_size": int(best.get("sample_size") or 0),
+                "median_first_7d_views": float(best["median_first_7d_views"]),
+            },
+            "evidence": {
+                "current_slot_videos": int(baseline.get("sample_size") or 0),
+                "recommended_slot_videos": int(best.get("sample_size") or 0),
+                "current_slot_median_first_7d_views": baseline_views,
+                "recommended_slot_median_first_7d_views": float(best["median_first_7d_views"]),
+                "observed_median_view_difference_percent": round(uplift * 100, 1),
+                "minimum_required_difference_percent": round((improvement - 1.0) * 100, 1),
+            },
+            "rationale": (
+                f"Comparable {format_group.lower()} uploads in the proposed "
+                f"{target_local.strftime('%A')} {time_window(target_local.hour).replace('_', ' ')} "
+                f"slot had a {float(best['median_first_7d_views']):,.0f} median first-seven-day views "
+                f"({int(best.get('sample_size') or 0)} uploads), versus {baseline_views:,.0f} "
+                f"({int(baseline.get('sample_size') or 0)} uploads) in the currently scheduled slot. "
+                f"This is a {uplift * 100:.1f}% observed difference, not proof that the time caused it."
+            ),
+            "evidence_note": (
+                "Descriptive early-performance association only. This is not a prediction or a claim "
+                "about long-term YouTube recommendations."
+            ),
+            "requires_owner_approval": True,
+        }
+        recommendations.append(recommendation)
+        reserved_targets.append((video_id, target_utc))
+
+    return recommendations
 
 def collect_channel_intelligence(
     *,
