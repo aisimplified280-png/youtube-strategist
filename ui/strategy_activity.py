@@ -232,25 +232,6 @@ def _friendly_gemini_error(error: str) -> str:
     """Translate noisy provider failures into clear, actionable UI messages."""
     message = str(error or "")
     lowered = message.casefold()
-    if "readtimeout" in lowered or "timeout" in lowered:
-        return (
-            "The active AI provider did not deliver the next response chunk before its read deadline. "
-            "Incomplete output was discarded. The worker advances through the configured Gemini models "
-            "before trying Groq; no partial strategy is accepted."
-        )
-    if "http 429" in lowered or "resource_exhausted" in lowered:
-        return (
-            "Gemini API rate or quota limits were reached. The worker advances through the configured "
-            "Gemini model chain, then tries Groq GPT-OSS when GROQ_API_KEY is configured. If the full "
-            "chain fails, the measured channel analytics are retained without accepting partial model output. "
-            "Google AI app subscriptions do not automatically raise this API key's developer quota."
-        )
-    if "http 503" in lowered or "service unavailable" in lowered:
-        return (
-            "Gemini was temporarily unavailable. The worker tries all four configured Gemini models in "
-            "order and then the Groq GPT-OSS fallback chain. If those providers are also unavailable, "
-            "channel metrics remain saved and no incomplete AI analysis is used."
-        )
     if "groq_api_key is not configured" in lowered:
         return (
             "All four configured Gemini models were exhausted, but the Groq stage was skipped because "
@@ -261,6 +242,25 @@ def _friendly_gemini_error(error: str) -> str:
         return (
             "The complete Gemini and Groq model chains were exhausted. The deterministic YouTube "
             "analytics snapshot was retained, but no incomplete or invalid model output was used."
+        )
+    if "readtimeout" in lowered or "timeout" in lowered:
+        return (
+            "The active AI provider did not deliver the next response chunk before its read deadline. "
+            "Incomplete output was discarded. The worker advances through the configured Gemini models "
+            "before trying Groq; no partial strategy is accepted."
+        )
+    if "http 429" in lowered or "resource_exhausted" in lowered:
+        return (
+            "An AI provider rate or quota limit was reached. The worker advances through the configured "
+            "Gemini model chain, then tries Groq GPT-OSS when GROQ_API_KEY is configured. If the full "
+            "chain fails, measured channel analytics are retained without accepting partial model output. "
+            "Consumer AI subscriptions do not automatically raise developer API quotas."
+        )
+    if "http 503" in lowered or "service unavailable" in lowered:
+        return (
+            "Gemini was temporarily unavailable. The worker tries all four configured Gemini models in "
+            "order and then the Groq GPT-OSS fallback chain. If those providers are also unavailable, "
+            "channel metrics remain saved and no incomplete AI analysis is used."
         )
     if "groq strategy fallback rejected the request" in lowered:
         return (
@@ -299,7 +299,7 @@ def _render_live_gemini_progress(store):
         current_runs = store.list_strategy_runs(limit=1)
         current = current_runs[0] if current_runs else None
     except Exception as error:
-        st.caption(f"Live Gemini progress is temporarily unavailable ({type(error).__name__}).")
+        st.caption(f"Live AI progress is temporarily unavailable ({type(error).__name__}).")
         return
     if not current or current.get("status") != "running":
         return
