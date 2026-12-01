@@ -1045,13 +1045,13 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 safe_progress = {
                     "started_at": progress_state["started_at"],
                     **{
-                    key: event.get(key)
-                    for key in (
-                        "phase", "model", "attempt", "preview", "chars_received",
-                        "first_chunk_seconds", "elapsed_seconds", "finish_reason", "usage", "error",
-                    )
-                    if key in event
-                    }
+                        key: event.get(key)
+                        for key in (
+                            "phase", "model", "attempt", "preview", "chars_received",
+                            "first_chunk_seconds", "elapsed_seconds", "finish_reason", "usage", "error",
+                        )
+                        if key in event
+                    },
                 }
                 store.update_strategy_run(run_id, owner_key, {
                     "gemini_progress": safe_progress,
