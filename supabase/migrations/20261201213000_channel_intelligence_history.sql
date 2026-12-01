@@ -34,7 +34,7 @@ create table if not exists public.channel_video_metadata_revisions (
   published_at timestamptz,
   creator_content_type text,
   duration_seconds integer,
-  observed_at timestamptz not null default now(),
+  first_observed_at timestamptz not null default now(),
   unique (owner_key, video_id, metadata_hash)
 );
 
