@@ -868,8 +868,9 @@ def collect_channel_intelligence(
     today: date | None = None,
     history_days: int = 60,
     timezone_name: str = DEFAULT_LOCAL_TIMEZONE,
+    derived_metrics_allowed: bool = False,
 ) -> dict[str, Any]:
-    """Fetch daily history, derive timing/metadata cohorts, and persist verified evidence."""
+    """Persist authorized raw history; derive cohort metrics only after YouTube's policy approval."""
     today = today or date.today()
     end_date = today - timedelta(days=3)
     start_date = end_date - timedelta(days=max(28, min(int(history_days), 60)) - 1)
@@ -884,12 +885,30 @@ def collect_channel_intelligence(
         raw_daily = []
         daily_error = f"{type(error).__name__}: {str(error)[:500]}"
         log.warning("Daily video activity query unavailable: %s", daily_error)
-    enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
-    enriched = enrich_with_early_performance(enriched, raw_daily)
-    patterns = build_channel_patterns(enriched)
+    if derived_metrics_allowed:
+        enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
+        enriched = enrich_with_early_performance(enriched, raw_daily)
+        patterns = build_channel_patterns(enriched)
+        metadata_rows_to_persist = enriched
+    else:
+        # YouTube's additional-metrics amendment requires an explicit audit
+        # request and Google's determination that the API client qualifies.
+        # Until the owner records that approval, persist only raw authorized
+        # Reporting API stats and live metadata snapshots; create no derived
+        # timing scores, cohort medians, or performance recommendations.
+        enriched = []
+        patterns = {
+            "status": "disabled_pending_youtube_approval",
+            "note": (
+                "Custom metrics and pattern analysis are disabled until YouTube "
+                "approves this API client's additional Analytics & Reporting use case."
+            ),
+        }
+        metadata_rows_to_persist = video_rows
+
     persistence = persist_intelligence_history(
         store, owner_key,
-        video_rows=enriched,
+        video_rows=metadata_rows_to_persist,
         daily_rows=raw_daily,
         scheduled_uploads=scheduled_uploads,
     )
@@ -901,6 +920,11 @@ def collect_channel_intelligence(
         "daily_activity_status": "available" if raw_daily else ("unavailable" if daily_error else "no_rows"),
         "daily_activity_error": daily_error,
         "videos_enriched": len(enriched),
+        "derived_metrics_allowed": bool(derived_metrics_allowed),
+        "derived_metrics_status": (
+            "enabled_by_owner_after_youtube_approval"
+            if derived_metrics_allowed else "disabled_pending_youtube_approval"
+        ),
         "patterns": patterns,
         "persistence": persistence,
         "scheduled_uploads": scheduled_uploads,
