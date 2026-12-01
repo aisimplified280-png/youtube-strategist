@@ -266,6 +266,63 @@ def _short_timestamp(value: str) -> str:
     return raw[:19] or "Not recorded"
 
 
+@st.fragment(run_every="2s")
+def _render_live_gemini_progress(store):
+    """Poll the newest owner-scoped run while it is active and display streamed output."""
+    try:
+        current_runs = store.list_strategy_runs(limit=1)
+        current = current_runs[0] if current_runs else None
+    except Exception as error:
+        st.caption(f"Live Gemini progress is temporarily unavailable ({type(error).__name__}).")
+        return
+    if not current or current.get("status") != "running":
+        return
+
+    progress = current.get("gemini_progress") or {}
+    phase = str(progress.get("phase") or "preparing")
+    model = str(progress.get("model") or current.get("model_name") or "Gemini")
+    attempt = progress.get("attempt")
+    chars = int(progress.get("chars_received") or 0)
+    elapsed = progress.get("elapsed_seconds")
+    first_chunk = progress.get("first_chunk_seconds")
+    labels = {
+        "preparing": "Preparing evidence",
+        "connecting": "Connecting to Gemini",
+        "streaming": "Receiving Gemini response",
+        "retrying": "Retrying Gemini request",
+        "stream_complete": "Stream received; validating response",
+        "validated": "Gemini response validated",
+        "failed": "Gemini request failed",
+    }
+    with st.container(border=True):
+        st.markdown("### Live Gemini response")
+        st.caption(
+            f"{labels.get(phase, phase.replace('_', ' ').title())} · {model}"
+            + (f" · Attempt {attempt}/3" if attempt else "")
+        )
+        metric_cols = st.columns(3)
+        metric_cols[0].metric("Characters received", f"{chars:,}")
+        metric_cols[1].metric(
+            "Time to first chunk",
+            f"{first_chunk:.1f}s" if isinstance(first_chunk, (int, float)) else "Waiting",
+        )
+        metric_cols[2].metric(
+            "Generation time",
+            f"{elapsed:.1f}s" if isinstance(elapsed, (int, float)) else "—",
+        )
+        preview = str(progress.get("preview") or "")
+        if preview:
+            st.caption("Live response preview (partial output; not yet eligible for strategy or publishing)")
+            st.text(preview[-2400:])
+        elif phase in {"preparing", "connecting"}:
+            st.info("Waiting for Gemini's first response chunk. The timer and connection status will update automatically.")
+        elif phase == "retrying":
+            st.warning("The previous stream stalled. Its partial output was discarded; a complete retry is starting.")
+        else:
+            st.caption("No response text has arrived yet.")
+        st.caption("This panel refreshes every 2 seconds while the worker is running.")
+
+
 def render_strategy_activity(store, youtube=None):
     """Render a separated, user-centred channel strategist workspace."""
     if not store:
@@ -413,6 +470,8 @@ def render_strategy_activity(store, youtube=None):
                 "will populate this overview after their first run."
             )
         else:
+            if latest.get("status") == "running":
+                _render_live_gemini_progress(store)
             metrics_period = latest.get("metrics_period") or {}
             result = latest.get("result") or {}
             st.markdown("### Latest channel scan")
