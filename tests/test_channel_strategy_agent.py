@@ -3,7 +3,11 @@
 import unittest
 from datetime import date, datetime, timezone
 
-from core.channel_strategy_agent import classify_metadata_change, _complete_reach_value, _benchmarkable_video_rows, _aggregate_video_analytics_rows, _youtube_analytics_today
+from core.channel_strategy_agent import (
+    classify_metadata_change, _complete_reach_value, _benchmarkable_video_rows,
+    _aggregate_video_analytics_rows, _youtube_analytics_today,
+    _extract_gemini_candidate_text, _dict_list, _string_list,
+)
 from youtube_analytics_connector import rank_channel_video_opportunities
 
 
@@ -145,6 +149,52 @@ class ChannelStrategyClassificationTests(unittest.TestCase):
         current = {"title": "AI tools", "description": "Learn Gemini", "tags": ["AI"]}
         self.assertEqual(classify_metadata_change(current, current)[0], "none")
 
+class GeminiStructuredResponseTests(unittest.TestCase):
+    def test_extracts_visible_json_text_and_skips_thought_parts(self):
+        payload = {
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [
+                    {"text": "internal thought", "thought": True},
+                    {"text": '{"executive_summary":"ok"}'},
+                ]},
+            }]
+        }
+        self.assertEqual(
+            _extract_gemini_candidate_text(payload),
+            '{"executive_summary":"ok"}',
+        )
+
+    def test_truncated_output_has_actionable_max_tokens_error(self):
+        payload = {
+            "candidates": [{
+                "finishReason": "MAX_TOKENS",
+                "content": {"parts": [{"text": '{"executive_summary":'}]},
+            }]
+        }
+        with self.assertRaisesRegex(ValueError, "MAX_TOKENS"):
+            _extract_gemini_candidate_text(payload)
+
+    def test_missing_candidate_text_is_reported(self):
+        with self.assertRaisesRegex(ValueError, "no candidates"):
+            _extract_gemini_candidate_text({"candidates": []})
+
+    def test_non_stop_finish_reason_is_reported(self):
+        payload = {
+            "candidates": [{
+                "finishReason": "SAFETY",
+                "content": {"parts": []},
+            }]
+        }
+        with self.assertRaisesRegex(ValueError, "SAFETY"):
+            _extract_gemini_candidate_text(payload)
+
+    def test_malformed_model_arrays_are_normalized_safely(self):
+        self.assertEqual(_dict_list(None, 5), [])
+        self.assertEqual(_dict_list([{"a": 1}, None, "bad"], 5), [{"a": 1}])
+        self.assertEqual(_dict_list([{"n": i} for i in range(8)], 3), [{"n": 0}, {"n": 1}, {"n": 2}])
+        self.assertEqual(_string_list(None, 5), [])
+        self.assertEqual(_string_list([" AI ", None, 7, "", "Gemini"], 5), ["AI", "Gemini"])
 
 if __name__ == "__main__":
     unittest.main()
