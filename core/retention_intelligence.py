@@ -176,6 +176,8 @@ def fetch_video_retention(
         published_day = date.fromisoformat(published_text[:10])
     except ValueError:
         published_day = end_day
+    if published_day > end_day:
+        raise ValueError("This upload has not been published yet; retention data is not available.")
     start_day = max(end_day - timedelta(days=days - 1), published_day)
     params = build_retention_query(
         video_id,
