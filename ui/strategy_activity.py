@@ -251,12 +251,31 @@ def _friendly_gemini_error(error: str) -> str:
             "order and then the Groq GPT-OSS fallback chain. If those providers are also unavailable, "
             "channel metrics remain saved and no incomplete AI analysis is used."
         )
+    if "groq_api_key is not configured" in lowered:
+        return (
+            "All four configured Gemini models were exhausted, but the Groq stage was skipped because "
+            "the GROQ_API_KEY GitHub Actions repository secret is missing. Add that secret to enable "
+            "GPT-OSS 120B → GPT-OSS 20B as the final fallback."
+        )
+    if "all configured gemini models and groq strategy fallbacks failed" in lowered:
+        return (
+            "The complete Gemini and Groq model chains were exhausted. The deterministic YouTube "
+            "analytics snapshot was retained, but no incomplete or invalid model output was used."
+        )
+    if "groq strategy fallback rejected the request" in lowered:
+        return (
+            "Groq rejected the fallback request. Check the GROQ_API_KEY repository secret and that "
+            "GPT-OSS models are enabled for this Groq project; no model output was accepted."
+        )
     if "http 404" in lowered or "not_found" in lowered:
         return (
-            "A Gemini model ID was unavailable to this API project. The strategist now checks the "
-            "model catalogue and skips unavailable IDs; run a fresh scan after the code update."
+            "One configured model ID was unavailable. The worker records that model failure and moves "
+            "to the next model in the configured sequence; inspect the technical error for the provider "
+            "and model that failed."
         )
     if "http 401" in lowered or "authentication failed" in lowered:
+        if "groq" in lowered:
+            return "Groq rejected its API key. Check that the GitHub Actions GROQ_API_KEY secret is current."
         return "Gemini rejected the API key. Check that the GitHub Actions GEMINI_API_KEY secret is current."
     if "http 403" in lowered or "access is denied" in lowered:
         return (
