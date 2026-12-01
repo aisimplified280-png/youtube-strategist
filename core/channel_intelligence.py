@@ -481,7 +481,15 @@ def build_channel_patterns(video_rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _persist_batches(store, path: str, rows: list[dict[str, Any]], conflict: str, batch_size: int = 500) -> int:
+def _persist_batches(
+    store,
+    path: str,
+    rows: list[dict[str, Any]],
+    conflict: str,
+    batch_size: int = 500,
+    *,
+    ignore_duplicates: bool = False,
+) -> int:
     if not rows:
         return 0
     written = 0
@@ -491,7 +499,10 @@ def _persist_batches(store, path: str, rows: list[dict[str, Any]], conflict: str
             "POST", path,
             params={"on_conflict": conflict},
             payload=batch,
-            prefer="resolution=merge-duplicates,return=minimal",
+            prefer=(
+                "resolution=ignore-duplicates,return=minimal"
+                if ignore_duplicates else "resolution=merge-duplicates,return=minimal"
+            ),
         )
         written += len(batch)
     return written
@@ -552,7 +563,7 @@ def persist_intelligence_history(
             "published_at": _parse_datetime(row.get("published_at")).isoformat() if _parse_datetime(row.get("published_at")) else None,
             "creator_content_type": row.get("creator_content_type"),
             "duration_seconds": row.get("duration_seconds"),
-            "observed_at": now,
+            "first_observed_at": now,
         })
 
     schedule_payload = []
@@ -579,7 +590,7 @@ def persist_intelligence_history(
         ),
         "metadata_revisions": _persist_batches(
             store, "channel_video_metadata_revisions", metadata_payload,
-            "owner_key,video_id,metadata_hash",
+            "owner_key,video_id,metadata_hash", ignore_duplicates=True,
         ),
         "scheduled_uploads": _persist_batches(
             store, "channel_scheduled_video_state", schedule_payload,
