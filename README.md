@@ -43,6 +43,22 @@ The daily, weekly and monthly Strategist workflows can also be started manually 
 
 The scheduled Channel Strategist routing is deliberately explicit: Gemini 3.6 Flash → Gemini 3.5 Flash-Lite → Gemini Flash-Lite Latest → Gemini 3 Flash Preview → Groq GPT-OSS 120B → Groq GPT-OSS 20B. The Gemini sequence completes before Groq is called. This dedicated fallback path is implemented only in the channel-strategy worker; the shared app-wide LLM router and the background batch metadata worker remain Gemini-only by default. The strategist sets `AI_PROVIDER=gemini`, `AI_ALLOW_MODEL_FALLBACKS=true`, and keeps `AI_ALLOW_CROSS_PROVIDER_FALLBACK=false` because Groq failover is handled locally in the strategy pipeline rather than through global provider switching.
 
+## Channel Intelligence and Adaptive Publishing
+
+The scheduled worker now has a separate, non-blocking data foundation for daily video activity, current metadata revisions, and upcoming private scheduled uploads. Daily video activity is collected from YouTube Reporting API `channel_basic_a3`; owner upload inventory is revalidated on each run.
+
+**Important YouTube policy gate:** custom timing cohorts, title-feature comparisons, derived performance scores, and schedule recommendations are disabled by default. Set `STRATEGY_DERIVED_METRICS_ALLOWED=true` only after the API client has completed YouTube's Analytics & Reporting compliance audit, explicitly accepted the additional derived-metrics amendment, and received Google's determination that the use case qualifies. Merely submitting the form or accepting the amendment is not approval. Until then, workflows set this flag to `false`, collect only authorized raw statistics and current upload inventory, and do not calculate or stage adaptive schedule changes.
+
+See [YouTube's additional policies for derived metrics and data storage](https://developers.google.com/youtube/terms/derived-metrics-policy) and the [YouTube API Services audit and quota form](https://support.google.com/youtube/contact/yt_api_form).
+
+**Data retention safeguards**
+- Current video titles, descriptions and tags are refreshed from YouTube on each scan. Superseded metadata revisions are deleted after 30 days without refresh.
+- Raw daily statistics are associated with the currently verified owner upload catalogue; records for videos no longer present are purged.
+- Scheduled-upload snapshots are refreshed while a video remains scheduled and removed when it is no longer scheduled or is stale for 30 days.
+- The new history migration is owner-scoped and service-role-only. Apply `supabase/migrations/20261201213000_channel_intelligence_history.sql` after reviewing and merging the feature PR.
+
+After YouTube approval, the derived-metrics flag can be changed to `true` in the daily, weekly and monthly workflow files. Schedule changes remain individually owner-approved, stay at least 48 hours in the future, and are excluded from bulk approval.
+
 ## Discord notifications
 
 Scheduled GitHub Actions workers can send review-required, successful auto-publish, verification/failure, and partial-run alerts to a private Discord channel. Successful no-change runs remain silent. Notification delivery errors never change the worker's publishing result.
