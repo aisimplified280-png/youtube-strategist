@@ -155,6 +155,53 @@ $;
 revoke all on function public.record_channel_video_metadata_revision(text, text, text, jsonb, timestamptz, text, integer) from public, anon, authenticated;
 grant execute on function public.record_channel_video_metadata_revision(text, text, text, jsonb, timestamptz, text, integer) to service_role;
 
+-- The scheduled worker verifies the complete owner uploads catalogue and the
+-- currently scheduled set on each run. Purge stats for deleted videos, expired
+-- metadata revisions, and schedule snapshots for videos no longer scheduled.
+create or replace function public.prune_channel_intelligence_history(
+  p_owner_key text,
+  p_active_video_ids text[],
+  p_scheduled_video_ids text[]
+)
+returns void
+language plpgsql
+security invoker
+set search_path = pg_catalog, public
+as $
+begin
+  if coalesce(trim(p_owner_key), '') = '' then
+    raise exception 'owner_key is required';
+  end if;
+  if p_active_video_ids is null or cardinality(p_active_video_ids) = 0 then
+    raise exception 'active_video_ids must contain the verified owner catalogue';
+  end if;
+  if p_scheduled_video_ids is null then
+    raise exception 'scheduled_video_ids must be supplied, even when empty';
+  end if;
+
+  delete from public.channel_video_daily_metrics
+   where owner_key = p_owner_key
+     and not (video_id = any(p_active_video_ids));
+
+  delete from public.channel_video_metadata_revisions
+   where owner_key = p_owner_key
+     and (
+       last_verified_at < now() - interval '30 days'
+       or not (video_id = any(p_active_video_ids))
+     );
+
+  delete from public.channel_scheduled_video_state
+   where owner_key = p_owner_key
+     and (
+       last_observed_at < now() - interval '30 days'
+       or not (video_id = any(p_scheduled_video_ids))
+     );
+end;
+$;
+
+revoke all on function public.prune_channel_intelligence_history(text, text[], text[]) from public, anon, authenticated;
+grant execute on function public.prune_channel_intelligence_history(text, text[], text[]) to service_role;
+
 create table if not exists public.channel_scheduled_video_state (
   owner_key text not null,
   video_id text not null check (video_id ~ '^[A-Za-z0-9_-]{11}$'),
