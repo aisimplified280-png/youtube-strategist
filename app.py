@@ -25,6 +25,7 @@ from ui.strategy_activity import render_strategy_activity
 from ui.metadata_editor import render_metadata_editor
 from ui.comments_inbox import render_comments_inbox
 from ui.creator_overview import render_creator_overview
+from ui.retention_intelligence import render_retention_intelligence
 
 
 def _read_secrets_safe():
@@ -163,6 +164,7 @@ def render_app():
         "Metadata Editor",
         "Comments Inbox",
         "Channel Strategist",
+        "Retention Intelligence",
     ]
     with st.sidebar:
         st.markdown("### Workspace")
@@ -425,21 +427,39 @@ def render_app():
             cache_token = (getattr(yt_creds, "token", None), str(getattr(yt_creds, "expiry", None)))
             if cache.get("credential_fingerprint") == cache_token and cache.get("youtube") is not None:
                 youtube = cache["youtube"]
-                analytics = cache.get("analytics") if active_workspace_hint == "Metadata Copilot" else None
+                analytics = (
+                    cache.get("analytics")
+                    if active_workspace_hint in {"Metadata Copilot", "Retention Intelligence"}
+                    else None
+                )
             else:
                 youtube = build("youtube", "v3", credentials=yt_creds, cache_discovery=False)
-                analytics = (
-                    build("youtubeAnalytics", "v2", credentials=yt_creds, cache_discovery=False)
-                    if active_workspace_hint == "Metadata Copilot" else None
-                )
-                st.session_state["_youtube_api_client_cache"] = {
+                cache = {
                     "credential_fingerprint": cache_token,
                     "youtube": youtube,
-                    "analytics": analytics,
+                    "analytics": None,
                 }
-            if active_workspace_hint == "Metadata Copilot" and analytics is None:
-                analytics = build("youtubeAnalytics", "v2", credentials=yt_creds, cache_discovery=False)
-                st.session_state["_youtube_api_client_cache"]["analytics"] = analytics
+                st.session_state["_youtube_api_client_cache"] = cache
+                analytics = None
+
+            if (
+                active_workspace_hint in {"Metadata Copilot", "Retention Intelligence"}
+                and analytics is None
+            ):
+                try:
+                    analytics = build(
+                        "youtubeAnalytics", "v2",
+                        credentials=yt_creds,
+                        cache_discovery=False,
+                    )
+                    cache = st.session_state.get("_youtube_api_client_cache") or {}
+                    cache["analytics"] = analytics
+                    st.session_state["_youtube_api_client_cache"] = cache
+                except Exception as analytics_error:
+                    analytics = None
+                    st.session_state["_youtube_analytics_unavailable"] = (
+                        f"Analytics API unavailable: {type(analytics_error).__name__}."
+                    )
         except Exception:
             youtube = None
             analytics = None
@@ -518,6 +538,8 @@ def render_app():
         render_comments_inbox(youtube, persistent_store, subject, secrets)
     elif active_workspace == "Channel Strategist":
         render_strategy_activity(persistent_store, youtube=youtube)
+    elif active_workspace == "Retention Intelligence":
+        render_retention_intelligence(youtube, analytics, secrets)
 
 
 def main():
