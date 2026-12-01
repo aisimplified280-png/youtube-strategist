@@ -323,7 +323,7 @@ def _render_manual_controls(youtube, snapshot):
                     st.error(f"Playlist creation was not verified: {type(error).__name__}: {str(error)[:400]}")
 
 
-def _render_ai_plan(youtube, snapshot, secrets):
+def _render_ai_plan(youtube, snapshot, secrets, analytics=None):
     st.markdown("### AI playlist restructuring plan")
     if not _categorization_approval_enabled(secrets):
         st.warning(
@@ -416,10 +416,48 @@ def _render_ai_plan(youtube, snapshot, secrets):
                     with st.spinner("Rechecking live playlist state and applying your approved action..."):
                         ok, result = _apply_and_refresh(youtube, action, snapshot)
                     if ok:
-                        st.session_state.pop("_playlist_intel_pending_plan", None)
-                        st.session_state.pop("_playlist_intel_plan_snapshot", None)
-                        st.session_state.pop("_playlist_intel_snapshot", None)
-                        st.success(f"Approved playlist action applied and verified: {result}")
+                        fresh_snapshot = collect_playlist_snapshot(youtube, analytics=analytics)
+                        remaining_actions = [
+                            pending for pending_index, pending in enumerate(actions)
+                            if pending_index != index
+                        ]
+                        refreshed_actions = []
+                        stale_actions = []
+                        for pending in remaining_actions:
+                            try:
+                                refreshed = validate_recommendation_plan(
+                                    {"summary": plan.get("summary") or "", "actions": [pending]},
+                                    fresh_snapshot,
+                                )
+                                refreshed_actions.extend(refreshed.get("actions") or [])
+                            except Exception as stale_error:
+                                stale_actions.append(
+                                    f"{_action_heading(pending, plan_snapshot)}: {str(stale_error)[:180]}"
+                                )
+                        plan["actions"] = refreshed_actions
+                        plan["unassigned_video_ids"] = [
+                            video["video_id"] for video in fresh_snapshot.get("videos") or []
+                            if not video.get("playlist_ids")
+                        ]
+                        st.session_state["_playlist_intel_pending_plan"] = plan
+                        st.session_state["_playlist_intel_plan_snapshot"] = fresh_snapshot
+                        st.session_state["_playlist_intel_snapshot"] = fresh_snapshot
+                        st.session_state["_playlist_intel_rejected"] = [
+                            action_id for action_id in rejected
+                            if any(
+                                str(item.get("action_id") or "") == action_id
+                                for item in refreshed_actions
+                            )
+                        ]
+                        st.success(
+                            f"Approved and verified: {result}. "
+                            f"{len(refreshed_actions)} other action(s) remain after live revalidation."
+                        )
+                        if stale_actions:
+                            st.warning(
+                                "These remaining actions were dropped because the fresh YouTube state no longer matched them: "
+                                + " · ".join(stale_actions)
+                            )
                         st.rerun()
                     else:
                         st.warning(str(result))
@@ -474,6 +512,6 @@ def render_playlist_intelligence(youtube, secrets, analytics=None):
 
     _render_inventory(snapshot)
     st.divider()
-    _render_ai_plan(youtube, snapshot, secrets)
+    _render_ai_plan(youtube, snapshot, secrets, analytics=analytics)
     st.divider()
     _render_manual_controls(youtube, snapshot)
