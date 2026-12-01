@@ -6,7 +6,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = (
     ROOT / "supabase" / "migrations"
-    / "20261201190000_comment_reply_moderation_attention_statuses.sql"
+    / "20261201230000_comment_reply_moderation_attention_statuses.sql"
 ).read_text(encoding="utf-8")
 
 
