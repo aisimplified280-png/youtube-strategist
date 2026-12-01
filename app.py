@@ -25,6 +25,7 @@ from ui.strategy_activity import render_strategy_activity
 from ui.metadata_editor import render_metadata_editor
 from ui.comments_inbox import render_comments_inbox
 from ui.creator_overview import render_creator_overview
+from ui.playlist_intelligence import render_playlist_intelligence
 
 
 def _read_secrets_safe():
@@ -163,6 +164,7 @@ def render_app():
         "Metadata Editor",
         "Comments Inbox",
         "Channel Strategist",
+        "Playlist Intelligence",
     ]
     with st.sidebar:
         st.markdown("### Workspace")
@@ -518,6 +520,8 @@ def render_app():
         render_comments_inbox(youtube, persistent_store, subject, secrets)
     elif active_workspace == "Channel Strategist":
         render_strategy_activity(persistent_store, youtube=youtube)
+    elif active_workspace == "Playlist Intelligence":
+        render_playlist_intelligence(youtube, secrets)
 
 
 def main():
