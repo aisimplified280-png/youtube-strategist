@@ -20,6 +20,7 @@ ALLOWED_ACTIONS = {
     "create_playlist",
     "rename_playlist",
     "update_playlist_description",
+    "reorder_playlist",
 }
 PRIVACY_STATES = {"private", "unlisted", "public"}
 
@@ -237,6 +238,8 @@ def estimate_action_quota(action: dict[str, Any]) -> int:
         return 50 * count
     if kind == "move_between_playlists":
         return 100 * count
+    if kind == "reorder_playlist":
+        return 50 * count
     if kind in {"rename_playlist", "update_playlist_description"}:
         return 50
     return 0
@@ -308,7 +311,7 @@ def validate_recommendation_plan(plan: dict[str, Any], snapshot: dict[str, Any])
             if any(title.casefold() == item["title"].casefold() for item in playlists.values()):
                 raise ValueError("The proposed new playlist title already exists.")
             action.update({"title": title, "description": description, "privacy_status": privacy})
-        elif kind in {"add_to_playlist", "remove_from_playlist", "rename_playlist", "update_playlist_description"}:
+        elif kind in {"add_to_playlist", "remove_from_playlist", "rename_playlist", "update_playlist_description", "reorder_playlist"}:
             playlist_id = str(raw.get("playlist_id") or "")
             if playlist_id not in playlists:
                 raise ValueError(f"Playlist action {index} targets a playlist not owned by this channel.")
@@ -331,6 +334,14 @@ def validate_recommendation_plan(plan: dict[str, Any], snapshot: dict[str, Any])
                 if len(description) > 5000:
                     raise ValueError("The proposed playlist description exceeds 5,000 characters.")
                 action["new_description"] = description
+            elif kind == "reorder_playlist":
+                current_items = (snapshot.get("playlist_items") or {}).get(playlist_id, [])
+                current_ids = [str(item.get("video_id") or "") for item in current_items]
+                if any(video_id not in videos for video_id in current_ids):
+                    raise ValueError("This playlist contains external videos; automated reordering is disabled to preserve them.")
+                if len(current_ids) < 2 or len(ids) != len(current_ids) or set(ids) != set(current_ids):
+                    raise ValueError("A reorder must specify every owner video in this playlist exactly once.")
+                action["video_ids"] = ids
         elif kind == "move_between_playlists":
             source_id = str(raw.get("source_playlist_id") or "")
             target_id = str(raw.get("playlist_id") or "")
@@ -406,7 +417,7 @@ def generate_playlist_recommendations(snapshot: dict[str, Any], secrets: dict[st
         "7. Keep recommendations concise and explain the viewer benefit.\n\n"
         "Return JSON only, in this schema: "
         "{\"summary\":\"...\",\"actions\":["
-        "{\"action\":\"add_to_playlist|move_between_playlists|remove_from_playlist|create_playlist|rename_playlist|update_playlist_description\","
+        "{\"action\":\"add_to_playlist|move_between_playlists|remove_from_playlist|create_playlist|rename_playlist|update_playlist_description|reorder_playlist\","
         "\"playlist_id\":\"existing id when relevant\",\"source_playlist_id\":\"source id for moves\","
         "\"video_ids\":[\"owner video ids\"],\"title\":\"new playlist title\","
         "\"description\":\"new playlist description\",\"privacy_status\":\"private\","
@@ -478,6 +489,7 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
     if kind not in ALLOWED_ACTIONS:
         raise ValueError("Unsupported YouTube playlist action.")
     ids = list(dict.fromkeys(str(value) for value in action.get("video_ids") or []))
+    snapshot_video_ids = {str(row.get("video_id") or "") for row in snapshot.get("videos") or []}
     if any(not VIDEO_ID_RE.fullmatch(value) for value in ids):
         raise ValueError("A playlist action contains an invalid video ID.")
     if ids:
@@ -573,6 +585,45 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
         if verified.get("title") != snippet.get("title") or verified.get("description", "") != snippet.get("description", ""):
             raise RuntimeError("The playlist update was sent, but YouTube read-back did not match.")
         return {"status": "completed", "playlist_id": playlist_id}
+
+    if kind == "reorder_playlist":
+        _owned_playlist_resource(youtube, playlist_id)
+        current_items = fetch_playlist_items(youtube, playlist_id)
+        current_ids = [str(item.get("video_id") or "") for item in current_items]
+        if any(video_id not in snapshot_video_ids for video_id in current_ids):
+            raise RuntimeError("This playlist contains external videos; automated reordering is disabled.")
+        if len(ids) < 2 or len(ids) != len(current_ids) or set(ids) != set(current_ids):
+            raise RuntimeError("The playlist changed after review. Rescan and rebuild the complete order.")
+        by_video_id = {item["video_id"]: item for item in current_items}
+        try:
+            for position, video_id in enumerate(ids):
+                item = by_video_id[video_id]
+                youtube.playlistItems().update(
+                    part="snippet",
+                    body={
+                        "id": item["playlist_item_id"],
+                        "snippet": {
+                            "playlistId": playlist_id,
+                            "resourceId": {"kind": "youtube#video", "videoId": video_id},
+                            "position": position,
+                        },
+                    },
+                ).execute()
+        except Exception as error:
+            if "manualSortRequired" in str(error):
+                raise RuntimeError(
+                    "YouTube rejected reordering because this playlist is not set to Manual order. "
+                    "Change its ordering to Manual in YouTube Studio, rescan, and approve again."
+                ) from error
+            raise
+        verified_items = sorted(
+            fetch_playlist_items(youtube, playlist_id),
+            key=lambda item: item["position"],
+        )
+        verified_ids = [item["video_id"] for item in verified_items]
+        if verified_ids != ids:
+            raise RuntimeError("The reorder was sent, but YouTube read-back did not match the requested order.")
+        return {"status": "completed", "playlist_id": playlist_id, "ordered_video_ids": verified_ids}
 
     if kind == "move_between_playlists":
         source_id = str(action.get("source_playlist_id") or "")
