@@ -414,16 +414,23 @@ def process_approved_metadata_editor_audits(store, cipher, limit: int = 10) -> i
                     "error": "The approved proposal contained no metadata changes.",
                 })
                 continue
+            prior_result = audit.get("result") or {}
+            completed_result = {
+                "result": "success",
+                "source": "discord",
+                "updated_parts": result.get("updated_parts") or [],
+                "video_id": audit.get("video_id"),
+                "url": f"https://www.youtube.com/watch?v={audit.get('video_id')}",
+            }
+            if prior_result.get("kind") == "schedule_recommendation":
+                completed_result.update({
+                    "kind": "schedule_recommendation",
+                    "schedule_recommendation": prior_result.get("schedule_recommendation") or {},
+                })
             store.update_metadata_editor_audit(audit_id, {
                 "status": "approved_published",
                 "after_metadata": result.get("resource") or {},
-                "result": {
-                    "result": "success",
-                    "source": "discord",
-                    "updated_parts": result.get("updated_parts") or [],
-                    "video_id": audit.get("video_id"),
-                    "url": f"https://www.youtube.com/watch?v={audit.get('video_id')}",
-                },
+                "result": completed_result,
                 "error": None,
                 "published_at": datetime.now(timezone.utc).isoformat(),
             })
