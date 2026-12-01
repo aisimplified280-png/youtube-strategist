@@ -343,7 +343,7 @@ class SupabasePersistentStore:
         safe = {key: value for key, value in values.items() if key in {
             "channel_id", "trigger_source", "cadence", "dedup_key", "status",
             "metrics_period", "metrics_snapshot", "strategy_report", "result",
-            "model_name", "error", "started_at", "finished_at", "updated_at",
+            "model_name", "gemini_progress", "error", "started_at", "finished_at", "updated_at",
         }}
         safe["owner_key"] = owner_key
         safe.setdefault("cadence", "daily")
@@ -355,7 +355,7 @@ class SupabasePersistentStore:
     def update_strategy_run(self, run_id: str, owner_key: str, values: Dict[str, Any]):
         safe = {key: value for key, value in values.items() if key in {
             "status", "metrics_period", "metrics_snapshot", "strategy_report",
-            "result", "model_name", "error", "finished_at", "updated_at",
+            "result", "model_name", "gemini_progress", "error", "finished_at", "updated_at",
         }}
         return self._request("PATCH", "channel_strategy_runs", params={
             "id": f"eq.{run_id}", "owner_key": f"eq.{owner_key}",
@@ -402,7 +402,7 @@ class SupabasePersistentStore:
             raise PersistentStoreError("A verified owner-scoped store is required.")
         params = {
             "owner_key": f"eq.{self.owner_key}",
-            "select": "id,channel_id,trigger_source,cadence,dedup_key,status,metrics_period,metrics_snapshot,strategy_report,result,model_name,error,started_at,finished_at,created_at",
+            "select": "id,channel_id,trigger_source,cadence,dedup_key,status,metrics_period,metrics_snapshot,strategy_report,result,model_name,gemini_progress,error,started_at,finished_at,created_at",
             "order": "created_at.desc",
             "limit": str(max(1, min(int(limit), 50))),
         }
