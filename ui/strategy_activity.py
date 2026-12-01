@@ -630,6 +630,10 @@ def render_strategy_activity(store, youtube=None):
                     item for item in (intel_patterns.get("timing_by_weekday") or [])
                     if int(item.get("sample_size") or 0) >= 5
                 ]
+                joint_rows = [
+                    item for item in (intel_patterns.get("timing_by_weekday_and_window") or [])
+                    if int(item.get("sample_size") or 0) >= 5
+                ]
                 metadata_rows = [
                     item for item in (intel_patterns.get("metadata_title_features") or [])
                     if int(item.get("sample_size") or 0) >= 5
@@ -652,6 +656,17 @@ def render_strategy_activity(store, youtube=None):
                         "Median first-7d views": item.get("median_first_7d_views"),
                         "Evidence": item.get("evidence_strength"),
                     } for item in weekday_rows], use_container_width=True, hide_index=True)
+                if joint_rows:
+                    st.markdown("**Combined publishing slots used by the schedule optimizer**")
+                    st.dataframe([{
+                        "Format": item.get("format_group"),
+                        "Weekday": item.get("weekday"),
+                        "Window (IST)": str(item.get("time_window") or "").replace("_", " ").title(),
+                        "Videos": item.get("sample_size"),
+                        "Median first-7d views": item.get("median_first_7d_views"),
+                        "Typical publish hour (IST)": item.get("median_publish_hour_local"),
+                        "Evidence": item.get("evidence_strength"),
+                    } for item in joint_rows], use_container_width=True, hide_index=True)
                 if metadata_rows:
                     st.markdown("**Title-structure cohorts**")
                     st.dataframe([{
@@ -661,7 +676,7 @@ def render_strategy_activity(store, youtube=None):
                         "Median first-7d views": item.get("median_first_7d_views"),
                         "Evidence": item.get("evidence_strength"),
                     } for item in metadata_rows], use_container_width=True, hide_index=True)
-                if not (timing_rows or weekday_rows or metadata_rows):
+                if not (timing_rows or weekday_rows or joint_rows or metadata_rows):
                     st.info(
                         "Not enough complete first-seven-day observations to identify reliable timing or title patterns yet. "
                         "Cohorts need at least five comparable uploads; smaller groups are intentionally not promoted as recommendations."
