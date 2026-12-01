@@ -19,6 +19,30 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         response.json.return_value = rows
         return response
 
+    def test_worker_client_initializes_the_pooled_session_before_rest_requests(self):
+        worker_store = SupabasePersistentStore.worker_client(
+            "https://example.supabase.co",
+            "service-role-test-key",
+        )
+        self.addCleanup(worker_store.session.close)
+        self.assertEqual(worker_store.owner_key, "")
+        self.assertEqual(worker_store.timeout, 20)
+        self.assertIsNotNone(worker_store.session.get_adapter("https://"))
+
+        with patch.object(
+            worker_store.session,
+            "request",
+            return_value=self._response([{"id": "job-1"}]),
+        ) as request:
+            rows = worker_store._request(
+                "GET", "batch_jobs", params={"limit": "1"}
+            )
+
+        self.assertEqual(rows, [{"id": "job-1"}])
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0], "GET")
+        self.assertTrue(request.call_args.args[1].endswith("/rest/v1/batch_jobs"))
+
     def test_store_reuses_its_instance_session_for_multiple_requests(self):
         session = self.store.session
         with patch.object(session, "request", side_effect=[
