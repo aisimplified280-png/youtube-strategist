@@ -1023,7 +1023,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         strategy_report = {}
         model_used = "deterministic"
         analysis_error = None
-        progress_state = {"last_write": 0.0, "last_phase": None, "last_chars": 0}
+        progress_state = {"last_write": 0.0, "last_phase": None, "last_chars": 0, "started_at": None}
 
         def persist_gemini_progress(event: dict):
             # Stream chunks are frequent; persist at a bounded cadence while always
@@ -1040,13 +1040,18 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     and chars - progress_state["last_chars"] < 500
                 ):
                     return
+                if phase == "connecting" and not progress_state["started_at"]:
+                    progress_state["started_at"] = _utc_now()
                 safe_progress = {
+                    "started_at": progress_state["started_at"],
+                    **{
                     key: event.get(key)
                     for key in (
                         "phase", "model", "attempt", "preview", "chars_received",
                         "first_chunk_seconds", "elapsed_seconds", "finish_reason", "usage", "error",
                     )
                     if key in event
+                    }
                 }
                 store.update_strategy_run(run_id, owner_key, {
                     "gemini_progress": safe_progress,
