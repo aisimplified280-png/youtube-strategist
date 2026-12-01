@@ -15,6 +15,7 @@ import requests
 
 import youtube_analytics_connector as connector
 import youtube_dashboard
+from core.channel_intelligence import discover_scheduled_uploads
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 GEMINI_STREAM_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
@@ -255,7 +256,7 @@ def collect_channel_snapshot(
     details: Dict[str, Dict[str, Any]] = {}
     for batch in _chunks(video_ids, 50):
         response = youtube.videos().list(
-            part="snippet,contentDetails,statistics",
+            part="snippet,contentDetails,statistics,status",
             id=",".join(batch),
         ).execute()
         for item in response.get("items") or []:
@@ -289,6 +290,68 @@ def collect_channel_snapshot(
             video_id = row.get("video")
             if video_id in batch:
                 metrics_by_id.setdefault(video_id, []).append(row)
+
+    # Keep a compact metadata catalogue independent of whether a video had
+    # measurable views in the current 28-day strategy window. This feeds
+    # historical revision tracking and local publish-time analysis.
+    metadata_catalogue = []
+    content_type_by_id = {}
+    for video_id, video in details.items():
+        snippet = video.get("snippet") or {}
+        metric_rows = metrics_by_id.get(video_id) or []
+        _, creator_content_type = _aggregate_video_analytics_rows(metric_rows)
+        content_type_by_id[video_id] = creator_content_type
+        duration_seconds = None
+        try:
+            duration_seconds = connector._parse_duration_seconds(
+                (video.get("contentDetails") or {}).get("duration", "")
+            )
+        except (TypeError, ValueError):
+            pass
+        if creator_content_type == "SHORTS":
+            format_group = "Shorts"
+        elif creator_content_type == "VIDEO_ON_DEMAND":
+            format_group = (
+                "Standard videos (>180 sec)"
+                if duration_seconds is not None and duration_seconds > 180
+                else "Short-form videos on demand (<180 sec)"
+            )
+        elif creator_content_type == "LIVE_STREAM":
+            format_group = "Live streams"
+        elif creator_content_type == "STORY":
+            format_group = "Stories"
+        else:
+            format_group = "Format unconfirmed"
+        metadata_catalogue.append({
+            "video_id": video_id,
+            "title": str(snippet.get("title") or "Untitled video"),
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "published_at": snippet.get("publishedAt", ""),
+            "duration_seconds": duration_seconds,
+            "creator_content_type": creator_content_type,
+            "format_group": format_group,
+            "current_metadata": {
+                "title": str(snippet.get("title") or ""),
+                "description": str(snippet.get("description") or ""),
+                "tags": [str(tag).strip() for tag in (snippet.get("tags") or []) if str(tag).strip()],
+                "category_id": str(snippet.get("categoryId") or ""),
+            },
+        })
+
+    scheduled_uploads = discover_scheduled_uploads(details)
+    for scheduled in scheduled_uploads:
+        scheduled_type = content_type_by_id.get(scheduled["video_id"])
+        scheduled["creator_content_type"] = (
+            scheduled_type if scheduled_type not in {"UNSPECIFIED", "MIXED", None} else None
+        )
+        matching = next(
+            (item for item in metadata_catalogue if item.get("video_id") == scheduled["video_id"]),
+            None,
+        )
+        if matching:
+            scheduled["format_group"] = matching.get("format_group")
+            scheduled["duration_seconds"] = matching.get("duration_seconds")
+            scheduled["current_metadata"] = matching.get("current_metadata") or {}
 
     reach_metrics, reach_status = youtube_dashboard.fetch_reach_metrics(
         reporting, credentials, list(details), start_date, end_date
@@ -527,6 +590,11 @@ def collect_channel_snapshot(
             "format_note": "Format classification uses YouTube Analytics creatorContentType (SHORTS, VIDEO_ON_DEMAND, LIVE_STREAM, STORY). Missing or mixed values remain unconfirmed; duration alone is never used to label Shorts.",
         },
         "learning_context": learning_context or [],
+        # Internal worker evidence; deliberately excluded from the model prompt
+        # and compact run snapshot except for derived intelligence summaries.
+        "catalogue_video_ids": video_ids,
+        "metadata_catalogue": metadata_catalogue,
+        "scheduled_uploads": scheduled_uploads,
         "channel_metrics": current,
         "previous_channel_metrics": previous,
         "period_deltas_percent": deltas,
