@@ -968,7 +968,7 @@ Evidence:
             report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
             return report, candidate
         except (ValueError, KeyError, IndexError, TypeError) as error:
-            failures.append(f"{candidate}: invalid structured response ({type(error).__name__})")
+            failures.append(f"{candidate}: invalid structured response ({type(error).__name__}: {str(error)[:300]})")
 
     raise RuntimeError(
         "Gemini strategy analysis failed after trying the available stable models: "
