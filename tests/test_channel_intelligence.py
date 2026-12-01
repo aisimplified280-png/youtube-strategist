@@ -101,9 +101,9 @@ class ChannelIntelligenceTests(unittest.TestCase):
         csv_payload = (
             "date,video_id,views,watch_time_minutes,average_view_duration_seconds,"
             "average_view_duration_percentage,likes,comments,shares,subscribers_gained,"
-            "subscribers_lost,live_or_on_demand,subscribed_status,country_code\\n"
-            "2026-11-01,abcdefghijk,10,15,60,40,2,1,0,1,0,ON_DEMAND,SUBSCRIBED,IN\\n"
-            "2026-11-01,abcdefghijk,20,25,90,50,4,2,1,2,0,ON_DEMAND,UNSUBSCRIBED,US\\n"
+            "subscribers_lost,live_or_on_demand,subscribed_status,country_code\n"
+            "2026-11-01,abcdefghijk,10,15,60,40,2,1,0,1,0,ON_DEMAND,SUBSCRIBED,IN\n"
+            "2026-11-01,abcdefghijk,20,25,90,50,4,2,1,2,0,ON_DEMAND,UNSUBSCRIBED,US\n"
         ).encode("utf-8")
         response = MagicMock()
         response.content = csv_payload
