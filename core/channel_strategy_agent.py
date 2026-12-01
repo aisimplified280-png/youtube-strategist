@@ -351,9 +351,29 @@ def collect_channel_snapshot(
             None,
         )
         if matching:
-            scheduled["format_group"] = matching.get("format_group")
             scheduled["duration_seconds"] = matching.get("duration_seconds")
             scheduled["current_metadata"] = matching.get("current_metadata") or {}
+            scheduled["has_live_stream_details"] = bool(
+                details.get(scheduled["video_id"], {}).get("liveStreamingDetails")
+            )
+            duration = scheduled.get("duration_seconds")
+            if (
+                scheduled_type == "LIVE_STREAM"
+                or scheduled["has_live_stream_details"]
+            ):
+                scheduled["format_group"] = "Live streams"
+            elif scheduled_type == "SHORTS":
+                scheduled["format_group"] = "Shorts"
+            elif scheduled_type == "VIDEO_ON_DEMAND":
+                scheduled["format_group"] = (
+                    "Standard videos (>180 sec)"
+                    if isinstance(duration, (int, float)) and duration > 180
+                    else "Short-form videos on demand (<180 sec)"
+                )
+            elif isinstance(duration, (int, float)) and duration > 180:
+                scheduled["format_group"] = "Standard videos (>180 sec)"
+            else:
+                scheduled["format_group"] = "Format unconfirmed"
 
     reach_metrics, reach_status = youtube_dashboard.fetch_reach_metrics(
         reporting, credentials, list(details), start_date, end_date
