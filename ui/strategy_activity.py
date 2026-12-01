@@ -232,30 +232,50 @@ def _friendly_gemini_error(error: str) -> str:
     """Translate noisy provider failures into clear, actionable UI messages."""
     message = str(error or "")
     lowered = message.casefold()
+    if "groq_api_key is not configured" in lowered:
+        return (
+            "All four configured Gemini models were exhausted, but the Groq stage was skipped because "
+            "the GROQ_API_KEY GitHub Actions repository secret is missing. Add that secret to enable "
+            "GPT-OSS 120B → GPT-OSS 20B as the final fallback."
+        )
+    if "all configured gemini models and groq strategy fallbacks failed" in lowered:
+        return (
+            "The complete Gemini and Groq model chains were exhausted. The deterministic YouTube "
+            "analytics snapshot was retained, but no incomplete or invalid model output was used."
+        )
     if "readtimeout" in lowered or "timeout" in lowered:
         return (
-            "Gemini did not deliver the next response chunk before the configured read deadline. "
-            "The worker discarded incomplete output and retried the same configured model; no partial "
-            "strategy was accepted. Check the live stream's time-to-first-chunk and retry details."
+            "The active AI provider did not deliver the next response chunk before its read deadline. "
+            "Incomplete output was discarded. The worker advances through the configured Gemini models "
+            "before trying Groq; no partial strategy is accepted."
         )
     if "http 429" in lowered or "resource_exhausted" in lowered:
         return (
-            "Gemini API rate or quota limits were reached for the configured model. The worker did not "
-            "switch models or providers; analytics were saved without model-generated recommendations. "
-            "Check AI Studio → Usage and the API project's quota; your Google AI Pro app plan does not "
-            "automatically raise this API key's quota."
+            "An AI provider rate or quota limit was reached. The worker advances through the configured "
+            "Gemini model chain, then tries Groq GPT-OSS when GROQ_API_KEY is configured. If the full "
+            "chain fails, measured channel analytics are retained without accepting partial model output. "
+            "Consumer AI subscriptions do not automatically raise developer API quotas."
         )
     if "http 503" in lowered or "service unavailable" in lowered:
         return (
-            "Gemini was temporarily unavailable or overloaded. The worker retried the same configured "
-            "model; the channel metrics were still saved, but Gemini's analysis could not be completed."
+            "Gemini was temporarily unavailable. The worker tries all four configured Gemini models in "
+            "order and then the Groq GPT-OSS fallback chain. If those providers are also unavailable, "
+            "channel metrics remain saved and no incomplete AI analysis is used."
+        )
+    if "groq strategy fallback rejected the request" in lowered:
+        return (
+            "Groq rejected the fallback request. Check the GROQ_API_KEY repository secret and that "
+            "GPT-OSS models are enabled for this Groq project; no model output was accepted."
         )
     if "http 404" in lowered or "not_found" in lowered:
         return (
-            "A Gemini model ID was unavailable to this API project. The strategist now checks the "
-            "model catalogue and skips unavailable IDs; run a fresh scan after the code update."
+            "One configured model ID was unavailable. The worker records that model failure and moves "
+            "to the next model in the configured sequence; inspect the technical error for the provider "
+            "and model that failed."
         )
     if "http 401" in lowered or "authentication failed" in lowered:
+        if "groq" in lowered:
+            return "Groq rejected its API key. Check that the GitHub Actions GROQ_API_KEY secret is current."
         return "Gemini rejected the API key. Check that the GitHub Actions GEMINI_API_KEY secret is current."
     if "http 403" in lowered or "access is denied" in lowered:
         return (
@@ -279,15 +299,17 @@ def _render_live_gemini_progress(store):
         current_runs = store.list_strategy_runs(limit=1)
         current = current_runs[0] if current_runs else None
     except Exception as error:
-        st.caption(f"Live Gemini progress is temporarily unavailable ({type(error).__name__}).")
+        st.caption(f"Live AI progress is temporarily unavailable ({type(error).__name__}).")
         return
     if not current or current.get("status") != "running":
         return
 
     progress = current.get("gemini_progress") or {}
     phase = str(progress.get("phase") or "preparing")
-    model = str(progress.get("model") or current.get("model_name") or "Gemini")
+    provider = str(progress.get("provider") or "gemini").strip().title()
+    model = str(progress.get("model") or current.get("model_name") or provider)
     attempt = progress.get("attempt")
+    max_attempts = progress.get("max_attempts") or (3 if provider.casefold() == "gemini" else 2)
     chars = int(progress.get("chars_received") or 0)
     elapsed = progress.get("elapsed_seconds")
     started_at = progress.get("started_at")
@@ -303,18 +325,18 @@ def _render_live_gemini_progress(store):
     first_chunk = progress.get("first_chunk_seconds")
     labels = {
         "preparing": "Preparing evidence",
-        "connecting": "Connecting to Gemini",
-        "streaming": "Receiving Gemini response",
-        "retrying": "Retrying Gemini request",
+        "connecting": f"Connecting to {provider}",
+        "streaming": f"Receiving {provider} response",
+        "retrying": f"Retrying {provider} request",
         "stream_complete": "Stream received; validating response",
-        "validated": "Gemini response validated",
-        "failed": "Gemini request failed",
+        "validated": f"{provider} response validated",
+        "failed": f"{provider} request failed",
     }
     with st.container(border=True):
-        st.markdown("### Live Gemini response")
+        st.markdown("### Live AI response")
         st.caption(
             f"{labels.get(phase, phase.replace('_', ' ').title())} · {model}"
-            + (f" · Attempt {attempt}/3" if attempt else "")
+            + (f" · Attempt {attempt}/{max_attempts}" if attempt else "")
         )
         metric_cols = st.columns(3)
         metric_cols[0].metric("Characters received", f"{chars:,}")
@@ -331,7 +353,7 @@ def _render_live_gemini_progress(store):
             st.caption("Live response preview (partial output; not yet eligible for strategy or publishing)")
             st.text(preview[-2400:])
         elif phase in {"preparing", "connecting"}:
-            st.info("Waiting for Gemini's first response chunk. The timer and connection status will update automatically.")
+            st.info(f"Waiting for {provider}'s first response chunk. The timer and connection status will update automatically.")
         elif phase == "retrying":
             st.warning("The previous stream stalled. Its partial output was discarded; a complete retry is starting.")
         else:
@@ -347,7 +369,7 @@ def render_strategy_activity(store, youtube=None):
 
     st.markdown("## Channel Strategist")
     st.caption(
-        "A dedicated workspace for scheduled channel monitoring, Gemini analysis, "
+        "A dedicated workspace for scheduled channel monitoring, Gemini-first AI analysis, "
         "metadata approvals and measured outcomes."
     )
 
@@ -553,7 +575,7 @@ def render_strategy_activity(store, youtube=None):
                 col.metric(label, number, delta=delta_text)
 
             report = latest.get("strategy_report") or {}
-            st.markdown("### Gemini growth briefing")
+            st.markdown("### AI strategy briefing")
             if report.get("executive_summary"):
                 st.write(report["executive_summary"])
             if model_used == "deterministic":
@@ -1028,13 +1050,21 @@ def render_strategy_activity(store, youtube=None):
             )
 
         st.divider()
-        st.markdown("### Gemini model routing")
-        st.markdown("**Configured model:** Gemini 3.6 Flash")
+        st.markdown("### Channel Strategist AI routing")
+        st.markdown("**Primary:** Gemini 3.6 Flash")
+        st.markdown(
+            "**Gemini fallbacks:** Gemini 3.5 Flash-Lite → Gemini Flash-Lite Latest → "
+            "Gemini 3 Flash Preview"
+        )
+        st.markdown(
+            "**Final provider fallback:** Groq GPT-OSS 120B → GPT-OSS 20B"
+        )
         st.caption(
-            "The strategist uses the configured Gemini model only; it does not silently switch "
-            "models or providers. Responses stream into the run record, and the worker waits for the "
-            "final STOP marker plus valid JSON before strategy decisions can proceed. Streaming "
-            "timeouts retry the same model. Developer API limits are separate from Gemini app subscription limits."
+            "This ordered failover applies only to the Channel Strategist. Each Gemini model is tried "
+            "before Groq is used. The Groq stage requires the GROQ_API_KEY GitHub Actions secret. "
+            "Responses stream into the run record; the worker waits for a terminal stop marker and valid "
+            "JSON before any strategy decision can proceed. Partial output is discarded on retries. "
+            "Other app tasks keep their own provider-routing settings."
         )
 
         if st.button("Save strategist settings", key="strategy_save_settings", type="primary"):

@@ -616,21 +616,13 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
             ],
         )
 
-    def test_gemini_skips_models_not_advertised_for_api_key(self):
+    def test_configured_gemini_model_is_attempted_without_catalogue_preflight(self):
         model_response = {
-            "executive_summary": "Fallback model succeeded.",
+            "executive_summary": "Configured model was attempted directly.",
             "patterns": [],
             "growth_actions": [],
             "content_ideas": [],
             "metadata_candidates": [],
-        }
-        catalogue = MagicMock()
-        catalogue.status_code = 200
-        catalogue.json.return_value = {
-            "models": [{
-                "name": "models/gemini-3.5-flash-lite",
-                "supportedGenerationMethods": ["generateContent"],
-            }]
         }
         success = MagicMock()
         success.status_code = 200
@@ -642,19 +634,20 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
         ]
         success.close = MagicMock()
 
-        with patch("core.channel_strategy_agent.requests.get", return_value=catalogue), \
+        with patch("core.channel_strategy_agent.requests.get") as mock_get, \
              patch("core.channel_strategy_agent.requests.post", return_value=success) as mock_post:
             report, model_used = generate_strategy_report(
                 {"opportunities": []},
                 "fake-gemini-key",
-                model="gemini-3.1-pro-preview",
-                fallback_models=["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+                model="gemini-3.5-flash-lite",
+                fallback_models=[],
             )
 
         self.assertEqual(model_used, "gemini-3.5-flash-lite")
         self.assertEqual(mock_post.call_count, 1)
         self.assertIn("/models/gemini-3.5-flash-lite:streamGenerateContent", mock_post.call_args.args[0])
-        self.assertEqual(report["executive_summary"], "Fallback model succeeded.")
+        mock_get.assert_not_called()
+        self.assertEqual(report["executive_summary"], "Configured model was attempted directly.")
 
     def test_gemini_retries_temporary_503_before_fallback(self):
         model_response = {

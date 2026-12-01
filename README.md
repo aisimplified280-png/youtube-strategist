@@ -20,7 +20,7 @@ This repository uses one owner-authenticated Streamlit application as the contro
   - **Monthly strategic review (`30 4 5 * *` UTC / Day 5 10:00 AM IST):** strategic macro review, subscriber conversion compounding, back-catalogue packaging refreshes, evergreen vs decay analysis.
 - **Full catalogue pagination beyond 500 uploads:** upload playlist discovery scans the entire catalogue with resumable pagination without artificial ceilings.
 - **Evidence-first diagnosis:** evaluates views, watch time, average percentage viewed, subscriber conversion per 1,000 views, traffic sources, impressions, and impression CTR from the YouTube Reporting API. Missing metrics remain unavailable; uploads under 180 seconds stay unclassified and are excluded from peer-underperformance ranking and automatic metadata candidates until orientation can be confirmed.
-- **Gemini as the central decision maker:** the autonomous Strategist uses the configured Gemini 3.6 Flash model (`gemini-3.6-flash`) by default. Provider switching and alternate-model fallback are disabled unless explicitly enabled in the `[ai]` policy. Gemini produces structured decisions with diagnosis, proposed fields, confidence score (0.0 to 1.0), and factual evidence.
+- **Gemini-first channel reasoning with explicit failover:** daily, weekly and monthly Strategist runs try Gemini 3.6 Flash → Gemini 3.5 Flash-Lite → Gemini Flash-Lite Latest → Gemini 3 Flash Preview, in that exact order. Only after the Gemini chain is exhausted does the Strategist try Groq GPT-OSS 120B, then GPT-OSS 20B. Other app tasks and the batch metadata worker keep their separate Gemini-only defaults. Every accepted response must finish streaming and pass JSON/source-ID sanitization before any strategy decision is processed.
 - **Three Automation Modes:**
   - **Paused:** Scanning and briefings run; no proposals are published automatically.
   - **Shadow mode:** Runs full analysis and proposal generation; logs `shadow_published` records with before/proposed diffs without writing to YouTube.
@@ -39,7 +39,9 @@ This repository uses one owner-authenticated Streamlit application as the contro
 | Monthly channel strategist | 04:30 (Day 5) | 10:00 (Day 5)| Strategic macro review, subscriber conversion compounding, catalogue refresh |
 | Batch metadata worker | Every 5 min | Every 5 min | Process manually submitted batch instructions and save proposals |
 
-The strategy workflow can also be started manually with GitHub Actions **workflow_dispatch**. Scheduled execution requires these GitHub Actions repository secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_STRATEGIST_STATE_SECRET`, and `GEMINI_API_KEY`. `DISCORD_WEBHOOK_URL` enables Discord alerts. `GROQ_API_KEY` is optional and unused by default. AI requests route to the configured Gemini model only; alternate Gemini models and cross-provider fallback remain disabled unless explicitly enabled in the `[ai]` settings. The background-worker workflow uses the `gemini-3.5-flash-lite` batch profile; the channel-strategy workflow uses the configured `gemini-3.6-flash` strategy profile. GitHub Actions sets `AI_PROVIDER=gemini`, `AI_ALLOW_MODEL_FALLBACKS=false`, and `AI_ALLOW_CROSS_PROVIDER_FALLBACK=false` to prevent silent provider/model switching.
+The daily, weekly and monthly Strategist workflows can also be started manually with GitHub Actions **workflow_dispatch**. Their required GitHub Actions repository secrets are `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_STRATEGIST_STATE_SECRET`, and `GEMINI_API_KEY`. Add `GROQ_API_KEY` to enable the final Groq fallback stage; without it, the four-model Gemini chain still runs and deterministic analytics are retained if Gemini fails. `DISCORD_WEBHOOK_URL` enables Discord alerts.
+
+The scheduled Channel Strategist routing is deliberately explicit: Gemini 3.6 Flash → Gemini 3.5 Flash-Lite → Gemini Flash-Lite Latest → Gemini 3 Flash Preview → Groq GPT-OSS 120B → Groq GPT-OSS 20B. The Gemini sequence completes before Groq is called. This dedicated fallback path is implemented only in the channel-strategy worker; the shared app-wide LLM router and the background batch metadata worker remain Gemini-only by default. The strategist sets `AI_PROVIDER=gemini`, `AI_ALLOW_MODEL_FALLBACKS=true`, and keeps `AI_ALLOW_CROSS_PROVIDER_FALLBACK=false` because Groq failover is handled locally in the strategy pipeline rather than through global provider switching.
 
 ## Discord notifications
 
@@ -120,7 +122,7 @@ redirect_uri = "https://<app-name>.streamlit.app/~/+/"
 [security]
 state_secret = "REPLACE_WITH_ANOTHER_RANDOM_STRING_AT_LEAST_32_CHARS"
 
-# Central AI routing policy. Select Gemini and do not silently switch providers or models.
+# Shared app-wide AI routing policy. The dedicated GitHub Actions Channel Strategist has its own explicit fallback chain.
 [ai]
 provider = "gemini"
 allow_model_fallbacks = false
@@ -135,7 +137,8 @@ fallback_models = []
 batch_model = "gemini-3.5-flash-lite"
 batch_fallback_models = []
 
-# Groq credentials are not needed while Gemini is selected. Add them only when intentionally opting in.
+# The scheduled Channel Strategist reads its Groq failover key from GitHub Actions GROQ_API_KEY.
+# This Streamlit secret is for other app tasks only when you explicitly enable Groq in [ai].
 # [groq]
 # api_key = "gsk_YOUR_GROQ_API_KEY"
 # model = "openai/gpt-oss-120b"
