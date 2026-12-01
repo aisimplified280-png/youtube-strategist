@@ -1,0 +1,520 @@
+"""Deterministic YouTube channel intelligence: upload timing, daily cohorts and schedule evidence.
+
+This module deliberately computes facts with Python. LLMs may explain the evidence,
+but they never manufacture metrics or move scheduled uploads.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from datetime import date, datetime, timedelta, timezone
+from statistics import median
+from typing import Any
+from zoneinfo import ZoneInfo
+
+log = logging.getLogger("youtube-channel-intelligence")
+
+DAILY_METRICS = (
+    "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,"
+    "likes,comments,shares,subscribersGained,subscribersLost"
+)
+ANALYTICS_TIMEZONE = "America/Los_Angeles"
+DEFAULT_LOCAL_TIMEZONE = "Asia/Kolkata"
+MIN_PATTERN_SAMPLE = 5
+STRONG_PATTERN_SAMPLE = 10
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _as_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _chunks(values: list[str], size: int = 100):
+    for offset in range(0, len(values), size):
+        yield values[offset:offset + size]
+
+
+def time_window(hour: int) -> str:
+    if 5 <= hour <= 9:
+        return "early_morning"
+    if 10 <= hour <= 11:
+        return "late_morning"
+    if 12 <= hour <= 16:
+        return "afternoon"
+    if 17 <= hour <= 20:
+        return "evening"
+    if 21 <= hour <= 23:
+        return "night"
+    return "overnight"
+
+
+def enrich_upload_timing(
+    video_rows: list[dict[str, Any]],
+    *,
+    timezone_name: str = DEFAULT_LOCAL_TIMEZONE,
+) -> list[dict[str, Any]]:
+    """Attach local publish day/hour/window using the actual publishedAt timestamp."""
+    local_zone = ZoneInfo(timezone_name)
+    result = []
+    for source in video_rows or []:
+        row = dict(source)
+        published = _parse_datetime(row.get("published_at"))
+        if published:
+            local = published.astimezone(local_zone)
+            row.update({
+                "published_at_utc": published.isoformat(),
+                "published_at_local": local.isoformat(),
+                "publish_timezone": timezone_name,
+                "publish_weekday_local": local.strftime("%A"),
+                "publish_hour_local": local.hour,
+                "publish_minute_local": local.minute,
+                "publish_time_window": time_window(local.hour),
+            })
+        else:
+            row.update({
+                "published_at_utc": None,
+                "published_at_local": None,
+                "publish_timezone": timezone_name,
+                "publish_weekday_local": None,
+                "publish_hour_local": None,
+                "publish_minute_local": None,
+                "publish_time_window": None,
+            })
+        result.append(row)
+    return result
+
+
+def fetch_daily_video_activity(
+    analytics,
+    video_ids: list[str],
+    start_date: date,
+    end_date: date,
+    *,
+    batch_size: int = 100,
+    page_size: int = 200,
+) -> list[dict[str, Any]]:
+    """Fetch daily video activity with reports.query pagination; returns source rows unchanged."""
+    if analytics is None:
+        raise ValueError("YouTube Analytics client is required.")
+    ids = list(dict.fromkeys(
+        str(value) for value in (video_ids or [])
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(value or ""))
+    ))
+    output: list[dict[str, Any]] = []
+    for batch in _chunks(ids, max(1, min(int(batch_size), 200))):
+        page_token = None
+        pages = 0
+        while True:
+            params = {
+                "ids": "channel==MINE",
+                "startDate": start_date.isoformat(),
+                "endDate": end_date.isoformat(),
+                "metrics": DAILY_METRICS,
+                "dimensions": "day,video",
+                "filters": f"video=={','.join(batch)}",
+                "maxResults": max(1, min(int(page_size), 200)),
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            response = analytics.reports().query(**params).execute()
+            headers = [column.get("name") for column in response.get("columnHeaders", [])]
+            for raw in response.get("rows", []) or []:
+                row = dict(zip(headers, raw))
+                video_id = str(row.get("video") or "")
+                metric_day = str(row.get("day") or "")
+                if video_id in batch and metric_day:
+                    output.append(row)
+            page_token = response.get("nextPageToken")
+            pages += 1
+            if not page_token or pages >= 100:
+                break
+    return output
+
+
+def _sum_rows(rows: list[dict[str, Any]], key: str) -> float | None:
+    values = [_as_number(item.get(key)) for item in rows]
+    present = [value for value in values if value is not None]
+    return sum(present) if present else None
+
+
+def _weighted_average(rows: list[dict[str, Any]], metric: str) -> float | None:
+    pairs = [
+        (_as_number(item.get(metric)), _as_number(item.get("views")))
+        for item in rows
+    ]
+    pairs = [(value, views) for value, views in pairs if value is not None and views and views > 0]
+    total_views = sum(views for _, views in pairs)
+    return (sum(value * views for value, views in pairs) / total_views) if total_views else None
+
+
+def enrich_with_early_performance(
+    video_rows: list[dict[str, Any]],
+    daily_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compute measured first-7/28-day outcomes, aligned to Analytics' Pacific date."""
+    by_video: dict[str, list[dict[str, Any]]] = {}
+    for source in daily_rows or []:
+        video_id = str(source.get("video") or source.get("video_id") or "")
+        if video_id:
+            by_video.setdefault(video_id, []).append(source)
+
+    analytics_zone = ZoneInfo(ANALYTICS_TIMEZONE)
+    result = []
+    for source in video_rows or []:
+        row = dict(source)
+        published = _parse_datetime(row.get("published_at"))
+        rows = by_video.get(str(row.get("video_id") or ""), [])
+        if not published:
+            row.update({"first_7d_views": None, "first_7d_watch_minutes": None,
+                        "first_7d_subscribers": None, "first_28d_views": None,
+                        "first_28d_watch_minutes": None, "first_28d_subscribers": None,
+                        "daily_history_days": len(rows)})
+            result.append(row)
+            continue
+
+        # Analytics day dimensions use the channel's reporting timezone (Pacific).
+        release_day = published.astimezone(analytics_zone).date()
+        parsed_rows = []
+        for item in rows:
+            try:
+                item_day = date.fromisoformat(str(item.get("day") or item.get("metric_date") or ""))
+            except ValueError:
+                continue
+            parsed_rows.append((item_day, item))
+        first7 = [item for item_day, item in parsed_rows if release_day <= item_day < release_day + timedelta(days=7)]
+        first28 = [item for item_day, item in parsed_rows if release_day <= item_day < release_day + timedelta(days=28)]
+        row.update({
+            "analytics_publish_date": release_day.isoformat(),
+            "first_7d_views": _sum_rows(first7, "views"),
+            "first_7d_watch_minutes": _sum_rows(first7, "estimatedMinutesWatched"),
+            "first_7d_subscribers": _sum_rows(first7, "subscribersGained"),
+            "first_7d_average_view_percentage": _weighted_average(first7, "averageViewPercentage"),
+            "first_28d_views": _sum_rows(first28, "views"),
+            "first_28d_watch_minutes": _sum_rows(first28, "estimatedMinutesWatched"),
+            "first_28d_subscribers": _sum_rows(first28, "subscribersGained"),
+            "daily_history_days": len(rows),
+        })
+        result.append(row)
+    return result
+
+
+def _median_field(rows: list[dict[str, Any]], field: str) -> float | None:
+    values = [float(item[field]) for item in rows if _number(item.get(field))]
+    return float(median(values)) if values else None
+
+
+def _cohort(rows: list[dict[str, Any]], *, group_field: str, score_field: str) -> list[dict[str, Any]]:
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        fmt = str(row.get("format_group") or "Format unconfirmed")
+        group = row.get(group_field)
+        score = row.get(score_field)
+        if not group or not _number(score):
+            continue
+        groups.setdefault((fmt, str(group)), []).append(row)
+    output = []
+    for (fmt, group), members in groups.items():
+        n = len(members)
+        output.append({
+            "format_group": fmt,
+            "group": group,
+            "sample_size": n,
+            "median_first_7d_views": round(_median_field(members, score_field) or 0, 2),
+            "median_first_7d_subscribers": round(_median_field(members, "first_7d_subscribers") or 0, 2),
+            "median_first_7d_watch_minutes": round(_median_field(members, "first_7d_watch_minutes") or 0, 2),
+            "median_upload_hour_local": round(_median_field(members, "publish_hour_local") or 0, 1),
+            "evidence_strength": (
+                "strong" if n >= STRONG_PATTERN_SAMPLE
+                else "provisional" if n >= MIN_PATTERN_SAMPLE
+                else "insufficient"
+            ),
+        })
+    return sorted(output, key=lambda item: (item["format_group"], -item["median_first_7d_views"]))
+
+
+def _title_features(row: dict[str, Any]) -> list[str]:
+    title = str(row.get("current_metadata", {}).get("title") or row.get("title") or "")
+    features = []
+    if "?" in title:
+        features.append("question_title")
+    if re.search(r"\d", title):
+        features.append("contains_number")
+    if re.match(r"(?i)^\s*how\s+to\b", title):
+        features.append("how_to_opening")
+    if ":" in title:
+        features.append("colon_structure")
+    length = len(title)
+    features.append("short_title" if length <= 45 else "medium_title" if length <= 65 else "long_title")
+    return features
+
+
+def _metadata_pattern_cohorts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        score = row.get("first_7d_views")
+        if not _number(score):
+            continue
+        for feature in _title_features(row):
+            groups.setdefault((str(row.get("format_group") or "Format unconfirmed"), feature), []).append(row)
+    output = []
+    for (fmt, feature), members in groups.items():
+        n = len(members)
+        output.append({
+            "format_group": fmt,
+            "title_feature": feature,
+            "sample_size": n,
+            "median_first_7d_views": round(_median_field(members, "first_7d_views") or 0, 2),
+            "median_first_7d_subscribers": round(_median_field(members, "first_7d_subscribers") or 0, 2),
+            "evidence_strength": (
+                "strong" if n >= STRONG_PATTERN_SAMPLE
+                else "provisional" if n >= MIN_PATTERN_SAMPLE
+                else "insufficient"
+            ),
+        })
+    return sorted(output, key=lambda item: (item["format_group"], -item["median_first_7d_views"]))
+
+
+def build_channel_patterns(video_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build auditable cohorts. Small samples remain visible but cannot drive rescheduling."""
+    mature = [
+        row for row in video_rows or []
+        if _number(row.get("first_7d_views"))
+        and row.get("publish_weekday_local")
+        and row.get("publish_time_window")
+        and str(row.get("creator_content_type") or "").upper() not in {"UNSPECIFIED", "MIXED", ""}
+    ]
+    return {
+        "minimum_sample_for_recommendation": MIN_PATTERN_SAMPLE,
+        "strong_sample_threshold": STRONG_PATTERN_SAMPLE,
+        "timing_by_weekday": _cohort(mature, group_field="publish_weekday_local", score_field="first_7d_views"),
+        "timing_by_time_window": _cohort(mature, group_field="publish_time_window", score_field="first_7d_views"),
+        "metadata_title_features": _metadata_pattern_cohorts(mature),
+        "videos_with_first_7d_history": len(mature),
+        "note": (
+            "First-seven-day measures come from YouTube Analytics daily video rows. "
+            "Groups below five videos are descriptive only; no schedule action may be based on them. "
+            "Observed association is not proof that publishing time caused the result."
+        ),
+    }
+
+
+def _persist_batches(store, path: str, rows: list[dict[str, Any]], conflict: str, batch_size: int = 500) -> int:
+    if not rows:
+        return 0
+    written = 0
+    for offset in range(0, len(rows), batch_size):
+        batch = rows[offset:offset + batch_size]
+        store._request(
+            "POST", path,
+            params={"on_conflict": conflict},
+            payload=batch,
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        written += len(batch)
+    return written
+
+
+def persist_intelligence_history(
+    store,
+    owner_key: str,
+    *,
+    video_rows: list[dict[str, Any]],
+    daily_rows: list[dict[str, Any]],
+    scheduled_uploads: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Persist a deduplicated daily history, metadata revisions and current schedule state."""
+    if not owner_key:
+        raise ValueError("Owner scope is required for intelligence history.")
+    now = datetime.now(timezone.utc).isoformat()
+
+    daily_payload = []
+    for source in daily_rows or []:
+        video_id = str(source.get("video") or "")
+        metric_day = str(source.get("day") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or not metric_day:
+            continue
+        try:
+            date.fromisoformat(metric_day)
+        except ValueError:
+            continue
+        daily_payload.append({
+            "owner_key": owner_key,
+            "video_id": video_id,
+            "metric_date": metric_day,
+            "views": _as_number(source.get("views")),
+            "watch_time_minutes": _as_number(source.get("estimatedMinutesWatched")),
+            "average_view_duration_seconds": _as_number(source.get("averageViewDuration")),
+            "average_view_percentage": _as_number(source.get("averageViewPercentage")),
+            "likes": _as_number(source.get("likes")),
+            "comments": _as_number(source.get("comments")),
+            "shares": _as_number(source.get("shares")),
+            "subscribers_gained": _as_number(source.get("subscribersGained")),
+            "subscribers_lost": _as_number(source.get("subscribersLost")),
+            "source": "youtube_analytics_api",
+            "updated_at": now,
+        })
+
+    metadata_payload = []
+    for row in video_rows or []:
+        video_id = str(row.get("video_id") or "")
+        metadata = row.get("current_metadata")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or not isinstance(metadata, dict):
+            continue
+        serialized = json.dumps(metadata, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        metadata_payload.append({
+            "owner_key": owner_key,
+            "video_id": video_id,
+            "metadata_hash": hashlib.sha256(serialized.encode("utf-8")).hexdigest(),
+            "metadata_snapshot": metadata,
+            "published_at": row.get("published_at"),
+            "creator_content_type": row.get("creator_content_type"),
+            "duration_seconds": row.get("duration_seconds"),
+            "observed_at": now,
+        })
+
+    schedule_payload = []
+    for item in scheduled_uploads or []:
+        video_id = str(item.get("video_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            continue
+        schedule_payload.append({
+            "owner_key": owner_key,
+            "video_id": video_id,
+            "video_title": str(item.get("title") or "")[:200],
+            "scheduled_publish_at": item.get("publish_at"),
+            "privacy_status": item.get("privacy_status"),
+            "creator_content_type": item.get("creator_content_type"),
+            "duration_seconds": item.get("duration_seconds"),
+            "last_observed_at": now,
+            "schedule_snapshot": item,
+        })
+
+    return {
+        "daily_rows": _persist_batches(
+            store, "channel_video_daily_metrics", daily_payload,
+            "owner_key,video_id,metric_date",
+        ),
+        "metadata_revisions": _persist_batches(
+            store, "channel_video_metadata_revisions", metadata_payload,
+            "owner_key,video_id,metadata_hash",
+        ),
+        "scheduled_uploads": _persist_batches(
+            store, "channel_scheduled_video_state", schedule_payload,
+            "owner_key,video_id",
+        ),
+    }
+
+
+def discover_scheduled_uploads(
+    details: dict[str, dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Return only future, private, never-published schedule candidates from video resources."""
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    scheduled = []
+    for video_id, resource in (details or {}).items():
+        snippet = resource.get("snippet") or {}
+        status = resource.get("status") or {}
+        publish_at = _parse_datetime(status.get("publishAt"))
+        if (
+            status.get("privacyStatus") != "private"
+            or not publish_at
+            or publish_at <= now_utc
+        ):
+            continue
+        duration = None
+        duration_text = str((resource.get("contentDetails") or {}).get("duration") or "")
+        match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", duration_text)
+        if match:
+            hours, minutes, seconds = (int(value or 0) for value in match.groups())
+            duration = hours * 3600 + minutes * 60 + seconds
+        scheduled.append({
+            "video_id": str(video_id),
+            "title": str(snippet.get("title") or "Untitled video"),
+            "published_at": snippet.get("publishedAt"),
+            "publish_at": publish_at.isoformat(),
+            "privacy_status": "private",
+            "creator_content_type": None,
+            "format_group": "Format unconfirmed",
+            "duration_seconds": duration,
+            "current_metadata": {
+                "title": str(snippet.get("title") or ""),
+                "description": str(snippet.get("description") or ""),
+                "tags": list(snippet.get("tags") or []),
+                "category_id": str(snippet.get("categoryId") or ""),
+            },
+            "current_status": {
+                "privacyStatus": "private",
+                "publishAt": publish_at.isoformat(),
+            },
+        })
+    return sorted(scheduled, key=lambda item: item["publish_at"])
+
+
+def collect_channel_intelligence(
+    *,
+    analytics,
+    store,
+    owner_key: str,
+    video_rows: list[dict[str, Any]],
+    all_video_ids: list[str],
+    scheduled_uploads: list[dict[str, Any]],
+    today: date | None = None,
+    history_days: int = 180,
+    timezone_name: str = DEFAULT_LOCAL_TIMEZONE,
+) -> dict[str, Any]:
+    """Fetch daily history, derive timing/metadata cohorts, and persist verified evidence."""
+    today = today or date.today()
+    end_date = today - timedelta(days=3)
+    start_date = end_date - timedelta(days=max(28, min(int(history_days), 365)) - 1)
+    raw_daily = fetch_daily_video_activity(
+        analytics, all_video_ids, start_date, end_date
+    )
+    enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
+    enriched = enrich_with_early_performance(enriched, raw_daily)
+    patterns = build_channel_patterns(enriched)
+    persistence = persist_intelligence_history(
+        store, owner_key,
+        video_rows=enriched,
+        daily_rows=raw_daily,
+        scheduled_uploads=scheduled_uploads,
+    )
+    return {
+        "timezone": timezone_name,
+        "analytics_timezone": ANALYTICS_TIMEZONE,
+        "history_period": {"start": start_date.isoformat(), "end": end_date.isoformat()},
+        "daily_rows_collected": len(raw_daily),
+        "videos_enriched": len(enriched),
+        "patterns": patterns,
+        "persistence": persistence,
+        "scheduled_uploads": scheduled_uploads,
+        "scheduled_upload_count": len(scheduled_uploads),
+        "note": (
+            "Upload time is the actual publishedAt timestamp converted to the configured local timezone. "
+            "Daily performance comes from YouTube Analytics and is not hourly attribution. "
+            "Timing patterns are descriptive associations, not causal claims."
+        ),
+    }
