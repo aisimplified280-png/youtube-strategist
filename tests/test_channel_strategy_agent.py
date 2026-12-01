@@ -202,6 +202,33 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         self.assertEqual(_string_list(None, 5), [])
         self.assertEqual(_string_list([" AI ", None, 7, "", "Gemini"], 5), ["AI", "Gemini"])
 
+    def test_stream_reader_collects_chunks_until_stop_and_reports_first_chunk(self):
+        response = Mock()
+        response.iter_lines.return_value = [
+            'data: {"candidates":[{"content":{"parts":[{"text":"{\\\"executive_summary\\\":"}]}}]}',
+            'data: {"candidates":[{"content":{"parts":[{"text":"\\\"ok\\\"}"}]}}]}',
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        progress = []
+        with patch.object(strategy_agent.time, "monotonic", side_effect=[10.0, 10.2, 10.4, 10.5, 10.6]):
+            text, metadata = strategy_agent._consume_gemini_stream(
+                response, progress_callback=progress.append,
+                model="gemini-3.6-flash", attempt=1, started_at=10.0,
+            )
+        self.assertEqual(text, '{"executive_summary":"ok"}')
+        self.assertEqual(metadata["finish_reason"], "STOP")
+        self.assertEqual(progress[0]["phase"], "streaming")
+        self.assertEqual(progress[-1]["phase"], "stream_complete")
+        self.assertEqual(progress[-1]["chars_received"], len(text))
+
+    def test_stream_reader_rejects_missing_terminal_finish_reason(self):
+        response = Mock()
+        response.iter_lines.return_value = [
+            'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}',
+        ]
+        with self.assertRaisesRegex(ValueError, "before a final STOP"):
+            strategy_agent._consume_gemini_stream(response)
+
     def test_strategy_generation_retries_read_timeouts_three_times(self):
         report = {
             "executive_summary": "ok",
@@ -212,12 +239,13 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         }
         response = Mock()
         response.status_code = 200
-        response.json.return_value = {
-            "candidates": [{
-                "finishReason": "STOP",
-                "content": {"parts": [{"text": json.dumps(report)}]},
-            }]
-        }
+        response.iter_lines.return_value = [
+            "data: " + json.dumps({"candidates": [{
+                "content": {"parts": [{"text": json.dumps(report)}]}
+            }]}),
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        response.close = Mock()
         with (
             patch.object(
                 strategy_agent, "_list_available_strategy_models",
@@ -242,8 +270,9 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         self.assertEqual(post.call_count, 3)
         self.assertEqual(
             [call.kwargs["timeout"] for call in post.call_args_list],
-            [150, 150, 150],
+            [(15, 150), (15, 150), (15, 150)],
         )
+        self.assertTrue(all(call.kwargs["stream"] for call in post.call_args_list))
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
 
 if __name__ == "__main__":
