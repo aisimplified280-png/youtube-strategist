@@ -232,17 +232,23 @@ def _friendly_gemini_error(error: str) -> str:
     """Translate noisy provider failures into clear, actionable UI messages."""
     message = str(error or "")
     lowered = message.casefold()
+    if "readtimeout" in lowered or "timeout" in lowered:
+        return (
+            "Gemini did not deliver the next response chunk before the configured read deadline. "
+            "The worker discarded incomplete output and retried the same configured model; no partial "
+            "strategy was accepted. Check the live stream's time-to-first-chunk and retry details."
+        )
     if "http 429" in lowered or "resource_exhausted" in lowered:
         return (
-            "Gemini API limits were reached for the models attempted. The worker tried its lower-cost "
-            "Flash fallbacks, then saved the analytics briefing without model-generated recommendations. "
-            "Check AI Studio → Usage and the API project's billing/quota; your Google AI Pro app plan "
-            "does not automatically raise this API key's quota."
+            "Gemini API rate or quota limits were reached for the configured model. The worker did not "
+            "switch models or providers; analytics were saved without model-generated recommendations. "
+            "Check AI Studio → Usage and the API project's quota; your Google AI Pro app plan does not "
+            "automatically raise this API key's quota."
         )
     if "http 503" in lowered or "service unavailable" in lowered:
         return (
-            "Gemini was temporarily overloaded. The worker retried and moved through the stable Flash "
-            "fallbacks; the channel metrics were still saved, but Gemini's analysis could not be completed."
+            "Gemini was temporarily unavailable or overloaded. The worker retried the same configured "
+            "model; the channel metrics were still saved, but Gemini's analysis could not be completed."
         )
     if "http 404" in lowered or "not_found" in lowered:
         return (
@@ -284,6 +290,16 @@ def _render_live_gemini_progress(store):
     attempt = progress.get("attempt")
     chars = int(progress.get("chars_received") or 0)
     elapsed = progress.get("elapsed_seconds")
+    started_at = progress.get("started_at")
+    if started_at:
+        try:
+            started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            live_elapsed = max(0.0, (datetime.now(timezone.utc) - started).total_seconds())
+            elapsed = max(float(elapsed or 0), live_elapsed)
+        except (TypeError, ValueError):
+            pass
     first_chunk = progress.get("first_chunk_seconds")
     labels = {
         "preparing": "Preparing evidence",
@@ -1013,16 +1029,12 @@ def render_strategy_activity(store, youtube=None):
 
         st.divider()
         st.markdown("### Gemini model routing")
-        st.markdown("**Primary:** Gemini 3.6 Flash")
-        st.markdown(
-            "**Fallbacks:** Gemini 3.5 Flash-Lite → Gemini Flash-Lite Latest → "
-            "Gemini 3 Flash Preview"
-        )
+        st.markdown("**Configured model:** Gemini 3.6 Flash")
         st.caption(
-            "The worker checks which configured models advertise generateContent for the API key, "
-            "skips unavailable model IDs, retries temporary overloads, and moves to the next model "
-            "when a quota is exhausted. These are Developer API model limits, separate from Gemini "
-            "app subscription limits."
+            "The strategist uses the configured Gemini model only; it does not silently switch "
+            "models or providers. Responses stream into the run record, and the worker waits for the "
+            "final STOP marker plus valid JSON before strategy decisions can proceed. Streaming "
+            "timeouts retry the same model. Developer API limits are separate from Gemini app subscription limits."
         )
 
         if st.button("Save strategist settings", key="strategy_save_settings", type="primary"):
