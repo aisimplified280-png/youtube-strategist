@@ -79,9 +79,34 @@ class FakePlaylistItems:
     def __init__(self, parent):
         self.parent = parent
 
-    def list(self, *, part, playlistId, maxResults=None, pageToken=None, **kwargs):
+    def list(self, *, part, playlistId=None, videoId=None, id=None, maxResults=None, pageToken=None, **kwargs):
         def response():
-            items = sorted(self.parent.items.get(playlistId, []), key=lambda item: item.get("snippet", {}).get("position", 0))
+            if videoId:
+                lookup_key = (playlistId, videoId)
+                attempts = self.parent.video_lookup_counts.get(lookup_key, 0) + 1
+                self.parent.video_lookup_counts[lookup_key] = attempts
+                if attempts <= self.parent.visibility_delay_reads:
+                    return {"items": []}
+            if id:
+                items = [
+                    item
+                    for playlist_rows in self.parent.items.values()
+                    for item in playlist_rows
+                    if item.get("id") == id
+                ]
+            else:
+                items = sorted(
+                    self.parent.items.get(playlistId, []),
+                    key=lambda item: item.get("snippet", {}).get("position", 0),
+                )
+                if videoId:
+                    items = [
+                        item for item in items
+                        if (item.get("contentDetails") or {}).get("videoId")
+                        == videoId
+                        or ((item.get("snippet") or {}).get("resourceId") or {}).get("videoId")
+                        == videoId
+                    ]
             return {"items": items}
         return FakeRequest(response)
 
@@ -94,6 +119,7 @@ class FakePlaylistItems:
             self.parent.items.setdefault(playlist_id, []).append({
                 "id": item_id,
                 "snippet": {
+                    "playlistId": playlist_id,
                     "position": len(self.parent.items.get(playlist_id, [])),
                     "resourceId": {"videoId": video_id},
                 },
@@ -125,6 +151,8 @@ class FakePlaylistItems:
 class FakeYoutube:
     def __init__(self):
         self.events = []
+        self.visibility_delay_reads = 0
+        self.video_lookup_counts = {}
         self.playlists_by_id = {
             playlist_id: {
                 "id": playlist_id,
@@ -185,6 +213,50 @@ class PlaylistPlanTests(unittest.TestCase):
         self.assertIn("2 of 2", status)
         self.assertEqual(query.call_args.kwargs["dimensions"], "video,creatorContentType")
         self.assertEqual(query.call_args.kwargs["video_ids"], [VIDEO_A, VIDEO_B])
+
+    @patch("core.playlist_intelligence.time.sleep")
+    def test_add_retries_only_membership_read_after_delayed_visibility(self, sleep):
+        youtube = FakeYoutube()
+        youtube.visibility_delay_reads = 1
+
+        result = apply_playlist_action(youtube, {
+            "action": "add_to_playlist",
+            "playlist_id": PLAYLIST_TARGET,
+            "video_ids": [VIDEO_C],
+        }, snapshot())
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["added_video_ids"], [VIDEO_C])
+        self.assertEqual(
+            [event for event in youtube.events if event[0] == "insert"],
+            [("insert", PLAYLIST_TARGET, VIDEO_C)],
+        )
+        self.assertEqual(youtube.video_lookup_counts[(PLAYLIST_TARGET, VIDEO_C)], 2)
+        sleep.assert_called_once()
+
+    @patch("core.playlist_intelligence.time.sleep")
+    def test_unverified_add_is_inserted_only_once_and_warns_to_check_studio(self, sleep):
+        youtube = FakeYoutube()
+        youtube.visibility_delay_reads = 10
+
+        with self.assertRaisesRegex(RuntimeError, "did not appear in three verification checks"):
+            apply_playlist_action(youtube, {
+                "action": "add_to_playlist",
+                "playlist_id": PLAYLIST_TARGET,
+                "video_ids": [VIDEO_C],
+            }, snapshot())
+
+        self.assertEqual(
+            [event for event in youtube.events if event[0] == "insert"],
+            [("insert", PLAYLIST_TARGET, VIDEO_C)],
+        )
+        # The fake has the inserted item; only the filtered read-back is delayed.
+        self.assertTrue(any(
+            (item.get("contentDetails") or {}).get("videoId") == VIDEO_C
+            for item in youtube.items[PLAYLIST_TARGET]
+        ))
+        self.assertEqual(youtube.video_lookup_counts[(PLAYLIST_TARGET, VIDEO_C)], 3)
+        self.assertEqual(sleep.call_count, 2)
 
     def test_add_plan_omits_items_already_in_destination(self):
         current = snapshot()
