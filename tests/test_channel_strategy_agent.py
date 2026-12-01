@@ -3,7 +3,11 @@
 import unittest
 from datetime import date, datetime, timezone
 
-from core.channel_strategy_agent import (\n    classify_metadata_change, _complete_reach_value, _benchmarkable_video_rows,\n    _aggregate_video_analytics_rows, _youtube_analytics_today,\n    _extract_gemini_candidate_text, _dict_list, _string_list,\n)
+from core.channel_strategy_agent import (
+    classify_metadata_change, _complete_reach_value, _benchmarkable_video_rows,
+    _aggregate_video_analytics_rows, _youtube_analytics_today,
+    _extract_gemini_candidate_text, _dict_list, _string_list,
+)
 from youtube_analytics_connector import rank_channel_video_opportunities
 
 
@@ -145,10 +149,6 @@ class ChannelStrategyClassificationTests(unittest.TestCase):
         current = {"title": "AI tools", "description": "Learn Gemini", "tags": ["AI"]}
         self.assertEqual(classify_metadata_change(current, current)[0], "none")
 
-
-if __name__ == "__main__":
-    unittest.main()\n
-
 class GeminiStructuredResponseTests(unittest.TestCase):
     def test_extracts_visible_json_text_and_skips_thought_parts(self):
         payload = {
@@ -195,4 +195,6 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         self.assertEqual(_dict_list([{"n": i} for i in range(8)], 3), [{"n": 0}, {"n": 1}, {"n": 2}])
         self.assertEqual(_string_list(None, 5), [])
         self.assertEqual(_string_list([" AI ", None, 7, "", "Gemini"], 5), ["AI", "Gemini"])
-\n
+
+if __name__ == "__main__":
+    unittest.main()
