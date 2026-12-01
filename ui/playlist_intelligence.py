@@ -59,6 +59,8 @@ def _action_heading(action, snapshot):
         return f"Rename {source if action.get('source_playlist_id') else destination}"
     if kind == "update_playlist_description":
         return f"Update description: {destination}"
+    if kind == "reorder_playlist":
+        return f"Reorder playlist: {destination}"
     return "Playlist action"
 
 
@@ -376,7 +378,11 @@ def _render_ai_plan(youtube, snapshot, secrets):
             ids = action.get("video_ids") or []
             titles = _video_titles(plan_snapshot, ids)
             if titles:
-                st.markdown("\n".join(titles))
+                if action.get("action") == "reorder_playlist":
+                    st.caption("Requested viewing order:")
+                    st.markdown("\n".join(f"{position + 1}. {title.lstrip('• ')}" for position, title in enumerate(titles)))
+                else:
+                    st.markdown("\n".join(titles))
             if action.get("action") == "create_playlist":
                 st.caption(
                     f"New playlist visibility: {action.get('privacy_status', 'private')} · "
