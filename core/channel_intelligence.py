@@ -662,9 +662,10 @@ def recommend_schedule_changes(
 ) -> list[dict[str, Any]]:
     """Propose evidence-backed schedule moves; never writes to YouTube.
 
-    Only confirmed standard long-form videos are eligible. Short-duration
-    scheduled uploads remain unclassified until YouTube supplies a confirmed
-    creatorContentType; duration alone is not used to label Shorts.
+    Standard long-form uploads can be classified by duration (>180 seconds),
+    excluding live streams. Shorts are eligible only when YouTube Analytics
+    explicitly confirms creatorContentType=SHORTS; short duration alone is
+    never used to label a scheduled upload as a Short.
     """
     zone = ZoneInfo(timezone_name)
     now_utc = (now or datetime.now(timezone.utc))
