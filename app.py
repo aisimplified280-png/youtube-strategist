@@ -26,6 +26,7 @@ from ui.metadata_editor import render_metadata_editor
 from ui.comments_inbox import render_comments_inbox
 from ui.creator_overview import render_creator_overview
 from ui.playlist_intelligence import render_playlist_intelligence
+from ui.retention_intelligence import render_retention_intelligence
 
 
 def _read_secrets_safe():
@@ -165,6 +166,7 @@ def render_app():
         "Comments Inbox",
         "Channel Strategist",
         "Playlist Intelligence",
+        "Retention Intelligence",
     ]
     with st.sidebar:
         st.markdown("### Workspace")
@@ -429,7 +431,7 @@ def render_app():
                 youtube = cache["youtube"]
                 analytics = (
                     cache.get("analytics")
-                    if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"}
+                    if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence", "Retention Intelligence"}
                     else None
                 )
             else:
@@ -444,7 +446,7 @@ def render_app():
                 st.session_state["_youtube_api_client_cache"] = cache
 
             if (
-                active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"}
+                active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence", "Retention Intelligence"}
                 and analytics is None
             ):
                 try:
@@ -461,6 +463,9 @@ def render_app():
                     analytics = None
                     st.session_state["_playlist_analytics_unavailable"] = (
                         f"Analytics format classification unavailable: {type(analytics_error).__name__}."
+                    )
+                    st.session_state["_youtube_analytics_unavailable"] = (
+                        f"Retention Analytics unavailable: {type(analytics_error).__name__}."
                     )
         except Exception:
             youtube = None
@@ -542,6 +547,8 @@ def render_app():
         render_strategy_activity(persistent_store, youtube=youtube)
     elif active_workspace == "Playlist Intelligence":
         render_playlist_intelligence(youtube, secrets, analytics=analytics)
+    elif active_workspace == "Retention Intelligence":
+        render_retention_intelligence(youtube, analytics, secrets)
 
 
 def main():
