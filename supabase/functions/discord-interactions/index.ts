@@ -141,8 +141,8 @@ function proposalEmbed(row: any) {
     fields.push({
       name: "OBSERVED FIRST-7D COMPARISON",
       value: clipEmbed(
-        `Current slot: ${scheduleEvidence.current_slot_median_first_7d_views ?? "N/A"} median views from ${scheduleEvidence.current_slot_videos ?? 0} videos\\n` +
-        `Proposed slot: ${scheduleEvidence.recommended_slot_median_first_7d_views ?? "N/A"} median views from ${scheduleEvidence.recommended_slot_videos ?? 0} videos\\n` +
+        `Current slot: ${scheduleEvidence.current_slot_median_first_7d_views ?? "N/A"} median views from ${scheduleEvidence.current_slot_videos ?? 0} videos\n` +
+        `Proposed slot: ${scheduleEvidence.recommended_slot_median_first_7d_views ?? "N/A"} median views from ${scheduleEvidence.recommended_slot_videos ?? 0} videos\n` +
         `Observed difference: ${scheduleEvidence.observed_median_view_difference_percent ?? "N/A"}%`,
         700,
       ),
@@ -183,7 +183,7 @@ function proposalEmbed(row: any) {
       `**Source:** ${row.source === "strategy" ? "Channel Strategist" : isScheduleChange ? "Schedule Optimizer" : "Metadata Editor"}`,
       `**Video ID:** ${safeText(row.video_id, 20)}`,
       `**Review reason:** ${safeText(scheduleRecommendation.rationale || row.reason || evidence.rationale || "Owner review requested.", 500)}`,
-    ].join("\\n"),
+    ].join("\n"),
     fields,
     color: isScheduleChange ? 15105570 : 3447003,
   };
