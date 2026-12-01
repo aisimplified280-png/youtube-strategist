@@ -256,7 +256,7 @@ def collect_channel_snapshot(
     details: Dict[str, Dict[str, Any]] = {}
     for batch in _chunks(video_ids, 50):
         response = youtube.videos().list(
-            part="snippet,contentDetails,statistics,status",
+            part="snippet,contentDetails,statistics,status,liveStreamingDetails",
             id=",".join(batch),
         ).execute()
         for item in response.get("items") or []:
@@ -316,10 +316,12 @@ def collect_channel_snapshot(
                 if duration_seconds is not None and duration_seconds > 180
                 else "Short-form videos on demand (<180 sec)"
             )
-        elif creator_content_type == "LIVE_STREAM":
+        elif creator_content_type == "LIVE_STREAM" or (video.get("liveStreamingDetails") or {}).get("actualStartTime"):
             format_group = "Live streams"
         elif creator_content_type == "STORY":
             format_group = "Stories"
+        elif duration_seconds is not None and duration_seconds > 180:
+            format_group = "Standard videos (>180 sec)"
         else:
             format_group = "Format unconfirmed"
         metadata_catalogue.append({
@@ -386,6 +388,13 @@ def collect_channel_snapshot(
             format_group = "Stories"
         elif creator_content_type == "MIXED":
             format_group = "Mixed creator content types (format unconfirmed)"
+        elif (video.get("liveStreamingDetails") or {}).get("actualStartTime"):
+            format_group = "Live streams"
+        elif duration_seconds is not None and duration_seconds > 180:
+            # A >3-minute owner upload cannot be a YouTube Short. If Analytics
+            # omits creatorContentType for a no-view video, duration is enough
+            # to keep it in the standard-video cohort unless livestream fields exist.
+            format_group = "Standard videos (>180 sec)"
         else:
             format_group = "Format unconfirmed"
         views = metrics.get("views")
