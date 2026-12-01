@@ -1,8 +1,11 @@
 import unittest
+from unittest.mock import patch
 
 from core.playlist_intelligence import (
     CHANNEL_ID,
     apply_playlist_action,
+    _fetch_creator_content_types,
+    _format_label,
     estimate_action_quota,
     validate_recommendation_plan,
 )
@@ -161,6 +164,28 @@ class FakeYoutube:
 
 
 class PlaylistPlanTests(unittest.TestCase):
+
+    def test_shorts_classification_uses_analytics_type_not_duration(self):
+        self.assertEqual(_format_label(95, "SHORTS"), "YouTube Short (Analytics-confirmed)")
+        self.assertEqual(
+            _format_label(95, "VIDEO_ON_DEMAND"),
+            "Standard video under 3 minutes (Analytics-confirmed)",
+        )
+        self.assertIn("unconfirmed", _format_label(95).lower())
+
+    @patch("youtube_analytics_connector._query_analytics")
+    def test_creator_content_type_is_read_as_raw_analytics_dimension(self, query):
+        query.return_value = [
+            {"video": VIDEO_A, "creatorContentType": "SHORTS", "views": 100},
+            {"video": VIDEO_B, "creatorContentType": "VIDEO_ON_DEMAND", "views": 50},
+        ]
+        values, status = _fetch_creator_content_types(object(), [VIDEO_A, VIDEO_B])
+        self.assertEqual(values[VIDEO_A], "SHORTS")
+        self.assertEqual(values[VIDEO_B], "VIDEO_ON_DEMAND")
+        self.assertIn("2 of 2", status)
+        self.assertEqual(query.call_args.kwargs["dimensions"], "video,creatorContentType")
+        self.assertEqual(query.call_args.kwargs["video_ids"], [VIDEO_A, VIDEO_B])
+
     def test_add_plan_omits_items_already_in_destination(self):
         current = snapshot()
         plan = validate_recommendation_plan({
