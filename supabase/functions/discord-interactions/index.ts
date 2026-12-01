@@ -663,6 +663,33 @@ Deno.serve(async (request: Request) => {
     return deferred;
   }
 
+  // Read-only owner commands are deferred before any Supabase lookup.
+  const readOnlyCommand = String(payload?.data?.name || "");
+  if (payload?.type === 2 && (readOnlyCommand === "status" || readOnlyCommand === "attention")) {
+    const applicationId = String(payload.application_id || "");
+    const token = String(payload.token || "");
+    const deferred = jsonResponse({ type: 5, data: { flags: EPHEMERAL } });
+    EdgeRuntime.waitUntil((async () => {
+      try {
+        const ownerKey = await resolveSingleActiveOwnerKey();
+        await renderOwnerReadOnlyCommand(payload, ownerKey, readOnlyCommand as "status" | "attention");
+      } catch (error) {
+        console.error("Could not build Discord owner status:", error instanceof Error ? error.message : "unknown error");
+        if (applicationId && token) {
+          try {
+            await editOriginalResponse(applicationId, token, {
+              content: "The owner status could not be loaded safely. Please retry the command or open YouTube Strategist.",
+              embeds: [], components: [], allowed_mentions: { parse: [] },
+            });
+          } catch {
+            // The interaction token may have expired.
+          }
+        }
+      }
+    })());
+    return deferred;
+  }
+
   // Acknowledge button clicks immediately by deferring the message update. Owner
   // resolution and the compare-and-set decision then run off the request path.
   if (payload?.type === 3) {
