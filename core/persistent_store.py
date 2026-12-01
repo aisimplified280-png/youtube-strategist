@@ -258,6 +258,9 @@ class SupabasePersistentStore:
         instance.key = service_role_key
         instance.owner_key = ""
         instance.timeout = 20
+        # worker_client bypasses __init__ because workers intentionally start
+        # without an owner subject. Initialise every field used by _request.
+        instance.session = create_pooled_session()
         return instance
 
     def claim_next_job(self, worker_id: str, lease_seconds: int = 240):
