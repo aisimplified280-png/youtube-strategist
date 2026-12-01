@@ -402,7 +402,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         response = Mock()
         response.iter_lines.return_value = [
             'data: {"choices":[{"delta":{"reasoning":"not shown","content":"{\\"executive_summary\\":"},"finish_reason":null}]}',
-            'data: {"choices":[{"delta":{"content":"\\"ok\\"}"},"finish_reason":"stop"}]}',
+            'data: {"choices":[{"delta":{"content":"\\"ok\\""},"finish_reason":"stop"}]}',
             "data: [DONE]",
         ]
         progress = []
