@@ -609,6 +609,24 @@ def persist_intelligence_history(
         store, "channel_scheduled_video_state", schedule_payload,
         "owner_key,video_id",
     )
+
+    active_video_ids = sorted({
+        str(row.get("video_id"))
+        for row in (video_rows or [])
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(row.get("video_id") or ""))
+    })
+    scheduled_video_ids = sorted({
+        str(item.get("video_id"))
+        for item in (scheduled_uploads or [])
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(item.get("video_id") or ""))
+    })
+    if active_video_ids:
+        store._request("POST", "rpc/prune_channel_intelligence_history", payload={
+            "p_owner_key": owner_key,
+            "p_active_video_ids": active_video_ids,
+            "p_scheduled_video_ids": scheduled_video_ids,
+        })
+
     return {
         "daily_rows": daily_written,
         "metadata_revisions": metadata_written,
