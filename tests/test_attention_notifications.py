@@ -88,7 +88,7 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         args, kwargs = request.call_args
         self.assertEqual(args[2], "comment_reply_drafts")
         self.assertEqual(kwargs["method"], "PATCH")
-        self.assertEqual(kwargs["params"]["approval_digest"], "eq.exact-digest")
+        self.assertEqual(args[3]["approval_digest"], "eq.exact-digest")
         result = kwargs["payload"]["result"]
         self.assertEqual(result["source"], "comments-inbox")
         self.assertEqual(result["analysis"], "safe")
