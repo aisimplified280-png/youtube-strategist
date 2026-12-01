@@ -725,5 +725,5 @@ Deno.serve(async (request: Request) => {
     return deferred;
   }
 
-  return jsonResponse(interactionMessage("Unsupported command. Use /approvals to review metadata proposals."));
+  return jsonResponse(interactionMessage("Unsupported command. Use /approvals, /status, or /attention."));
 });
