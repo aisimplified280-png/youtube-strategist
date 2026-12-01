@@ -483,7 +483,7 @@ def collect_channel_intelligence(
     all_video_ids: list[str],
     scheduled_uploads: list[dict[str, Any]],
     today: date | None = None,
-    history_days: int = 180,
+    history_days: int = 90,
     timezone_name: str = DEFAULT_LOCAL_TIMEZONE,
 ) -> dict[str, Any]:
     """Fetch daily history, derive timing/metadata cohorts, and persist verified evidence."""
@@ -512,6 +512,7 @@ def collect_channel_intelligence(
         "persistence": persistence,
         "scheduled_uploads": scheduled_uploads,
         "scheduled_upload_count": len(scheduled_uploads),
+        "enriched_video_rows": enriched,
         "note": (
             "Upload time is the actual publishedAt timestamp converted to the configured local timezone. "
             "Daily performance comes from YouTube Analytics and is not hourly attribution. "
