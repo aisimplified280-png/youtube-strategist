@@ -181,6 +181,13 @@ def enrich_with_early_performance(
             by_video.setdefault(video_id, []).append(source)
 
     analytics_zone = ZoneInfo(ANALYTICS_TIMEZONE)
+    available_days = []
+    for source in daily_rows or []:
+        try:
+            available_days.append(date.fromisoformat(str(source.get("day") or source.get("metric_date") or "")))
+        except ValueError:
+            continue
+    latest_metric_day = max(available_days) if available_days else None
     result = []
     for source in video_rows or []:
         row = dict(source)
@@ -203,17 +210,27 @@ def enrich_with_early_performance(
             except ValueError:
                 continue
             parsed_rows.append((item_day, item))
-        first7 = [item for item_day, item in parsed_rows if release_day <= item_day < release_day + timedelta(days=7)]
-        first28 = [item for item_day, item in parsed_rows if release_day <= item_day < release_day + timedelta(days=28)]
+        first7_complete = bool(latest_metric_day and latest_metric_day >= release_day + timedelta(days=6))
+        first28_complete = bool(latest_metric_day and latest_metric_day >= release_day + timedelta(days=27))
+        first7 = [
+            item for item_day, item in parsed_rows
+            if release_day <= item_day < release_day + timedelta(days=7)
+        ] if first7_complete else []
+        first28 = [
+            item for item_day, item in parsed_rows
+            if release_day <= item_day < release_day + timedelta(days=28)
+        ] if first28_complete else []
         row.update({
             "analytics_publish_date": release_day.isoformat(),
-            "first_7d_views": _sum_rows(first7, "views"),
-            "first_7d_watch_minutes": _sum_rows(first7, "estimatedMinutesWatched"),
-            "first_7d_subscribers": _sum_rows(first7, "subscribersGained"),
-            "first_7d_average_view_percentage": _weighted_average(first7, "averageViewPercentage"),
-            "first_28d_views": _sum_rows(first28, "views"),
-            "first_28d_watch_minutes": _sum_rows(first28, "estimatedMinutesWatched"),
-            "first_28d_subscribers": _sum_rows(first28, "subscribersGained"),
+            "first_7d_complete": first7_complete,
+            "first_7d_views": _sum_rows(first7, "views") if first7_complete else None,
+            "first_7d_watch_minutes": _sum_rows(first7, "estimatedMinutesWatched") if first7_complete else None,
+            "first_7d_subscribers": _sum_rows(first7, "subscribersGained") if first7_complete else None,
+            "first_7d_average_view_percentage": _weighted_average(first7, "averageViewPercentage") if first7_complete else None,
+            "first_28d_complete": first28_complete,
+            "first_28d_views": _sum_rows(first28, "views") if first28_complete else None,
+            "first_28d_watch_minutes": _sum_rows(first28, "estimatedMinutesWatched") if first28_complete else None,
+            "first_28d_subscribers": _sum_rows(first28, "subscribersGained") if first28_complete else None,
             "daily_history_days": len(rows),
         })
         result.append(row)
