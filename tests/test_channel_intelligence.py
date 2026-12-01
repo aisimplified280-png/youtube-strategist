@@ -95,39 +95,36 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertEqual([item["video_id"] for item in scheduled], ["abcdefghijk"])
         self.assertEqual(scheduled[0]["privacy_status"], "private")
 
-    def test_daily_activity_query_paginates_and_uses_confirmed_video_ids(self):
-        class Request:
-            def __init__(self, payload):
-                self.payload = payload
-            def execute(self):
-                return self.payload
+    def test_reporting_api_daily_report_is_aggregated_by_video_and_day(self):
+        from unittest.mock import patch
 
-        class Reports:
-            def __init__(self):
-                self.calls = []
-            def query(self, **kwargs):
-                self.calls.append(kwargs)
-                if len(self.calls) == 1:
-                    return Request({
-                        "columnHeaders": [{"name": "day"}, {"name": "video"}, {"name": "views"}],
-                        "rows": [["2026-11-01", "abcdefghijk", 10]],
-                        "nextPageToken": "next",
-                    })
-                return Request({
-                    "columnHeaders": [{"name": "day"}, {"name": "video"}, {"name": "views"}],
-                    "rows": [["2026-11-02", "abcdefghijk", 20]],
-                })
-
-        reports = Reports()
-        analytics = MagicMock()
-        analytics.reports.return_value = reports
-        rows = fetch_daily_video_activity(
-            analytics, ["abcdefghijk", "invalid"], date(2026, 11, 1), date(2026, 11, 30)
-        )
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(reports.calls[1]["pageToken"], "next")
-        self.assertEqual(reports.calls[0]["dimensions"], "day,video")
-        self.assertEqual(reports.calls[0]["filters"], "video==abcdefghijk")
+        csv_payload = (
+            "date,video_id,views,watch_time_minutes,average_view_duration_seconds,"
+            "average_view_duration_percentage,likes,comments,shares,subscribers_gained,"
+            "subscribers_lost,live_or_on_demand,subscribed_status,country_code\\n"
+            "2026-11-01,abcdefghijk,10,15,60,40,2,1,0,1,0,ON_DEMAND,SUBSCRIBED,IN\\n"
+            "2026-11-01,abcdefghijk,20,25,90,50,4,2,1,2,0,ON_DEMAND,UNSUBSCRIBED,US\\n"
+        ).encode("utf-8")
+        response = MagicMock()
+        response.content = csv_payload
+        session = MagicMock()
+        session.get.return_value = response
+        with (
+            patch("core.channel_intelligence._get_activity_report_job",
+                  return_value=({"id": "job-1"}, False)),
+            patch("core.channel_intelligence._reporting_items",
+                  return_value=[{"downloadUrl": "https://reports.example/daily.csv"}]),
+            patch("core.channel_intelligence.AuthorizedSession", return_value=session),
+        ):
+            rows = fetch_daily_video_activity(
+                MagicMock(), object(), date(2026, 11, 1), date(2026, 11, 30),
+                video_ids=["abcdefghijk"],
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["views"], 30.0)
+        self.assertEqual(rows[0]["estimatedMinutesWatched"], 40.0)
+        self.assertAlmostEqual(rows[0]["averageViewDuration"], 80.0)
+        self.assertAlmostEqual(rows[0]["averageViewPercentage"], 46.6666667, places=5)
 
     def test_history_persists_deduplicated_daily_metadata_and_schedule_records(self):
         store = MagicMock()
