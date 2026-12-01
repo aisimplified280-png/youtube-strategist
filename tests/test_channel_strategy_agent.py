@@ -13,6 +13,8 @@ from core.channel_strategy_agent import (
     classify_metadata_change, _complete_reach_value, _benchmarkable_video_rows,
     _aggregate_video_analytics_rows, _youtube_analytics_today,
     _extract_gemini_candidate_text, _dict_list, _string_list,
+    DEFAULT_STRATEGY_MODEL, DEFAULT_STRATEGY_FALLBACKS,
+    DEFAULT_GROQ_STRATEGY_MODEL, DEFAULT_GROQ_STRATEGY_FALLBACKS,
 )
 from youtube_analytics_connector import rank_channel_video_opportunities
 
@@ -274,6 +276,147 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         )
         self.assertTrue(all(call.kwargs["stream"] for call in post.call_args_list))
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+
+
+class GeminiGroqFallbackTests(unittest.TestCase):
+    @staticmethod
+    def _gemini_http_error(status_code):
+        response = Mock()
+        response.status_code = status_code
+        response.json.return_value = {
+            "error": {"status": "NOT_FOUND", "message": "configured model unavailable"}
+        }
+        response.text = "configured model unavailable"
+        response.close = Mock()
+        return response
+
+    @staticmethod
+    def _gemini_success(report):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = [
+            "data: " + json.dumps({
+                "candidates": [{"content": {"parts": [{"text": json.dumps(report)}]}}],
+            }),
+            'data: {"candidates":[{"finishReason":"STOP"}]}',
+        ]
+        response.close = Mock()
+        return response
+
+    @staticmethod
+    def _groq_success(report):
+        response = Mock()
+        response.status_code = 200
+        response.iter_lines.return_value = [
+            "data: " + json.dumps({
+                "choices": [{"delta": {"content": json.dumps(report)}, "finish_reason": None}]
+            }),
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ]
+        response.close = Mock()
+        return response
+
+    def setUp(self):
+        self.report = {
+            "executive_summary": "Recovered using the Groq fallback.",
+            "patterns": [],
+            "growth_actions": [],
+            "content_ideas": [],
+            "metadata_candidates": [],
+        }
+
+    def test_gemini_models_are_attempted_in_the_configured_order_before_groq(self):
+        responses = [
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._groq_success(self.report),
+        ]
+        progress = []
+        with (
+            patch.object(strategy_agent.requests, "post", side_effect=responses) as post,
+            patch.object(strategy_agent.time, "sleep"),
+        ):
+            result, model_used = strategy_agent.generate_strategy_report(
+                {}, "gemini-key",
+                model=DEFAULT_STRATEGY_MODEL,
+                fallback_models=list(DEFAULT_STRATEGY_FALLBACKS),
+                groq_api_key="groq-key",
+                groq_model=DEFAULT_GROQ_STRATEGY_MODEL,
+                groq_fallback_models=list(DEFAULT_GROQ_STRATEGY_FALLBACKS),
+                progress_callback=progress.append,
+            )
+
+        expected_gemini_order = [DEFAULT_STRATEGY_MODEL, *DEFAULT_STRATEGY_FALLBACKS]
+        actual_gemini_order = [
+            call.args[0].split("/models/", 1)[1].split(":", 1)[0]
+            for call in post.call_args_list[:4]
+        ]
+        self.assertEqual(actual_gemini_order, expected_gemini_order)
+        self.assertEqual(post.call_count, 5)
+        self.assertEqual(model_used, f"groq:{DEFAULT_GROQ_STRATEGY_MODEL}")
+        self.assertEqual(result["executive_summary"], self.report["executive_summary"])
+
+        groq_payload = post.call_args_list[4].kwargs["json"]
+        self.assertEqual(groq_payload["model"], DEFAULT_GROQ_STRATEGY_MODEL)
+        self.assertEqual(groq_payload["reasoning_effort"], "high")
+        self.assertFalse(groq_payload["include_reasoning"])
+        self.assertEqual(groq_payload["response_format"], {"type": "json_object"})
+        self.assertTrue(groq_payload["stream"])
+        self.assertTrue(any(event.get("provider") == "groq" for event in progress))
+
+    def test_fourth_gemini_model_wins_and_groq_is_not_called(self):
+        responses = [
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_http_error(404),
+            self._gemini_success(self.report),
+        ]
+        with patch.object(strategy_agent.requests, "post", side_effect=responses) as post:
+            result, model_used = strategy_agent.generate_strategy_report(
+                {}, "gemini-key",
+                model=DEFAULT_STRATEGY_MODEL,
+                fallback_models=list(DEFAULT_STRATEGY_FALLBACKS),
+                groq_api_key="groq-key",
+            )
+
+        self.assertEqual(model_used, DEFAULT_STRATEGY_FALLBACKS[-1])
+        self.assertEqual(result["executive_summary"], self.report["executive_summary"])
+        self.assertEqual(post.call_count, 4)
+        self.assertNotIn("groq", post.call_args_list[-1].args[0])
+
+    def test_gemini_authentication_error_does_not_switch_to_groq(self):
+        response = self._gemini_http_error(401)
+        with patch.object(strategy_agent.requests, "post", return_value=response) as post:
+            with self.assertRaisesRegex(RuntimeError, "authentication failed"):
+                strategy_agent.generate_strategy_report(
+                    {}, "bad-gemini-key",
+                    fallback_models=list(DEFAULT_STRATEGY_FALLBACKS),
+                    groq_api_key="groq-key",
+                )
+        post.assert_called_once()
+
+    def test_groq_stream_requires_final_stop_and_discards_reasoning_field(self):
+        response = Mock()
+        response.iter_lines.return_value = [
+            'data: {"choices":[{"delta":{"reasoning":"not shown","content":"{\\"executive_summary\\":"},"finish_reason":null}]}',
+            'data: {"choices":[{"delta":{"content":"\\"ok\\"}"},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ]
+        progress = []
+        text, metadata = strategy_agent._consume_groq_stream(
+            response,
+            progress_callback=progress.append,
+            model=DEFAULT_GROQ_STRATEGY_MODEL,
+            started_at=10.0,
+        )
+        self.assertEqual(text, '{"executive_summary":"ok"}')
+        self.assertEqual(metadata["finish_reason"], "stop")
+        self.assertTrue(all(event.get("provider") == "groq" for event in progress))
+
+
 
 if __name__ == "__main__":
     unittest.main()
