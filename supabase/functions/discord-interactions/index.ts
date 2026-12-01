@@ -4,6 +4,11 @@ const encoder = new TextEncoder();
 const EPHEMERAL = 64;
 const MAX_CLOCK_SKEW_SECONDS = 300;
 
+// Provided by the Supabase Edge Runtime for background work after interaction acknowledgement.
+declare const EdgeRuntime: {
+  waitUntil(promise: Promise<unknown>): void;
+};
+
 function hexToBytes(value: string, expectedHexLength: number): Uint8Array {
   if (value.length !== expectedHexLength || !/^[0-9a-f]+$/i.test(value)) {
     throw new Error("Invalid hexadecimal encoding");
