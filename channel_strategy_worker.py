@@ -1094,7 +1094,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 })
             except Exception as progress_error:
                 # Observability must never break strategy generation or publishing gates.
-                log.warning("Could not persist Gemini stream progress: %s", type(progress_error).__name__)
+                log.warning("Could not persist AI strategy stream progress: %s", type(progress_error).__name__)
 
         try:
             strategy_report, model_used = generate_strategy_report(
