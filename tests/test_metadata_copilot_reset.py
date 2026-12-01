@@ -18,7 +18,7 @@ Verifies all 20 acceptance criteria specified in Section 11 of the reset specifi
 15. Validation enforcement (Title <=100, Desc <=5000, Tags <=500).
 16. Pre-write stale check prevents overwriting modified YouTube metadata.
 17. Post-write verification retry loop.
-18. Fail-safe LLM routing: Gemini-only by default, explicit opt-in for any fallback.
+18. Fail-safe LLM routing: strategist Gemini-first fallback chain; unrelated app tasks remain Gemini-only by default.
 19. Owner-isolated proposal history and owner-only access.
 20. Responsive layout (max-width 880px, min 44px touch targets).
 """
@@ -98,7 +98,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertEqual(ROUTER_FALLBACKS, expected_fallbacks)
         self.assertEqual(list(DEFAULT_STRATEGY_FALLBACKS), expected_fallbacks)
 
-    def test_ai_workflows_use_gemini_without_implicit_fallbacks(self):
+    def test_channel_strategist_workflows_use_explicit_gemini_then_groq_chain(self):
         repository_root = os.path.join(os.path.dirname(__file__), "..")
         strategy_workflows = [
             ".github/workflows/channel-strategy-agent.yml",
@@ -111,9 +111,13 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                     workflow = f.read()
                 self.assertIn('GEMINI_MODEL: "gemini-3.6-flash"', workflow)
                 self.assertIn('AI_PROVIDER: "gemini"', workflow)
-                self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "false"', workflow)
+                self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "true"', workflow)
                 self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', workflow)
-                self.assertNotIn("GEMINI_FALLBACK_MODELS:", workflow)
+                self.assertIn('GEMINI_FALLBACK_MODELS: "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3-flash-preview"', workflow)
+                self.assertIn('GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}', workflow)
+                self.assertIn('GROQ_STRATEGY_MODEL: "openai/gpt-oss-120b"', workflow)
+                self.assertIn('GROQ_STRATEGY_FALLBACK_MODELS: "openai/gpt-oss-20b"', workflow)
+                self.assertIn('STRATEGY_LLM_TIMEOUT_SECONDS: "60"', workflow)
 
         with open(os.path.join(repository_root, ".github/workflows/background-worker.yml"), "r", encoding="utf-8") as f:
             batch_workflow = f.read()
