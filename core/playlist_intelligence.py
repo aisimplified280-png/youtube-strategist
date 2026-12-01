@@ -54,7 +54,9 @@ def _format_label(duration_seconds: int | None, creator_content_type: str | None
     if content_type == "SHORTS":
         return "YouTube Short (Analytics-confirmed)"
     if content_type == "VIDEO_ON_DEMAND":
-        if duration_seconds is not None and duration_seconds > 180:
+        if duration_seconds is None:
+            return "Video on demand (Analytics-confirmed; duration unavailable)"
+        if duration_seconds > 180:
             return "Long-form video (Analytics-confirmed)"
         return "Standard video under 3 minutes (Analytics-confirmed)"
     if content_type == "LIVE_STREAM":
@@ -549,6 +551,13 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
         privacy = str(action.get("privacy_status") or "private").lower()
         if not title or len(title) > 150 or privacy not in PRIVACY_STATES:
             raise ValueError("The new playlist details are invalid.")
+        if any(
+            title.casefold() == str(row.get("title") or "").casefold()
+            for row in snapshot.get("playlists") or []
+        ):
+            raise ValueError("A playlist with this title already exists. Choose a distinct title.")
+        if len(description) > 5000:
+            raise ValueError("The new playlist description exceeds 5,000 characters.")
         created = youtube.playlists().insert(
             part="snippet,status",
             body={
