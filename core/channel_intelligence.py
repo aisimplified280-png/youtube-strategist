@@ -696,21 +696,28 @@ def recommend_schedule_changes(
         if not video_id or not current_utc or current_utc <= minimum_lead:
             continue
 
-        # An unpublished item cannot yet receive Analytics creatorContentType.
-        # Duration >180 sec safely identifies a long-form upload; <=180 sec
-        # remains unconfirmed and is never silently assumed to be a Short.
+        # Duration >180 sec cannot be a Short, but explicit live/story/mixed
+        # classifications remain excluded. Short-duration uploads are eligible
+        # only when YouTube Analytics explicitly confirms creatorContentType=SHORTS.
         duration = video.get("duration_seconds")
-        confirmed_format = (
+        creator_type = str(video.get("creator_content_type") or "UNSPECIFIED").upper()
+        is_standard_video = (
             _number(duration) and duration > 180
             and not video.get("has_live_stream_details", False)
+            and creator_type not in {"SHORTS", "LIVE_STREAM", "STORY", "MIXED"}
             and video.get("format_group") == "Standard videos (>180 sec)"
         )
-        if not confirmed_format:
+        is_confirmed_short = (
+            creator_type == "SHORTS"
+            and _number(duration) and duration <= 180
+            and video.get("format_group") == "Shorts"
+        )
+        if not (is_standard_video or is_confirmed_short):
             continue
 
         current_local = current_utc.astimezone(zone)
         current_window = time_window(current_local.hour)
-        format_group = "Standard videos (>180 sec)"
+        format_group = str(video.get("format_group") or "")
         baseline = next((
             item for item in cohorts
             if item.get("format_group") == format_group
