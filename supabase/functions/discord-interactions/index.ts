@@ -9,11 +9,14 @@ declare const EdgeRuntime: {
   waitUntil(promise: Promise<unknown>): void;
 };
 
-function hexToBytes(value: string, expectedHexLength: number): Uint8Array {
+function hexToBytes(value: string, expectedHexLength: number): Uint8Array<ArrayBuffer> {
   if (value.length !== expectedHexLength || !/^[0-9a-f]+$/i.test(value)) {
     throw new Error("Invalid hexadecimal encoding");
   }
-  return new Uint8Array(value.match(/.{2}/g)!.map((part) => parseInt(part, 16)));
+  const values = value.match(/.{2}/g)!.map((part) => parseInt(part, 16));
+  const bytes = new Uint8Array(new ArrayBuffer(values.length));
+  bytes.set(values);
+  return bytes;
 }
 
 async function verifyDiscordRequest(request: Request, rawBody: string, publicKey: string): Promise<boolean> {
