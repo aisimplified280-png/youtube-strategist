@@ -82,10 +82,12 @@ class RetentionFetchTests(unittest.TestCase):
                 [0.0, 1.0, 0.3, 20, 1, 150],
             ],
         }
+        today = date.today()
+        published_day = today - timedelta(days=15)
         video = {
             "video_id": VIDEO_ID,
             "title": "Retention test",
-            "published_at": "2026-11-15T10:00:00Z",
+            "published_at": f"{published_day.isoformat()}T10:00:00Z",
             "duration_seconds": 600,
         }
         result = fetch_video_retention(
@@ -93,22 +95,23 @@ class RetentionFetchTests(unittest.TestCase):
             video,
             days=28,
             audience_type="ORGANIC",
-            today=date(2026, 12, 1),
+            today=today,
         )
         params = analytics.reports.return_value.query.call_args.kwargs
         self.assertEqual(params["filters"], f"video=={VIDEO_ID};audienceType==ORGANIC")
         self.assertEqual(params["dimensions"], "elapsedVideoTimeRatio")
-        self.assertEqual(params["startDate"], "2026-11-15")
-        self.assertEqual(params["endDate"], "2026-11-30")
+        self.assertEqual(params["startDate"], published_day.isoformat())
+        self.assertEqual(params["endDate"], (today - timedelta(days=1)).isoformat())
         self.assertEqual(result["point_count"], 2)
         self.assertEqual(result["points"][0]["elapsedSeconds"], 0.0)
         self.assertEqual(result["points"][1]["elapsedSeconds"], 300.0)
 
     def test_fetch_rejects_unpublished_video(self):
         analytics = MagicMock()
+        today = date.today()
         video = {
             "video_id": VIDEO_ID,
-            "published_at": "2026-12-02T10:00:00Z",
+            "published_at": f"{(today + timedelta(days=1)).isoformat()}T10:00:00Z",
             "duration_seconds": 600,
         }
         with self.assertRaisesRegex(ValueError, "not been published yet"):
@@ -116,7 +119,7 @@ class RetentionFetchTests(unittest.TestCase):
                 analytics,
                 video,
                 days=28,
-                today=date(2026, 12, 1),
+                today=today,
             )
 
 
