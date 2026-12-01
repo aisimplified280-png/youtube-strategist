@@ -19,14 +19,15 @@ import youtube_dashboard
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 GEMINI_STREAM_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
-# Candidate fallback IDs are retained for explicit owner opt-in only.
-# Normal scheduled runs use one configured model and do not switch implicitly.
+# The scheduled Channel Strategist uses this ordered, explicitly configured chain.
 DEFAULT_STRATEGY_MODEL = "gemini-3.6-flash"
 DEFAULT_STRATEGY_FALLBACKS = (
     "gemini-3.5-flash-lite",
     "gemini-flash-lite-latest",
     "gemini-3-flash-preview",
 )
+DEFAULT_GROQ_STRATEGY_MODEL = "openai/gpt-oss-120b"
+DEFAULT_GROQ_STRATEGY_FALLBACKS = ("openai/gpt-oss-20b",)
 VIDEO_METRICS = (
     "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,"
     "likes,comments,shares,subscribersGained,subscribersLost"
@@ -795,6 +796,169 @@ def _is_gemini_quota_exhaustion(message: str) -> bool:
     ))
 
 
+
+
+def _consume_groq_stream(
+    response,
+    *,
+    progress_callback=None,
+    model: str = "",
+    attempt: int = 1,
+    started_at: Optional[float] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Read Groq chat-completion SSE to a terminal stop; never accept partial JSON."""
+    started_at = started_at if started_at is not None else time.monotonic()
+    chunks: List[str] = []
+    chars_received = 0
+    finish_reason = None
+    usage_metadata: Dict[str, Any] = {}
+    first_chunk_seconds = None
+
+    for raw_line in response.iter_lines(chunk_size=1, decode_unicode=True):
+        if isinstance(raw_line, bytes):
+            raw_line = raw_line.decode("utf-8", errors="replace")
+        line = str(raw_line or "").strip()
+        if not line or line.startswith(":") or not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data:
+            continue
+        if data == "[DONE]":
+            break
+        try:
+            payload = json.loads(data)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Groq streaming response contained an invalid SSE JSON event.") from error
+
+        choices = payload.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if isinstance(piece, list):
+                piece = "".join(
+                    str(part.get("text") or "")
+                    for part in piece if isinstance(part, dict)
+                )
+            if isinstance(piece, str) and piece:
+                if first_chunk_seconds is None:
+                    first_chunk_seconds = round(time.monotonic() - started_at, 3)
+                chunks.append(piece)
+                chars_received += len(piece)
+                if progress_callback:
+                    progress_callback({
+                        "provider": "groq",
+                        "phase": "streaming",
+                        "model": model,
+                        "attempt": attempt,
+                        "max_attempts": 2,
+                        "preview": "".join(chunks)[-2400:],
+                        "chars_received": chars_received,
+                        "first_chunk_seconds": first_chunk_seconds,
+                        "elapsed_seconds": round(time.monotonic() - started_at, 2),
+                    })
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+        if payload.get("usage"):
+            usage_metadata = payload["usage"]
+
+    if not chunks:
+        raise ValueError("Groq stream ended without visible response text.")
+    if finish_reason != "stop":
+        if finish_reason:
+            raise ValueError(f"Groq streaming response finished with {finish_reason}.")
+        raise ValueError("Groq stream ended before a final stop finish reason was received.")
+
+    final_text = "".join(chunks).strip()
+    metadata = {
+        "finish_reason": finish_reason,
+        "usage": usage_metadata,
+        "first_chunk_seconds": first_chunk_seconds,
+        "elapsed_seconds": round(time.monotonic() - started_at, 2),
+    }
+    if progress_callback:
+        progress_callback({
+            "provider": "groq",
+            "phase": "stream_complete",
+            "model": model,
+            "attempt": attempt,
+            "max_attempts": 2,
+            "preview": final_text[-2400:],
+            "chars_received": len(final_text),
+            "first_chunk_seconds": first_chunk_seconds,
+            "elapsed_seconds": metadata["elapsed_seconds"],
+            "finish_reason": finish_reason,
+            "usage": usage_metadata,
+        })
+    return final_text, metadata
+
+
+def _normalize_strategy_report(text: str, opportunities: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Apply the same source-ID and decision sanitization to every provider's response."""
+    report = _clean_json(text)
+    if not isinstance(report, dict):
+        raise ValueError("The strategy response must be a JSON object.")
+    allowed_ids = {
+        str(item.get("video_id")) for item in opportunities
+        if isinstance(item, dict) and item.get("video_id")
+    }
+    clean_candidates = []
+    for item in _dict_list(report.get("metadata_candidates"), 5):
+        if not isinstance(item, dict) or str(item.get("video_id")) not in allowed_ids:
+            continue
+        video_id = str(item["video_id"])
+        confidence = item.get("confidence")
+        confidence_float = None
+        if confidence is not None:
+            try:
+                confidence_float = max(0.0, min(float(confidence), 1.0))
+            except (ValueError, TypeError):
+                confidence_float = None
+
+        raw_decision = item.get("decision")
+        if raw_decision is None:
+            decision = "missing"
+        else:
+            decision = str(raw_decision).strip().lower()
+            if decision not in {"auto_publish", "review", "no_change"}:
+                decision = "invalid"
+
+        diagnosis = str(item.get("diagnosis") or "packaging").strip().lower()
+        risk = str(item.get("risk_classification") or "medium").strip().lower()
+        fields = []
+        raw_fields = item.get("fields_to_modify")
+        if isinstance(raw_fields, list):
+            for raw_field in raw_fields:
+                field_name = str(raw_field).strip().lower()
+                if field_name in {"title", "description", "tags"} and field_name not in fields:
+                    fields.append(field_name)
+
+        clean_candidates.append({
+            "video_id": video_id,
+            "reason": str(item.get("reason") or item.get("rationale") or "")[:1200],
+            "priority": str(item.get("priority") or "medium")[:40],
+            "diagnosis": diagnosis,
+            "fields_to_modify": fields,
+            "proposed_title": str(item.get("proposed_title") or "").strip()[:100],
+            "proposed_description": str(item.get("proposed_description") or "").strip()[:5000],
+            "proposed_tags": _string_list(item.get("proposed_tags"), 30),
+            "proposed_hashtags": _string_list(item.get("proposed_hashtags"), 15),
+            "confidence": confidence_float,
+            "factual_evidence": str(item.get("factual_evidence") or "")[:1200],
+            "risk_classification": risk,
+            "decision": decision,
+            "rationale": str(item.get("rationale") or item.get("reason") or "")[:1200],
+        })
+        if len(clean_candidates) == 5:
+            break
+    report["metadata_candidates"] = clean_candidates
+    report["patterns"] = _dict_list(report.get("patterns"), 8)
+    report["growth_actions"] = _dict_list(report.get("growth_actions"), 8)
+    report["content_ideas"] = _dict_list(report.get("content_ideas"), 5)
+    report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
+    return report
+
+
 def generate_strategy_report(
     snapshot: Dict[str, Any],
     api_key: str,
@@ -806,8 +970,11 @@ def generate_strategy_report(
     learning_feedback: str = "",
     min_confidence_auto_publish: float = 0.85,
     progress_callback=None,
+    groq_api_key: str = "",
+    groq_model: str = DEFAULT_GROQ_STRATEGY_MODEL,
+    groq_fallback_models: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, Any], str]:
-    """Use Gemini as the central decision maker interpreting channel performance evidence."""
+    """Use the ordered Gemini chain first, then Groq only after Gemini exhaustion."""
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured for the channel strategist.")
     opportunities = snapshot.get("opportunities") or []
@@ -932,33 +1099,19 @@ Evidence:
         raise RuntimeError("No valid Gemini strategy model IDs were configured.")
 
     failures = []
-    available_models = _list_available_strategy_models(api_key)
-    if available_models:
-        matched = [candidate for candidate in candidates if candidate in available_models]
-        if matched:
-            skipped = [candidate for candidate in candidates if candidate not in available_models]
-            if skipped:
-                failures.append(
-                    "Skipped models not listed for this API key: " + ", ".join(skipped)
-                )
-            candidates = matched
-        else:
-            failures.append(
-                "The models.list response did not include any configured stable strategy models; "
-                "trying the curated model list directly."
-            )
-
     for candidate in candidates:
-        response = None
         streamed_text = ""
         stream_metadata = {}
         for attempt in range(3):
+            response = None
             attempt_started = time.monotonic()
             if progress_callback:
                 progress_callback({
+                    "provider": "gemini",
                     "phase": "connecting",
                     "model": candidate,
                     "attempt": attempt + 1,
+                    "max_attempts": 3,
                     "preview": "",
                     "chars_received": 0,
                     "elapsed_seconds": 0,
@@ -967,7 +1120,11 @@ Evidence:
                 response = requests.post(
                     GEMINI_STREAM_ENDPOINT.format(model=candidate),
                     params={"alt": "sse"},
-                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json", "Accept": "text/event-stream"},
+                    headers={
+                        "x-goog-api-key": api_key,
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                    },
                     json={
                         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                         "generationConfig": {
@@ -993,16 +1150,16 @@ Evidence:
             except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
                 if response is not None:
                     response.close()
-                # A stream timeout can occur before the first chunk or mid-generation.
-                # Discard that attempt's partial JSON and retry the complete request.
                 streamed_text = ""
                 stream_metadata = {}
                 if attempt < 2:
                     if progress_callback:
                         progress_callback({
+                            "provider": "gemini",
                             "phase": "retrying",
                             "model": candidate,
                             "attempt": attempt + 1,
+                            "max_attempts": 3,
                             "preview": "",
                             "chars_received": 0,
                             "error": type(error).__name__,
@@ -1010,118 +1167,60 @@ Evidence:
                         })
                     time.sleep(2 ** attempt)
                     continue
-                failures.append(
-                    f"{candidate}: {type(error).__name__} after {attempt + 1} attempts"
-                )
+                failures.append(f"Gemini {candidate}: {type(error).__name__} after 3 attempts")
                 break
             except ValueError as error:
                 if response is not None:
                     response.close()
-                failures.append(f"{candidate}: invalid streaming response ({str(error)[:300]})")
+                failures.append(f"Gemini {candidate}: invalid stream ({str(error)[:300]})")
                 break
             except requests.RequestException as error:
                 if response is not None:
                     response.close()
-                failures.append(f"{candidate}: non-retryable {type(error).__name__}")
+                failures.append(f"Gemini {candidate}: request error {type(error).__name__}")
                 break
 
             if response is not None and response.status_code >= 400:
-                error_text = _gemini_error_message(response)
                 status_code = response.status_code
+                error_text = _gemini_error_message(response)
                 response.close()
 
                 if status_code == 401:
                     raise RuntimeError(
                         "Gemini API authentication failed (HTTP 401). Check the GEMINI_API_KEY secret."
                     )
-                if status_code == 403 and any(
-                    phrase in error_text.casefold()
-                    for phrase in ("project has been denied access", "project is denied", "permission denied")
-                ):
+                if status_code == 403:
                     raise RuntimeError(
-                        "Gemini API access is denied for this Google Cloud project (HTTP 403). "
-                        "Check AI Studio project access and API billing/permissions."
+                        "Gemini API access was denied (HTTP 403). Check AI Studio project access and API permissions. "
+                        + error_text[:300]
+                    )
+                if status_code == 400:
+                    raise RuntimeError(
+                        "Gemini rejected the strategy request (HTTP 400); this is not a provider-outage fallback. "
+                        + error_text[:300]
                     )
 
-                if status_code == 503 and attempt < 2:
+                retryable = status_code in {408, 500, 502, 503, 504}
+                rate_limited = status_code == 429 and not _is_gemini_quota_exhaustion(error_text)
+                if (retryable or rate_limited) and attempt < 2:
                     time.sleep(1 * (2 ** attempt))
                     continue
 
-                if status_code == 429 and not _is_gemini_quota_exhaustion(error_text) and attempt < 1:
-                    time.sleep(1)
-                    continue
-
-                failures.append(f"{candidate}: HTTP {status_code} ({error_text})")
+                failures.append(f"Gemini {candidate}: HTTP {status_code} ({error_text})")
                 break
 
         if not streamed_text:
             continue
 
         try:
-            text = streamed_text
-            report = _clean_json(text)
-            allowed_ids = {
-                str(item.get("video_id")) for item in opportunities if item.get("video_id")
-            }
-            clean_candidates = []
-            for item in _dict_list(report.get("metadata_candidates"), 5):
-                if not isinstance(item, dict) or str(item.get("video_id")) not in allowed_ids:
-                    continue
-                v_id = str(item["video_id"])
-                conf = item.get("confidence")
-                conf_float = None
-                if conf is not None:
-                    try:
-                        conf_float = float(conf)
-                        conf_float = max(0.0, min(conf_float, 1.0))
-                    except (ValueError, TypeError):
-                        conf_float = None
-
-                raw_dec = item.get("decision")
-                if raw_dec is None:
-                    dec = "missing"
-                else:
-                    dec = str(raw_dec).strip().lower()
-                    if dec not in {"auto_publish", "review", "no_change"}:
-                        dec = "invalid"
-
-                diag = str(item.get("diagnosis") or "packaging").strip().lower()
-                risk = str(item.get("risk_classification") or "medium").strip().lower()
-                raw_fields = item.get("fields_to_modify")
-                fields = []
-                if isinstance(raw_fields, list):
-                    for raw_field in raw_fields:
-                        field_name = str(raw_field).strip().lower()
-                        if field_name in {"title", "description", "tags"} and field_name not in fields:
-                            fields.append(field_name)
-
-                clean_candidates.append({
-                    "video_id": v_id,
-                    "reason": str(item.get("reason") or item.get("rationale") or "")[:1200],
-                    "priority": str(item.get("priority") or "medium")[:40],
-                    "diagnosis": diag,
-                    "fields_to_modify": fields,
-                    "proposed_title": str(item.get("proposed_title") or "").strip()[:100],
-                    "proposed_description": str(item.get("proposed_description") or "").strip()[:5000],
-                    "proposed_tags": _string_list(item.get("proposed_tags"), 30),
-                    "proposed_hashtags": _string_list(item.get("proposed_hashtags"), 15),
-                    "confidence": conf_float,
-                    "factual_evidence": str(item.get("factual_evidence") or "")[:1200],
-                    "risk_classification": risk,
-                    "decision": dec,
-                    "rationale": str(item.get("rationale") or item.get("reason") or "")[:1200],
-                })
-                if len(clean_candidates) == 5:
-                    break
-            report["metadata_candidates"] = clean_candidates
-            report["patterns"] = _dict_list(report.get("patterns"), 8)
-            report["growth_actions"] = _dict_list(report.get("growth_actions"), 8)
-            report["content_ideas"] = _dict_list(report.get("content_ideas"), 5)
-            report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
+            report = _normalize_strategy_report(streamed_text, opportunities)
             if progress_callback:
                 progress_callback({
-                    "phase": "validated", "model": candidate,
-                    "preview": text[-2400:], "chars_received": len(text),
+                    "provider": "gemini",
+                    "phase": "validated",
+                    "model": candidate,
+                    "preview": streamed_text[-2400:],
+                    "chars_received": len(streamed_text),
                     "elapsed_seconds": stream_metadata.get("elapsed_seconds"),
                     "first_chunk_seconds": stream_metadata.get("first_chunk_seconds"),
                     "finish_reason": stream_metadata.get("finish_reason"),
@@ -1129,11 +1228,156 @@ Evidence:
                 })
             return report, candidate
         except (ValueError, KeyError, IndexError, TypeError) as error:
-            failures.append(f"{candidate}: invalid structured response ({type(error).__name__}: {str(error)[:300]})")
+            failures.append(
+                f"Gemini {candidate}: invalid structured response "
+                f"({type(error).__name__}: {str(error)[:300]})"
+            )
+
+    # Cross-provider fallback is deliberately local to this strategy pipeline.
+    # It is not enabled in the shared LLM router and cannot affect other app tasks.
+    if not groq_api_key:
+        raise RuntimeError(
+            "Gemini strategy analysis failed after exhausting the configured Gemini model chain. "
+            "Groq fallback was not run because GROQ_API_KEY is not configured. "
+            + "; ".join(failures)
+        )
+
+    groq_models = []
+    for candidate in [groq_model or DEFAULT_GROQ_STRATEGY_MODEL, *(
+        groq_fallback_models if groq_fallback_models is not None
+        else DEFAULT_GROQ_STRATEGY_FALLBACKS
+    )]:
+        candidate = str(candidate or "").strip()
+        if candidate and re.fullmatch(r"[A-Za-z0-9._/-]+", candidate) and candidate not in groq_models:
+            groq_models.append(candidate)
+
+    groq_failures = []
+    for candidate in groq_models:
+        streamed_text = ""
+        stream_metadata = {}
+        for attempt in range(2):
+            response = None
+            attempt_started = time.monotonic()
+            if progress_callback:
+                progress_callback({
+                    "provider": "groq",
+                    "phase": "connecting",
+                    "model": candidate,
+                    "attempt": attempt + 1,
+                    "max_attempts": 2,
+                    "preview": "",
+                    "chars_received": 0,
+                    "elapsed_seconds": 0,
+                })
+            try:
+                response = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {groq_api_key.strip()}",
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                    },
+                    json={
+                        "model": candidate,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "stream": True,
+                        "max_completion_tokens": 8000,
+                        "reasoning_effort": "high",
+                        "include_reasoning": False,
+                        "response_format": {"type": "json_object"},
+                    },
+                    stream=True,
+                    timeout=(15, timeout_seconds),
+                )
+                if response.status_code < 400:
+                    streamed_text, stream_metadata = _consume_groq_stream(
+                        response,
+                        progress_callback=progress_callback,
+                        model=candidate,
+                        attempt=attempt + 1,
+                        started_at=attempt_started,
+                    )
+                    response.close()
+                    break
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
+                if response is not None:
+                    response.close()
+                streamed_text = ""
+                stream_metadata = {}
+                if attempt < 1:
+                    if progress_callback:
+                        progress_callback({
+                            "provider": "groq",
+                            "phase": "retrying",
+                            "model": candidate,
+                            "attempt": attempt + 1,
+                            "max_attempts": 2,
+                            "preview": "",
+                            "chars_received": 0,
+                            "error": type(error).__name__,
+                            "elapsed_seconds": round(time.monotonic() - attempt_started, 2),
+                        })
+                    time.sleep(1)
+                    continue
+                groq_failures.append(f"Groq {candidate}: {type(error).__name__} after 2 attempts")
+                break
+            except ValueError as error:
+                if response is not None:
+                    response.close()
+                groq_failures.append(f"Groq {candidate}: invalid stream ({str(error)[:300]})")
+                break
+            except requests.RequestException as error:
+                if response is not None:
+                    response.close()
+                groq_failures.append(f"Groq {candidate}: request error {type(error).__name__}")
+                break
+
+            if response is not None and response.status_code >= 400:
+                status_code = response.status_code
+                error_text = str(getattr(response, "text", "") or "")[:500]
+                response.close()
+                if status_code in {400, 401, 403}:
+                    raise RuntimeError(
+                        f"Groq strategy fallback rejected the request (HTTP {status_code}); "
+                        "check GROQ_API_KEY, model access and request compatibility. "
+                        + error_text
+                    )
+                retryable = status_code in {408, 429, 500, 502, 503, 504}
+                if retryable and attempt < 1:
+                    time.sleep(1)
+                    continue
+                groq_failures.append(f"Groq {candidate}: HTTP {status_code} ({error_text})")
+                break
+
+        if not streamed_text:
+            continue
+
+        try:
+            report = _normalize_strategy_report(streamed_text, opportunities)
+            if progress_callback:
+                progress_callback({
+                    "provider": "groq",
+                    "phase": "validated",
+                    "model": candidate,
+                    "preview": streamed_text[-2400:],
+                    "chars_received": len(streamed_text),
+                    "elapsed_seconds": stream_metadata.get("elapsed_seconds"),
+                    "first_chunk_seconds": stream_metadata.get("first_chunk_seconds"),
+                    "finish_reason": stream_metadata.get("finish_reason"),
+                    "usage": stream_metadata.get("usage") or {},
+                })
+            return report, f"groq:{candidate}"
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            groq_failures.append(
+                f"Groq {candidate}: invalid structured response "
+                f"({type(error).__name__}: {str(error)[:300]})"
+            )
 
     raise RuntimeError(
-        "Gemini strategy analysis failed after trying the available stable models: "
-        + "; ".join(failures)
+        "All configured Gemini models and Groq strategy fallbacks failed. "
+        "Deterministic channel analytics were retained; no partial model output was accepted. "
+        + "Gemini: " + "; ".join(failures)
+        + " | Groq: " + "; ".join(groq_failures)
     )
 
 
