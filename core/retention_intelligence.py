@@ -71,7 +71,7 @@ def build_retention_query(
         "dimensions": "elapsedVideoTimeRatio",
         "metrics": RETENTION_METRICS,
         "filters": filters,
-        "maxResults": 500,
+        "maxResults": 200,
     }
 
 
