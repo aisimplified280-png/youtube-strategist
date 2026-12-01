@@ -157,7 +157,7 @@ def _resolve_owner_key(base_url: str, service_key: str) -> str:
     return keys[0]
 
 
-def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tuple[list[dict], list[dict], list[dict]]:
+def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     now = datetime.now(timezone.utc)
     seven_days_ago = (now - timedelta(days=7)).isoformat()
     thirty_days_ago = (now - timedelta(days=30)).isoformat()
@@ -205,7 +205,7 @@ def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tup
     metadata_failures = [
         row for row in metadata_rows
         if row.get("status") in {"failed", "stale", "verification_unavailable"}
-        and (str(row.get("updated_at") or "") >= thirty_days_ago)
+        and str(row.get("updated_at") or "") >= thirty_days_ago
     ]
     comment_failures = [
         row for row in comment_rows
@@ -215,7 +215,7 @@ def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tup
         row for row in comment_rows
         if row.get("status") == "pending_review"
     ]
-    return metadata_pending, comment_pending, metadata_failures + comment_failures
+    return metadata_pending, comment_pending, metadata_failures, comment_failures
 
 
 def _mark_notified(
@@ -305,7 +305,9 @@ def main() -> int:
 
     try:
         owner_key = _resolve_owner_key(base_url, service_key)
-        metadata_pending, comment_pending, failures = _load_attention_rows(base_url, service_key, owner_key)
+        metadata_pending, comment_pending, metadata_failures, comment_failures = _load_attention_rows(
+            base_url, service_key, owner_key
+        )
         _send_group(
             metadata_pending,
             "metadata_editor_audits",
@@ -318,27 +320,21 @@ def main() -> int:
             build_comment_drafts_message(comment_pending, app_url),
             base_url, service_key, owner_key, webhook_url,
         )
-        # Failures may come from either table; mark each in its own owner-scoped table.
-        metadata_failures = [
-            row for row in failures
-            if row.get("status") in {"failed", "stale", "verification_unavailable"}
-        ]
-        comment_failures = [
-            row for row in failures
-            if row.get("status") in {"held_for_review", "likely_spam"}
-            or row.get("table") == "comment_reply_drafts"
-        ]
+        failures = metadata_failures + comment_failures
         if failures:
             send_discord_message(build_failure_message(failures, app_url), webhook_url=webhook_url)
-            for row in failures:
-                table = "comment_reply_drafts" if row in comment_failures else "metadata_editor_audits"
-                try:
-                    _mark_notified(base_url, service_key, table, owner_key, row)
-                except Exception:
-                    log.exception("Could not save failure notification marker for %s.", row.get("id"))
+            for table, rows in (
+                ("metadata_editor_audits", metadata_failures),
+                ("comment_reply_drafts", comment_failures),
+            ):
+                for row in rows:
+                    try:
+                        _mark_notified(base_url, service_key, table, owner_key, row)
+                    except Exception:
+                        log.exception("Could not save failure notification marker for %s.", row.get("id"))
         log.info(
-            "Discord owner attention: %s metadata drafts, %s comment drafts, %s failures.",
-            len(metadata_pending), len(comment_pending), len(failures),
+            "Discord owner attention: %s metadata drafts, %s comment drafts, %s metadata issues, %s comment issues.",
+            len(metadata_pending), len(comment_pending), len(metadata_failures), len(comment_failures),
         )
     except Exception:
         # Notifications never change worker publishing success/failure.
