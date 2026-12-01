@@ -427,19 +427,19 @@ def render_app():
             cache_token = (getattr(yt_creds, "token", None), str(getattr(yt_creds, "expiry", None)))
             if cache.get("credential_fingerprint") == cache_token and cache.get("youtube") is not None:
                 youtube = cache["youtube"]
-                analytics = cache.get("analytics") if active_workspace_hint == "Metadata Copilot" else None
+                analytics = cache.get("analytics") if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"} else None
             else:
                 youtube = build("youtube", "v3", credentials=yt_creds, cache_discovery=False)
                 analytics = (
                     build("youtubeAnalytics", "v2", credentials=yt_creds, cache_discovery=False)
-                    if active_workspace_hint == "Metadata Copilot" else None
+                    if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"} else None
                 )
                 st.session_state["_youtube_api_client_cache"] = {
                     "credential_fingerprint": cache_token,
                     "youtube": youtube,
                     "analytics": analytics,
                 }
-            if active_workspace_hint == "Metadata Copilot" and analytics is None:
+            if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence"} and analytics is None:
                 analytics = build("youtubeAnalytics", "v2", credentials=yt_creds, cache_discovery=False)
                 st.session_state["_youtube_api_client_cache"]["analytics"] = analytics
         except Exception:
@@ -521,7 +521,7 @@ def render_app():
     elif active_workspace == "Channel Strategist":
         render_strategy_activity(persistent_store, youtube=youtube)
     elif active_workspace == "Playlist Intelligence":
-        render_playlist_intelligence(youtube, secrets)
+        render_playlist_intelligence(youtube, secrets, analytics=analytics)
 
 
 def main():
