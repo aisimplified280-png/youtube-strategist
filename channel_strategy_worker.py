@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -1022,6 +1023,45 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         strategy_report = {}
         model_used = "deterministic"
         analysis_error = None
+        progress_state = {"last_write": 0.0, "last_phase": None, "last_chars": 0}
+
+        def persist_gemini_progress(event: dict):
+            # Stream chunks are frequent; persist at a bounded cadence while always
+            # writing phase changes and terminal states for the live Streamlit view.
+            try:
+                phase = str(event.get("phase") or "working")
+                now = time.monotonic()
+                chars = int(event.get("chars_received") or 0)
+                phase_changed = phase != progress_state["last_phase"]
+                terminal = phase in {"stream_complete", "validated", "failed"}
+                if (
+                    not phase_changed and not terminal
+                    and now - progress_state["last_write"] < 1.25
+                    and chars - progress_state["last_chars"] < 500
+                ):
+                    return
+                safe_progress = {
+                    key: event.get(key)
+                    for key in (
+                        "phase", "model", "attempt", "preview", "chars_received",
+                        "first_chunk_seconds", "elapsed_seconds", "finish_reason", "usage", "error",
+                    )
+                    if key in event
+                }
+                store.update_strategy_run(run_id, owner_key, {
+                    "gemini_progress": safe_progress,
+                    "model_name": f"gemini:{event.get('model') or model}",
+                    "updated_at": _utc_now(),
+                })
+                progress_state.update({
+                    "last_write": now,
+                    "last_phase": phase,
+                    "last_chars": chars,
+                })
+            except Exception as progress_error:
+                # Observability must never break strategy generation or publishing gates.
+                log.warning("Could not persist Gemini stream progress: %s", type(progress_error).__name__)
+
         try:
             strategy_report, model_used = generate_strategy_report(
                 snapshot, gemini_key,
@@ -1030,6 +1070,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 cadence=cadence,
                 learning_feedback=learning_feedback,
                 min_confidence_auto_publish=float(settings.get("min_confidence_auto_publish", 0.85)),
+                progress_callback=persist_gemini_progress,
             )
         except Exception as error:
             analysis_error = f"{type(error).__name__}: {str(error)[:1200]}"
