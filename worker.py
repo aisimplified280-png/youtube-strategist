@@ -148,7 +148,7 @@ def process_one_job(store, cipher, groq_key, gemini_key):
             },
             "gemini": {
                 "api_key": gemini_key,
-                "batch_model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+                "batch_model": os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
                 "batch_fallback_models": [
                     m.strip()
                     for m in os.getenv(
