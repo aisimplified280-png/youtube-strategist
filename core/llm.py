@@ -457,9 +457,10 @@ class LLMRouter:
                             reasoning_effort=str(self.generation.get("reasoning_effort", "low")),
                             json_mode=bool(self.generation.get("json_mode", False)),
                         )
+                    # When usage metadata is missing, settle(None) charges the
+                    # full reservation. Never infer a refund from visible text,
+                    # because hidden reasoning tokens may not be present there.
                     actual_tokens = _actual_token_count(getattr(completion, "usage", None))
-                    if actual_tokens is None:
-                        actual_tokens = max(1, math.ceil((len(prompt) + len(str(completion))) / 3.5))
                     self.usage_budget.settle(reservation, actual_tokens)
                     _record_ai_usage(
                         self.task, provider_name, model, "success", started,
