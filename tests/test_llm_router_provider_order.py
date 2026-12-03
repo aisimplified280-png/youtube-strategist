@@ -38,7 +38,7 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
 
     def test_cross_provider_fallback_can_be_disabled_by_owner_policy(self):
         router = LLMRouter({
-            "ai": {"provider": "gemini", "allow_cross_provider_fallback": False},
+            "ai": {"provider": "gemini", "allow_model_fallbacks": False, "allow_cross_provider_fallback": False},
             "groq": {"api_key": "groq-key", "model": "groq-primary"},
             "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
         })
