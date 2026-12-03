@@ -547,7 +547,7 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
     ))
     if tag_search_intent:
         inferred_scope.add("tags")
-    if search_intent or full_review:
+    if full_review or (search_intent and not explicitly_changing):
         inferred_scope.update({"title", "description", "tags"})
     else:
         if re.search(
