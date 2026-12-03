@@ -14,6 +14,7 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 
 import youtube_analytics_connector as connector
+from core.youtube_reporting_cache import find_active_reporting_job
 
 CORE_METRICS = (
     "views",
@@ -150,21 +151,9 @@ def _reporting_list_pages(resource, item_key, **parameters):
 
 
 def _get_reach_report_job(reporting):
-    jobs = _reporting_list_pages(reporting.jobs(), "jobs")
-    current_time = datetime.now(timezone.utc)
-    for job in jobs:
-        if job.get("reportTypeId") != REACH_REPORT_TYPE_ID:
-            continue
-        expire_time = job.get("expireTime")
-        if expire_time:
-            try:
-                expires_at = datetime.fromisoformat(
-                    expire_time.replace("Z", "+00:00")
-                )
-            except ValueError:
-                continue
-            if expires_at <= current_time:
-                continue
+    """Find or create the thumbnail-reach job through shared cached discovery."""
+    job = find_active_reporting_job(reporting, REACH_REPORT_TYPE_ID)
+    if job:
         return job, False
 
     report_types = _reporting_list_pages(
