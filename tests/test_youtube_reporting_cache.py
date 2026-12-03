@@ -56,7 +56,7 @@ class ReportingJobCacheTests(unittest.TestCase):
         self.assertEqual(activity["id"], "activity-job")
         self.assertEqual(reach["id"], "reach-job")
         self.assertEqual(len(reporting.calls), 1)
-        self.assertEqual(reporting.calls[0]["maxResults"], 50)
+        self.assertEqual(reporting.calls[0]["pageSize"], 50)
 
     def test_expired_job_is_not_returned(self):
         reporting = FakeReporting([{
