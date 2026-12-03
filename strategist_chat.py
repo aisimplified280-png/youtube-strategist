@@ -2344,6 +2344,7 @@ def _render_current_suggestions_popover(context, batch_active: bool = False) -> 
                     width="stretch",
                 ):
                     proposal["proposed"]["title"] = angle["title"]
+                    proposal["revision"] = int(proposal.get("revision") or 0) + 1
                     st.session_state.pop("strategist_chat_digest", None)
                     st.rerun()
 
@@ -2605,6 +2606,7 @@ def render_copilot_chat(
                     with ang_cols[a_idx]:
                         if st.button(f"{ang['label']}\n{ang['title'][:45]}...", key=f"btn_ang_{a_idx}", use_container_width=True):
                             proposal["proposed"]["title"] = ang["title"]
+                            proposal["revision"] = int(proposal.get("revision") or 0) + 1
                             st.session_state.pop("strategist_chat_digest", None)
                             st.session_state.pop("copilot_approval_digest", None)
                             st.rerun()
