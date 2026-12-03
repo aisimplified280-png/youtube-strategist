@@ -283,6 +283,63 @@ class PlaylistPlanTests(unittest.TestCase):
         self.assertEqual(len(plan["actions"]), 1)
         self.assertEqual(plan["actions"][0]["video_ids"], [VIDEO_B])
 
+    def test_remove_plan_skips_entries_already_absent_from_selected_playlist(self):
+        plan = validate_recommendation_plan({
+            "summary": "Remove an obsolete entry",
+            "actions": [{
+                "action": "remove_from_playlist",
+                "playlist_id": PLAYLIST_TARGET,
+                "video_ids": [VIDEO_C],
+                "reason": "The selected entry is already absent.",
+            }],
+        }, snapshot())
+        self.assertEqual(plan["actions"], [])
+
+    def test_partial_remove_keeps_present_entries_and_reports_absent_ones(self):
+        current = snapshot()
+        current["playlist_items"][PLAYLIST_TARGET] = [{
+            "playlist_item_id": "item-target-a",
+            "playlist_id": PLAYLIST_TARGET,
+            "video_id": VIDEO_A,
+            "position": 0,
+        }]
+        plan = validate_recommendation_plan({
+            "summary": "Remove selected entries",
+            "actions": [{
+                "action": "remove_from_playlist",
+                "playlist_id": PLAYLIST_TARGET,
+                "video_ids": [VIDEO_A, VIDEO_B],
+            }],
+        }, current)
+        self.assertEqual(len(plan["actions"]), 1)
+        self.assertEqual(plan["actions"][0]["video_ids"], [VIDEO_A])
+        self.assertEqual(plan["actions"][0]["already_absent_video_ids"], [VIDEO_B])
+
+    def test_remove_executor_does_not_claim_or_send_delete_for_absent_video(self):
+        youtube = FakeYoutube()
+        result = apply_playlist_action(youtube, {
+            "action": "remove_from_playlist",
+            "playlist_id": PLAYLIST_TARGET,
+            "video_ids": [VIDEO_C],
+        }, snapshot())
+        self.assertEqual(result["removed_video_ids"], [])
+        self.assertEqual(result["already_absent_video_ids"], [VIDEO_C])
+        self.assertFalse(any(event[0] == "delete" for event in youtube.events))
+
+    def test_remove_executor_deletes_and_verifies_only_present_playlist_entry(self):
+        youtube = FakeYoutube()
+        result = apply_playlist_action(youtube, {
+            "action": "remove_from_playlist",
+            "playlist_id": PLAYLIST_SOURCE,
+            "video_ids": [VIDEO_A, VIDEO_C],
+        }, snapshot())
+        self.assertEqual(result["removed_video_ids"], [VIDEO_A])
+        self.assertEqual(result["already_absent_video_ids"], [VIDEO_C])
+        self.assertEqual(
+            [event for event in youtube.events if event[0] == "delete"],
+            [("delete", "item-a")],
+        )
+
     def test_new_playlist_requires_at_least_three_videos(self):
         with self.assertRaisesRegex(ValueError, "at least three"):
             validate_recommendation_plan({
