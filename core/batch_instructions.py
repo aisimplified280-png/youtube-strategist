@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from core.llm import resolve_ai_profile
+from core.llm import LLMError, LLMRouter, resolve_ai_profile
 import youtube_analytics_connector as connector
 from core.batch_metadata import VIDEO_ID_RE, parse_tags_cell, parse_video_reference
 
@@ -553,6 +553,7 @@ def _interpret_batch_instructions_with_ai(
     gemini_model: Optional[str] = None,
     gemini_fallback_models: Optional[List[str]] = None,
     routing_profile: Optional[Dict[str, Any]] = None,
+    runtime_config: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Interpret instructions using the configured provider; never switch silently."""
 
@@ -603,51 +604,86 @@ Parsing rules:
 10. Return a complete plan for every referenced video.
 """
 
-    if routing_profile is None:
-        # Direct callers still default to Gemini. Supplying a Groq key alone
-        # must never switch the selected provider.
-        routing_profile = resolve_ai_profile({
+    if runtime_config is None:
+        # Compatibility for direct callers and tests. Preserve explicit routing
+        # policy while using the same application-wide gateway as every other task.
+        runtime_config = {
             "ai": {
-                "provider": "gemini",
-                "allow_model_fallbacks": False,
-                "allow_cross_provider_fallback": False,
+                "provider": (routing_profile or {}).get("provider", "gemini"),
+                "allow_model_fallbacks": (routing_profile or {}).get("allow_model_fallbacks", True),
+                "allow_cross_provider_fallback": (routing_profile or {}).get("allow_cross_provider_fallback", False),
             },
             "gemini": {
-                "api_key": gemini_key or "",
-                "batch_model": gemini_model or DEFAULT_BATCH_GEMINI_MODEL,
-                "batch_fallback_models": gemini_fallback_models or [],
+                "api_key": (routing_profile or {}).get("gemini_key") or gemini_key or "",
+                "batch_model": (routing_profile or {}).get("gemini_model") or gemini_model or DEFAULT_BATCH_GEMINI_MODEL,
+                "batch_fallback_models": (routing_profile or {}).get("gemini_fallbacks") or gemini_fallback_models or [],
             },
-            "groq": {"api_key": groq_key or "", "model": groq_model or DEFAULT_GROQ_MODEL},
-        }, task="batch_parser")
+            "groq": {
+                "api_key": (routing_profile or {}).get("groq_key") or groq_key or "",
+                "model": (routing_profile or {}).get("groq_model") or groq_model or DEFAULT_GROQ_MODEL,
+                "fallback_models": (routing_profile or {}).get("groq_fallbacks") or [],
+            },
+        }
+    else:
+        runtime_config = dict(runtime_config)
+        runtime_config.setdefault("ai", {})
+        runtime_config["ai"] = {
+            **dict(runtime_config.get("ai") or {}),
+            "provider": (routing_profile or {}).get("provider", "gemini"),
+            "allow_model_fallbacks": (routing_profile or {}).get("allow_model_fallbacks", True),
+            "allow_cross_provider_fallback": (routing_profile or {}).get("allow_cross_provider_fallback", False),
+        }
+        runtime_config.setdefault("gemini", {})
+        runtime_config.setdefault("groq", {})
+        if routing_profile:
+            runtime_config["gemini"] = {
+                **dict(runtime_config.get("gemini") or {}),
+                "api_key": routing_profile.get("gemini_key") or gemini_key or "",
+                "batch_model": routing_profile.get("gemini_model") or gemini_model or DEFAULT_BATCH_GEMINI_MODEL,
+                "batch_fallback_models": routing_profile.get("gemini_fallbacks") or gemini_fallback_models or [],
+            }
+            runtime_config["groq"] = {
+                **dict(runtime_config.get("groq") or {}),
+                "api_key": routing_profile.get("groq_key") or groq_key or "",
+                "model": routing_profile.get("groq_model") or groq_model or DEFAULT_GROQ_MODEL,
+                "fallback_models": routing_profile.get("groq_fallbacks") or [],
+            }
 
-    provider_order = [routing_profile["provider"]]
-    if routing_profile.get("allow_cross_provider_fallback"):
-        provider_order.append("groq" if provider_order[0] == "gemini" else "gemini")
-    failures = []
-    for provider_name in provider_order:
+    try:
+        router = LLMRouter(runtime_config, task="batch_parser")
+    except Exception as error:
+        log.warning("Could not initialize shared AI router for batch parsing: %s", type(error).__name__)
+        return None
+
+    # The router accounts for token usage, applies model/provider fallbacks and
+    # never retries a non-recoverable authentication or request-shape error.
+    for attempt in range(2):
         try:
-            if provider_name == "gemini":
-                if not routing_profile.get("gemini_key"):
-                    failures.append("Gemini: no API key configured")
-                    continue
-                return _call_gemini_json(
-                    routing_profile["gemini_key"],
-                    routing_profile["gemini_model"],
-                    prompt,
-                    routing_profile.get("gemini_fallbacks") or [],
+            raw, _provider, _model = router.generate(prompt)
+            cleaned = str(raw or "").strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I)
+            first, last = cleaned.find("{"), cleaned.rfind("}")
+            if first < 0 or last <= first:
+                raise ValueError("No JSON object found in the batch parser response.")
+            parsed = json.loads(cleaned[first:last + 1])
+            if not isinstance(parsed, dict):
+                raise ValueError("Batch parser response must be a JSON object.")
+            return parsed
+        except LLMError as error:
+            log.warning("Shared AI routing failed for batch parser: %s", str(error)[:400])
+            return None
+        except (ValueError, TypeError) as error:
+            if attempt == 0:
+                prompt = (
+                    prompt
+                    + "\n\nReturn valid JSON only. Repair the previous response without changing "
+                    + "the user's exact titles, descriptions, tags, or intent. Previous response:\n"
+                    + str(raw)[:2500]
                 )
-            if not routing_profile.get("groq_key"):
-                failures.append("Groq: no API key configured")
                 continue
-            return _call_groq_json(
-                routing_profile["groq_key"],
-                routing_profile["groq_model"],
-                prompt,
-            )
-        except Exception as error:
-            failures.append(f"{provider_name}: {type(error).__name__}")
-            if not routing_profile.get("allow_cross_provider_fallback"):
-                break
+            log.warning("Batch parser structured output remained invalid after repair: %s", type(error).__name__)
+            return None
     return None
 
 
@@ -753,7 +789,15 @@ def parse_batch_instructions(
         "ai": dict(secrets.get("ai") or {}) if isinstance(secrets, Mapping) else {},
         "gemini": dict((secrets.get("gemini") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("gemini"), Mapping) else {}),
         "groq": dict((secrets.get("groq") or secrets.get("chatgroq") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("groq") or secrets.get("chatgroq") or {}, Mapping) else {}),
+        "supabase": dict((secrets.get("supabase") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("supabase"), Mapping) else {}),
     }
+    if isinstance(secrets, Mapping):
+        for secret_key in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "AI_USAGE_BUDGET_ENABLED",
+                           "AI_USAGE_BUDGET_FAIL_CLOSED", "AI_DAILY_BUDGET_GEMINI_REQUESTS",
+                           "AI_DAILY_BUDGET_GEMINI_TOKENS", "AI_DAILY_BUDGET_GROQ_REQUESTS",
+                           "AI_DAILY_BUDGET_GROQ_TOKENS", "AI_USAGE_BUDGET_TIMEZONE"):
+            if secrets.get(secret_key) is not None:
+                route_config[secret_key] = secrets.get(secret_key)
     if gemini_key:
         route_config["gemini"]["api_key"] = gemini_key
     if gemini_model:
@@ -790,6 +834,7 @@ def parse_batch_instructions(
                 routing_profile.get("gemini_fallbacks", []) if routing_profile else []
             ),
             routing_profile=routing_profile,
+            runtime_config=route_config,
         )
         if candidate_plan:
             is_valid, _ = validate_batch_instructions_schema(candidate_plan)
