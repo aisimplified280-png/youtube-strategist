@@ -8,6 +8,7 @@ strict JSON schema validation, and deterministic reference reconciliation.
 
 import copy
 import json
+import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from collections.abc import Mapping
@@ -18,6 +19,9 @@ import requests
 from core.llm import LLMError, LLMRouter, resolve_ai_profile
 import youtube_analytics_connector as connector
 from core.batch_metadata import VIDEO_ID_RE, parse_tags_cell, parse_video_reference
+
+
+log = logging.getLogger("youtube-batch-instructions")
 
 
 MAX_BATCH_TEXT_LENGTH = 20_000
