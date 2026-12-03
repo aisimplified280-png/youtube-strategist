@@ -596,6 +596,31 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
     }
 
 
+def _apply_copilot_field_intents(
+    current_proposal: Dict[str, Any],
+    generated_fields: Dict[str, Any],
+    field_intents: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Apply only requested metadata fields, preserving every unrequested value."""
+    proposed = deepcopy(current_proposal or {})
+    for field_name in ("title", "description", "tags"):
+        contract = ((field_intents or {}).get("fields") or {}).get(field_name) or {}
+        intent = contract.get("intent", "preserve")
+        if intent == "optimize":
+            if field_name not in generated_fields:
+                raise ValueError(f"The AI response omitted the requested {field_name} optimization.")
+            proposed[field_name] = deepcopy(generated_fields[field_name])
+        elif intent == "exact":
+            exact_value = contract.get("exact_value")
+            if exact_value is None:
+                raise ValueError(f"The exact {field_name} value could not be read from your instruction.")
+            proposed[field_name] = deepcopy(exact_value)
+        elif intent == "clear":
+            proposed[field_name] = [] if field_name == "tags" else ""
+        # Preserve, unmentioned, and unknown intents never overwrite current values.
+    return proposed
+
+
 def _fetch_metadata_performance_context(
     youtube,
     analytics,
@@ -3076,22 +3101,16 @@ def render_copilot_chat(
                         if existing_proposal
                         else context["target_snippet"]
                     )
-                    proposed = deepcopy(proposal_source)
                     field_values = {
                         "title": title_res.strip(),
                         "description": desc_res,
                         "tags": tags_res,
                     }
-                    for field_name, field_value in field_values.items():
-                        field_contract = field_intents["fields"][field_name]
-                        intent = field_contract["intent"]
-                        if intent == "optimize":
-                            proposed[field_name] = field_value
-                        elif intent == "exact":
-                            proposed[field_name] = field_contract.get("exact_value")
-                        elif intent == "clear":
-                            proposed[field_name] = [] if field_name == "tags" else ""
-                        # "preserve" deliberately keeps the previous staged value.
+                    proposed = _apply_copilot_field_intents(
+                        proposal_source,
+                        field_values,
+                        field_intents,
+                    )
 
                     connector._validate_metadata(proposed)
 
