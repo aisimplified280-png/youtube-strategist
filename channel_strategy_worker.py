@@ -664,6 +664,7 @@ def _process_candidate(
     daily_count: int = 0,
     cadence_count: int = 0,
     model_name: str = "",
+    allow_cross_provider_fallback: bool = True,
 ) -> tuple[str, int, int]:
     video_id = str(row.get("video_id") or candidate.get("video_id") or "")
     before_full = row.get("before") or {}
@@ -1353,6 +1354,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     daily_count=daily_count,
                     cadence_count=cadence_count,
                     model_name=metadata_model,
+                    allow_cross_provider_fallback=allow_cross_provider_fallback,
                 )
                 if result in counters:
                     counters[result] += 1
