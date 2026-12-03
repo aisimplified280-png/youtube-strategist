@@ -124,6 +124,26 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
         self.assertLessEqual(profile["generation"]["max_output_tokens"], 1000)
         self.assertFalse(profile["allow_cross_provider_fallback"])
 
+    def test_interactive_metadata_editor_gets_medium_reasoning_profile(self):
+        profile = resolve_ai_profile({
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+        }, task="metadata_editor")
+        self.assertEqual(profile["gemini_model"], "gemini-3.8-flash")
+        self.assertEqual(profile["generation"]["thinking_level"], "MEDIUM")
+        self.assertEqual(profile["generation"]["max_output_tokens"], 4096)
+        self.assertTrue(profile["allow_cross_provider_fallback"])
+
+    def test_batch_metadata_uses_lower_cost_flash_lite_profile(self):
+        profile = resolve_ai_profile({
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+        }, task="batch_metadata")
+        self.assertEqual(profile["gemini_model"], "gemini-3.1-flash-lite")
+        self.assertEqual(profile["generation"]["thinking_level"], "LOW")
+        self.assertEqual(profile["generation"]["max_output_tokens"], 4096)
+        self.assertTrue(profile["allow_cross_provider_fallback"])
+
     def test_heavy_strategy_tasks_keep_the_higher_reasoning_profile(self):
         profile = resolve_ai_profile({
             "gemini": {"api_key": "gemini-key"},
