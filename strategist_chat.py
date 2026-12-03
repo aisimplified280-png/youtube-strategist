@@ -528,11 +528,16 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
     )
 
     inferred_scope = set()
+    tag_search_intent = bool(re.search(
+        r"\b(?:search|seo|keyword)\s+tags?\b|"
+        r"\b(?:tags?|keywords?)\s+(?:for search|for youtube search|to target searches)\b",
+        text,
+    ))
     search_intent = bool(re.search(
         r"\b(search(?:able|ability| intent| terms?)?|seo|keywords?|discoverability|"
         r"findable|rank(?:ing)?|youtube search|search results)\b",
         text,
-    ))
+    )) and not tag_search_intent
     full_review = bool(re.search(
         r"\b(full|complete|overall|all|entire)\s+(?:metadata|seo|optimization|review)\b|"
         r"\b(?:review|optimize|improve)\s+(?:all|everything|the whole)\s+(?:metadata|video)\b|"
@@ -540,6 +545,8 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
         r"\ball\s+fields\b",
         text,
     ))
+    if tag_search_intent:
+        inferred_scope.add("tags")
     if search_intent or full_review:
         inferred_scope.update({"title", "description", "tags"})
     else:
@@ -919,6 +926,8 @@ def _load_conversation_videos(youtube, secrets, message):
     st.session_state.setdefault("strategist_chat_history", [])
     st.session_state.pop("strategist_chat_proposal", None)
     st.session_state.pop("strategist_chat_digest", None)
+    st.session_state.pop("strategist_chat_revision_pending", None)
+    st.session_state.pop("strategist_chat_revision_error", None)
     st.session_state.pop("copilot_proposal", None)
     st.session_state.pop("copilot_approval_digest", None)
     return context, None
