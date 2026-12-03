@@ -748,6 +748,9 @@ def _process_candidate(
             before,
             proposed,
             min_confidence=min_confidence,
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            # Do not let the same provider review its own generated proposal.
+            allow_groq_fallback=not str(model_name or "").lower().startswith("groq:"),
         )
         if gatekeeper_result.get("decision") == "PASS":
             candidate_decision["decision"] = "auto_publish"
