@@ -360,7 +360,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
 
         groq_payload = post.call_args_list[len(expected_gemini_order)].kwargs["json"]
         self.assertEqual(groq_payload["model"], DEFAULT_GROQ_STRATEGY_MODEL)
-        self.assertEqual(groq_payload["reasoning_effort"], "high")
+        self.assertEqual(groq_payload["reasoning_effort"], "medium")
         self.assertFalse(groq_payload["include_reasoning"])
         self.assertEqual(groq_payload["response_format"], {"type": "json_object"})
         self.assertTrue(groq_payload["stream"])
