@@ -71,8 +71,8 @@ class TestStrategyNotifications(unittest.TestCase):
         self.assertEqual(verdict["decision"], "HOLD")
         self.assertIn("packaging", verdict["reason"])
 
-    @patch("core.metadata_gatekeeper.requests.post")
-    def test_gatekeeper_pass_requires_independent_critic_and_exact_source_quote(self, post):
+    @patch("core.metadata_gatekeeper.LLMRouter")
+    def test_gatekeeper_pass_requires_independent_critic_and_exact_source_quote(self, router_class):
         candidate = {
             "diagnosis": "packaging", "decision": "review", "confidence": 0.82,
             "impressions": 1000, "ctr_percent": 1.8,
@@ -83,19 +83,24 @@ class TestStrategyNotifications(unittest.TestCase):
         }
         before = {"title": "RAG in production", "description": "Learn why RAG fails in production.", "tags": ["RAG"]}
         proposed = {"title": "RAG in Production: The Real Problem", "description": before["description"], "tags": ["RAG"]}
-        response = Mock()
-        response.raise_for_status.return_value = None
-        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": '{"decision":"PASS","confidence":0.94,"human_judgment_required":false,"factual_support":true,"reasons":["Supported by source metadata."]}'}]}}]}
-        post.return_value = response
+        router_class.return_value.generate.return_value = (
+            '{"decision":"PASS","confidence":0.94,"human_judgment_required":false,"factual_support":true,"reasons":["Supported by source metadata."]}',
+            "Gemini", "critic-selected-model",
+        )
         verdict = evaluate_metadata_gatekeeper(
             candidate, before, proposed, api_key="test", model="critic-selected-model"
         )
         self.assertEqual(verdict["decision"], "PASS")
-        self.assertEqual(post.call_count, 1)
-        self.assertIn("/models/critic-selected-model:generateContent", post.call_args.args[0])
+        self.assertEqual(verdict["provider"], "Gemini")
+        self.assertEqual(verdict["model"], "critic-selected-model")
+        router_class.assert_called_once()
+        self.assertEqual(router_class.call_args.kwargs["task"], "metadata_gatekeeper")
+        router_class.return_value.generate.assert_called_once()
 
-    @patch("core.metadata_gatekeeper.requests.post", side_effect=RuntimeError("network down"))
-    def test_gatekeeper_fails_closed_when_gemini_unavailable(self, post):
+    @patch("core.llm.call_gemini_api", side_effect=__import__("core.llm", fromlist=["LLMError"]).LLMError(
+        "network down", provider="gemini", recoverable=True
+    ))
+    def test_gatekeeper_fails_closed_when_gemini_unavailable(self, call_gemini):
         candidate = {
             "diagnosis": "packaging", "decision": "auto_publish", "confidence": 0.9,
             "impressions": 1000, "ctr_percent": 1.8,
@@ -108,6 +113,7 @@ class TestStrategyNotifications(unittest.TestCase):
         proposed = {"title": "RAG: Production Guide", "description": before["description"], "tags": ["RAG"]}
         verdict = evaluate_metadata_gatekeeper(candidate, before, proposed, api_key="test")
         self.assertEqual(verdict["decision"], "HOLD")
+        self.assertGreaterEqual(call_gemini.call_count, 1)
 
     def test_discord_payload_uses_priority_color_and_disables_mentions(self):
         payload = build_discord_payload({
