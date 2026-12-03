@@ -187,6 +187,68 @@ class StrategistChatTests(unittest.TestCase):
         self.assertIn("Never guarantee CTR, views, virality", prompt)
 
 
+    def test_metadata_prompt_includes_measured_performance_diagnosis_context(self):
+        prompt = strategist_chat._build_prompt(
+            {"title": "AI Video", "description": "Explainer", "tags": ["AI"]},
+            {}, "", "No reference", [], "Review the packaging",
+            target_transcript="[00:00] Explains AI agents",
+            performance_context={
+                "availability": "Available",
+                "analytics_period": {"start_date": "2026-11-01", "end_date": "2026-11-28"},
+                "target_metrics": {"views": 1200, "averageViewPercentage": 42.5},
+                "peer_comparison": {"matched_peer_rows": 6, "median_metrics": {"averageViewDuration": 180}},
+                "thumbnail_reach": {"impressions": 24000, "ctr_percent": 2.1},
+            },
+        )
+        self.assertIn("Diagnose before rewriting", prompt)
+        self.assertIn('"ctr_percent": 2.1', prompt)
+        self.assertIn('"matched_peer_rows": 6', prompt)
+        self.assertIn("No metadata change recommended", prompt)
+
+    def test_metadata_performance_context_is_cached_and_does_not_guess_missing_metrics(self):
+        state = {}
+        analysis = {
+            "videos": [{
+                "analytics_period": {"start_date": "2026-11-01", "end_date": "2026-11-28"},
+                "analytics": {"views": 1200, "averageViewPercentage": 42.5},
+                "comparison": {
+                    "matched_cohort_rows": 6,
+                    "availability": "Available",
+                    "metrics_median": {"views": 2100, "averageViewDuration": 180},
+                },
+                "traffic_sources": {
+                    "availability": "Available",
+                    "rows": [{"insightTrafficSourceType": "YT_SEARCH", "views": 700}],
+                },
+            }]
+        }
+        with patch("strategist_chat.st.session_state", state), patch(
+            "strategist_chat.connector.analyze_videos", return_value=analysis
+        ) as analyze, patch(
+            "strategist_chat.youtube_dashboard.fetch_reach_metrics",
+            return_value=({
+                "abcdefghijk": {
+                    "impressions": None,
+                    "impressions_status": "Unavailable from report",
+                    "ctr": None,
+                    "ctr_status": "Unavailable from report",
+                }
+            }, "Reach unavailable"),
+        ) as reach:
+            first = strategist_chat._fetch_metadata_performance_context(
+                object(), object(), object(), object(), "abcdefghijk", is_owner=True
+            )
+            second = strategist_chat._fetch_metadata_performance_context(
+                object(), object(), object(), object(), "abcdefghijk", is_owner=True
+            )
+        self.assertEqual(analyze.call_count, 1)
+        self.assertEqual(reach.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(first["target_metrics"]["views"], 1200)
+        self.assertNotIn("impressions", first["target_metrics"])
+        self.assertIsNone(first["thumbnail_reach"]["impressions"])
+        self.assertIsNone(first["thumbnail_reach"]["ctr_percent"])
+
     def test_metadata_optimization_helper_uses_gemini_by_default_and_returns_validated_angles(self):
         angle_data = [
             {"angle": "curiosity", "title": "The AI Workflow Mistake to Avoid"},
