@@ -528,6 +528,16 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
     )
 
     inferred_scope = set()
+    title_search_intent = bool(re.search(
+        r"\b(?:title|headline)\b[\s\S]{0,35}\b(?:searchable|search|seo|keyword)\b|"
+        r"\b(?:searchable|search|seo|keyword)\b[\s\S]{0,35}\b(?:title|headline)\b",
+        text,
+    ))
+    description_search_intent = bool(re.search(
+        r"\bdescription\b[\s\S]{0,35}\b(?:search|seo|keyword)\b|"
+        r"\b(?:search|seo|keyword)\b[\s\S]{0,35}\bdescription\b",
+        text,
+    ))
     tag_search_intent = bool(re.search(
         r"\b(?:search|seo|keyword)\s+tags?\b|"
         r"\b(?:tags?|keywords?)\s+(?:for search|for youtube search|to target searches)\b",
@@ -537,7 +547,7 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
         r"\b(search(?:able|ability| intent| terms?)?|seo|keywords?|discoverability|"
         r"findable|rank(?:ing)?|youtube search|search results)\b",
         text,
-    )) and not tag_search_intent
+    )) and not (tag_search_intent or title_search_intent or description_search_intent)
     full_review = bool(re.search(
         r"\b(full|complete|overall|all|entire)\s+(?:metadata|seo|optimization|review)\b|"
         r"\b(?:review|optimize|improve)\s+(?:all|everything|the whole)\s+(?:metadata|video)\b|"
@@ -545,6 +555,10 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
         r"\ball\s+fields\b",
         text,
     ))
+    if title_search_intent:
+        inferred_scope.add("title")
+    if description_search_intent:
+        inferred_scope.add("description")
     if tag_search_intent:
         inferred_scope.add("tags")
     if full_review or (search_intent and not explicitly_changing):
