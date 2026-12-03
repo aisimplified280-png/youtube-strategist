@@ -398,7 +398,7 @@ def generate_retention_insights(
         "\"editor_action\":\"specific change or experiment\"}]}\n\n"
         "RETENTION DATA:\n" + json.dumps(prompt_payload, ensure_ascii=False)
     )
-    router = LLMRouter(secrets or {}, task="channel_strategy")
+    router = LLMRouter(secrets or {}, task="retention")
     raw, provider, model = router.generate(prompt)
     result = validate_retention_insights(_extract_json(raw), retention, transcript)
     result["provider"] = provider
