@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from core.llm import LLMError
 from core.metadata_gatekeeper import evaluate_metadata_gatekeeper
 from strategy_notifications import build_notifications, main
 from discord_notifications import build_discord_payload, send_discord_message
@@ -97,7 +98,7 @@ class TestStrategyNotifications(unittest.TestCase):
         self.assertEqual(router_class.call_args.kwargs["task"], "metadata_gatekeeper")
         router_class.return_value.generate.assert_called_once()
 
-    @patch("core.llm.call_gemini_api", side_effect=__import__("core.llm", fromlist=["LLMError"]).LLMError(
+    @patch("core.llm.call_gemini_api", side_effect=LLMError(
         "network down", provider="gemini", recoverable=True
     ))
     def test_gatekeeper_fails_closed_when_gemini_unavailable(self, call_gemini):
