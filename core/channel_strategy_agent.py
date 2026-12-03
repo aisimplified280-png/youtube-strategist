@@ -1292,9 +1292,9 @@ Evidence:
                         started_at=attempt_started,
                     )
                     response.close()
+                    # Missing usage means settle(None) and conservatively charge
+                    # the full token reservation, including potentially hidden thinking.
                     usage_tokens = _reported_usage_tokens(stream_metadata.get("usage"))
-                    if usage_tokens is None:
-                        usage_tokens = max(1, len(prompt + streamed_text) // 4)
                     usage_budget.settle(reservation, usage_tokens)
                     reservation = None
                     break
