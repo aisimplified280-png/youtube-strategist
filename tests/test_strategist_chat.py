@@ -216,7 +216,7 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(len(output["title_angles"]), 3)
         self.assertEqual(output["proposed"]["title"], angle_data[0]["title"])
         self.assertEqual(generate.call_args.kwargs["primary_provider"], "gemini")
-        self.assertFalse(generate.call_args.kwargs["allow_cross_provider_fallback"])
+        self.assertTrue(generate.call_args.kwargs["allow_cross_provider_fallback"])
         self.assertIn("Transcript cue", generate.call_args.args[6])
 
     def test_metadata_optimization_rejects_non_owner_video(self):
@@ -361,13 +361,11 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(result["title"], "A title")
         self.assertEqual(post.call_count, 2)
 
-    @patch("strategist_chat._gemini_generate")
-    @patch("strategist_chat._groq_generate")
-    def test_provider_switches_from_gemini_to_groq(self, groq, gemini):
-        gemini.side_effect = RuntimeError("Gemini quota exhausted")
-        groq.return_value = (
-            {"title": "Groq fallback title", "description": "Text", "tags": []},
-            "groq-fallback-model",
+    @patch("strategist_chat.LLMRouter")
+    def test_provider_switches_from_gemini_to_groq(self, router_class):
+        payload = {"title": "Groq fallback title", "description": "Text", "tags": []}
+        router_class.return_value.generate.return_value = (
+            json.dumps(payload), "Groq", "groq-fallback-model"
         )
         result, provider, model = strategist_chat._generate_with_fallbacks(
             "groq-key", "groq-main", [], "gemini-key", "gemini-main",
@@ -377,15 +375,17 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(provider, "Groq")
         self.assertEqual(model, "groq-fallback-model")
         self.assertEqual(result["title"], "Groq fallback title")
-        gemini.assert_called_once()
-        groq.assert_called_once()
+        router_class.assert_called_once()
+        route = router_class.call_args.args[0]
+        self.assertEqual(route["ai"]["provider"], "gemini")
+        self.assertTrue(route["ai"]["allow_cross_provider_fallback"])
+        router_class.return_value.generate.assert_called_once()
 
-    @patch("strategist_chat._groq_generate")
-    @patch("strategist_chat._gemini_generate")
-    def test_gemini_primary_does_not_call_groq_on_success(self, gemini, groq):
-        gemini.return_value = (
-            {"title": "Gemini primary title", "description": "Text", "tags": []},
-            "gemini-main",
+    @patch("strategist_chat.LLMRouter")
+    def test_gemini_primary_does_not_call_groq_on_success(self, router_class):
+        payload = {"title": "Gemini primary title", "description": "Text", "tags": []}
+        router_class.return_value.generate.return_value = (
+            json.dumps(payload), "Gemini", "gemini-main"
         )
         result, provider, model = strategist_chat._generate_with_fallbacks(
             "groq-key", "groq-main", [], "gemini-key", "gemini-main", [], "prompt",
@@ -393,20 +393,24 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(provider, "Gemini")
         self.assertEqual(model, "gemini-main")
         self.assertEqual(result["title"], "Gemini primary title")
-        groq.assert_not_called()
+        route = router_class.call_args.args[0]
+        self.assertEqual(route["ai"]["provider"], "gemini")
+        self.assertFalse(route["ai"]["allow_cross_provider_fallback"])
 
-
-    def test_gemini_can_be_used_when_grok_key_missing(self):
-        with patch("strategist_chat._gemini_generate") as gemini:
-            gemini.return_value = (
-                {"title": "Backup title", "description": "Text", "tags": []},
-                "gemini-main",
-            )
-            result, provider, model = strategist_chat._generate_with_fallbacks(
-                None, "grok-main", [], "gemini-key", "gemini-main", [], "prompt",
-            )
+    @patch("strategist_chat.LLMRouter")
+    def test_gemini_can_be_used_when_groq_key_missing(self, router_class):
+        payload = {"title": "Backup title", "description": "Text", "tags": []}
+        router_class.return_value.generate.return_value = (
+            json.dumps(payload), "Gemini", "gemini-main"
+        )
+        result, provider, model = strategist_chat._generate_with_fallbacks(
+            None, "groq-main", [], "gemini-key", "gemini-main", [], "prompt",
+        )
         self.assertEqual(provider, "Gemini")
         self.assertEqual(result["title"], "Backup title")
+        route = router_class.call_args.args[0]
+        self.assertEqual(route["gemini"]["api_key"], "gemini-key")
+        self.assertEqual(route["groq"]["api_key"], "")
 
 
     def test_batch_auto_polling_only_runs_for_queued_or_running_jobs(self):
