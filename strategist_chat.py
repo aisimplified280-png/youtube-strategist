@@ -534,8 +534,8 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
         text,
     ))
     description_search_intent = bool(re.search(
-        r"\bdescription\b[\s\S]{0,35}\b(?:search|seo|keyword)\b|"
-        r"\b(?:search|seo|keyword)\b[\s\S]{0,35}\bdescription\b",
+        r"\bdescription\b[\s\S]{0,35}\b(?:search(?:able|ability| intent| terms?)?|seo|keyword)\b|"
+        r"\b(?:search(?:able|ability| intent| terms?)?|seo|keyword)\b[\s\S]{0,35}\bdescription\b",
         text,
     ))
     tag_search_intent = bool(re.search(
