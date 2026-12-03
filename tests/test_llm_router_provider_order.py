@@ -169,6 +169,52 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
         self.assertTrue(profile["allow_model_fallbacks"])
         self.assertFalse(profile["allow_cross_provider_fallback"])
 
+    @patch("core.llm.AIUsageBudget")
+    def test_exhausted_gemini_budget_skips_provider_and_uses_available_groq_budget(self, budget_class):
+        from core.ai_usage import AIUsageBudgetError
+        budget = budget_class.return_value
+        budget.reserve.side_effect = [
+            AIUsageBudgetError("Gemini daily token budget reached"),
+            {"provider": "groq", "reserved_tokens": 500},
+        ]
+        router = LLMRouter({
+            "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
+            "groq": {"api_key": "groq-key", "model": "groq-primary"},
+        })
+        with patch("core.llm.call_gemini_api") as gemini, patch(
+            "core.llm.call_groq_api", return_value="Groq under remaining budget"
+        ) as groq:
+            result = router.generate("prompt")
+
+        self.assertEqual(result, ("Groq under remaining budget", "Groq", "groq-primary"))
+        gemini.assert_not_called()
+        groq.assert_called_once()
+        self.assertEqual(budget.reserve.call_count, 2)
+        budget.settle.assert_called_once_with(
+            {"provider": "groq", "reserved_tokens": 500}, None
+        )
+
+    @patch("core.llm.AIUsageBudget")
+    def test_exhausted_budgets_prevent_all_provider_calls(self, budget_class):
+        from core.ai_usage import AIUsageBudgetError
+        budget = budget_class.return_value
+        budget.reserve.side_effect = [
+            AIUsageBudgetError("Gemini budget exhausted"),
+            AIUsageBudgetError("Groq budget exhausted"),
+        ]
+        router = LLMRouter({
+            "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
+            "groq": {"api_key": "groq-key", "model": "groq-primary"},
+        })
+        with patch("core.llm.call_gemini_api") as gemini, patch(
+            "core.llm.call_groq_api"
+        ) as groq:
+            with self.assertRaisesRegex(LLMError, "Groq budget exhausted"):
+                router.generate("prompt")
+        gemini.assert_not_called()
+        groq.assert_not_called()
+        self.assertEqual(budget.reserve.call_count, 2)
+
     def test_no_selected_or_fallback_provider_key_fails_closed(self):
         router = LLMRouter({"gemini": {}, "groq": {}})
         with patch("core.llm.call_groq_api") as groq, patch("core.llm.call_gemini_api") as gemini:
