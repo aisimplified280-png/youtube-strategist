@@ -1,5 +1,6 @@
 import unittest
 import json
+from datetime import date
 from unittest.mock import Mock, patch
 
 import requests
@@ -186,6 +187,61 @@ class StrategistChatTests(unittest.TestCase):
         self.assertIn("NEVER claim that you watched video visuals", prompt)
         self.assertIn("Never guarantee CTR, views, virality", prompt)
 
+
+    def test_metadata_prompt_uses_raw_target_metrics_without_derived_peer_claims(self):
+        prompt = strategist_chat._build_prompt(
+            {"title": "AI Video", "description": "Explainer", "tags": ["AI"]},
+            {}, "", "No reference", [], "Review the packaging",
+            target_transcript="[00:00] Explains AI agents",
+            performance_context={
+                "availability": "Available",
+                "analytics_period": {"start_date": "2026-11-01", "end_date": "2026-11-28"},
+                "target_metrics": {"views": 1200, "averageViewPercentage": 42.5},
+                "analysis_scope": "Raw target-video metrics only.",
+                "thumbnail_reach": {"impressions": 24000, "ctr_percent": 2.1},
+            },
+        )
+        self.assertIn("direct target-video metrics", prompt)
+        self.assertIn('"ctr_percent": 2.1', prompt)
+        self.assertIn("must not calculate peer/cohort comparisons", prompt)
+        self.assertIn("No metadata change recommended", prompt)
+
+    def test_metadata_performance_context_is_cached_and_does_not_guess_missing_metrics(self):
+        state = {}
+        with patch("strategist_chat.st.session_state", state), patch(
+            "strategist_chat.connector._resolve_video",
+            return_value={"snippet": {"publishedAt": "2026-11-01T00:00:00Z"}},
+        ), patch(
+            "strategist_chat.connector._analytics_window",
+            return_value=(date(2026, 11, 1), date(2026, 11, 28)),
+        ), patch(
+            "strategist_chat.connector._query_analytics",
+            return_value=[{"views": 1200, "averageViewPercentage": 42.5}],
+        ) as query, patch(
+            "strategist_chat.youtube_dashboard.fetch_reach_metrics",
+            return_value=({
+                "abcdefghijk": {
+                    "impressions": None,
+                    "impressions_status": "Unavailable from report",
+                    "ctr": None,
+                    "ctr_status": "Unavailable from report",
+                }
+            }, "Reach unavailable"),
+        ) as reach:
+            first = strategist_chat._fetch_metadata_performance_context(
+                object(), object(), object(), object(), "abcdefghijk", is_owner=True
+            )
+            second = strategist_chat._fetch_metadata_performance_context(
+                object(), object(), object(), object(), "abcdefghijk", is_owner=True
+            )
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual(reach.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(first["target_metrics"]["views"], 1200)
+        self.assertNotIn("impressions", first["target_metrics"])
+        self.assertNotIn("peer_comparison", first)
+        self.assertIsNone(first["thumbnail_reach"]["impressions"])
+        self.assertIsNone(first["thumbnail_reach"]["ctr_percent"])
 
     def test_metadata_optimization_helper_uses_gemini_by_default_and_returns_validated_angles(self):
         angle_data = [
