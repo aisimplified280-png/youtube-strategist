@@ -108,7 +108,9 @@ class AIUsageBudget:
         if not api_key:
             raise AIUsageBudgetError(f"No {provider} API key is available for usage reservation.")
 
-        prompt_tokens = max(1, math.ceil(len(str(prompt or "")) / 3.5))
+        # Reserve conservatively: provider-specific tokenizers differ and Unicode-heavy
+        # metadata/transcripts often consume more tokens per character than English text.
+        prompt_tokens = max(1, math.ceil(len(str(prompt or "")) / 3.0))
         output_tokens = _int_setting(max_output_tokens, 1024, maximum=32_768)
         reserved_tokens = prompt_tokens + output_tokens
         fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
@@ -162,7 +164,13 @@ class AIUsageBudget:
         if not reservation or not self.enabled:
             return
         reserved = _int_setting(reservation.get("reserved_tokens"), 0, minimum=0, maximum=2_000_000)
-        actual = _int_setting(actual_tokens, 0, minimum=0, maximum=2_000_000) if actual_tokens is not None else 0
+        # A timeout or broken stream may happen after the provider has processed
+        # the request. When actual usage is unknown, charge the full reservation
+        # rather than releasing capacity and accidentally overspending the cap.
+        actual = (
+            _int_setting(actual_tokens, 0, minimum=0, maximum=2_000_000)
+            if actual_tokens is not None else reserved
+        )
         payload = {
             "p_credential_fingerprint": reservation["fingerprint"],
             "p_provider": reservation["provider"],
