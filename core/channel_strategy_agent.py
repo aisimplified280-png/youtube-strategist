@@ -1345,7 +1345,14 @@ Evidence:
                 error_text = _gemini_error_message(response)
                 response.close()
                 if reservation is not None:
-                    usage_budget.settle(reservation, 0)
+                    # Authentication, invalid-model and rate-limit responses did
+                    # not return generated content. A server-side 5xx is uncertain,
+                    # so keep the full reservation charged.
+                    known_no_completion = status_code in {400, 401, 403, 404, 429}
+                    usage_budget.settle(
+                        reservation,
+                        0 if known_no_completion else None,
+                    )
                     reservation = None
 
                 if status_code == 401:
