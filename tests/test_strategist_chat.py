@@ -295,71 +295,73 @@ class StrategistChatTests(unittest.TestCase):
         self.assertIn("[00:04] Target caption", prompt)
         self.assertIn("never use it to claim what the target video covers", prompt)
 
-    @patch("strategist_chat.requests.post")
-    def test_model_fallback_on_quota_error(self, post):
-        quota_response = Mock(status_code=429)
-        success_response = Mock(status_code=200)
-        success_response.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text":
-                '{"assistant_message":"Ready","title":"A title","description":"Text","tags":[],"rationale":[]}'
-            }]}}]
-        }
-        post.side_effect = [quota_response, success_response]
+    @patch("core.llm.call_gemini_api")
+    def test_model_fallback_on_quota_error(self, call_gemini):
+        from core.llm import LLMError
+        valid = json.dumps({"title": "A title", "description": "Text", "tags": []})
+        call_gemini.side_effect = [
+            LLMError("Gemini quota exhausted", provider="gemini", status_code=429, recoverable=True),
+            valid,
+        ]
         result, used_model = strategist_chat._gemini_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
         self.assertEqual(used_model, "fallback-model")
         self.assertEqual(result["title"], "A title")
-        self.assertEqual(post.call_count, 2)
+        self.assertEqual(call_gemini.call_count, 2)
+        self.assertEqual(call_gemini.call_args_list[1].args[1], "fallback-model")
 
-    @patch("strategist_chat.requests.post")
-    def test_model_fallback_on_network_timeout(self, post):
-        success_response = Mock(status_code=200)
-        success_response.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text":
-                '{"assistant_message":"Ready","title":"A title","description":"Text","tags":[],"rationale":[]}'
-            }]}}]
-        }
-        post.side_effect = [requests.Timeout("timed out"), success_response]
+    @patch("core.llm.call_gemini_api")
+    def test_model_fallback_on_network_timeout(self, call_gemini):
+        from core.llm import LLMError
+        call_gemini.side_effect = [
+            LLMError("Timed out", provider="gemini", recoverable=True),
+            json.dumps({"title": "A title", "description": "Text", "tags": []}),
+        ]
         result, used_model = strategist_chat._gemini_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
         self.assertEqual(used_model, "fallback-model")
         self.assertEqual(result["title"], "A title")
+        self.assertEqual(call_gemini.call_count, 2)
 
-    @patch("strategist_chat.requests.post")
-    def test_all_models_exhausted_reports_fallback_failure(self, post):
-        post.return_value = Mock(status_code=429)
-        with self.assertRaisesRegex(RuntimeError, "All configured Gemini models failed"):
+    @patch("core.llm.call_gemini_api", side_effect=__import__("core.llm", fromlist=["LLMError"]).LLMError(
+        "All models rate limited", provider="gemini", status_code=429, recoverable=True
+    ))
+    def test_all_models_exhausted_reports_fallback_failure(self, call_gemini):
+        from core.llm import LLMError
+        with self.assertRaisesRegex(LLMError, "budget-aware routing policy"):
             strategist_chat._gemini_generate(
                 "test-key", "primary-model", "prompt", ["fallback-model"]
             )
+        self.assertEqual(call_gemini.call_count, 2)
 
-    @patch("strategist_chat.requests.post")
-    def test_invalid_api_key_does_not_retry_other_models(self, post):
-        post.return_value = Mock(status_code=403)
-        with self.assertRaisesRegex(RuntimeError, "rejected the API key"):
+    @patch("core.llm.call_gemini_api")
+    def test_invalid_api_key_does_not_retry_other_models(self, call_gemini):
+        from core.llm import LLMError
+        call_gemini.side_effect = LLMError(
+            "Invalid API key", provider="gemini", status_code=401, recoverable=False
+        )
+        with self.assertRaisesRegex(LLMError, "non-recoverably"):
             strategist_chat._gemini_generate(
                 "test-key", "primary-model", "prompt", ["fallback-model"]
             )
-        self.assertEqual(post.call_count, 1)
+        self.assertEqual(call_gemini.call_count, 1)
 
-    @patch("strategist_chat.requests.post")
-    def test_groq_fallback_on_quota_error(self, post):
-        quota_response = Mock(status_code=429)
-        success_response = Mock(status_code=200)
-        success_response.json.return_value = {
-            "choices": [{"message": {"content":
-                '{"assistant_message":"Ready","title":"A title","description":"Text","tags":[],"rationale":[]}'
-            }}]
-        }
-        post.side_effect = [quota_response, success_response]
+    @patch("core.llm.call_groq_api")
+    def test_groq_fallback_on_quota_error(self, call_groq):
+        from core.llm import LLMError
+        valid = json.dumps({"title": "A title", "description": "Text", "tags": []})
+        call_groq.side_effect = [
+            LLMError("Groq quota exhausted", provider="groq", status_code=429, recoverable=True),
+            valid,
+        ]
         result, used_model = strategist_chat._groq_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
         self.assertEqual(used_model, "fallback-model")
         self.assertEqual(result["title"], "A title")
-        self.assertEqual(post.call_count, 2)
+        self.assertEqual(call_groq.call_count, 2)
 
     @patch("strategist_chat.LLMRouter")
     def test_provider_switches_from_gemini_to_groq(self, router_class):
