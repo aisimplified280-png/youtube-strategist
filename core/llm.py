@@ -21,16 +21,16 @@ DEFAULT_GROQ_STRATEGY_MODEL = "openai/gpt-oss-120b"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACKS = ["gemini-3.7-flash", "gemini-3.5-flash-lite"]
 TASK_OPTIONS = {
-    "batch_metadata": {"max_output_tokens": 4096, "thinking_level": "MEDIUM", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
-    "batch_parser": {"max_output_tokens": 3500, "thinking_level": "MINIMAL", "temperature": 0.1, "response_mime_type": "application/json", "json_mode": True},
-    "comments": {"max_output_tokens": 700, "thinking_level": "MINIMAL", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
-    "daily_briefing": {"max_output_tokens": 500, "thinking_level": "MINIMAL", "temperature": 0.2, "response_mime_type": "text/plain", "json_mode": False},
-    "metadata_editor": {"max_output_tokens": 4096, "thinking_level": "MEDIUM", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
-    "metadata_gatekeeper": {"max_output_tokens": 1200, "thinking_level": "MEDIUM", "temperature": 0.1, "response_mime_type": "application/json", "json_mode": True},
-    "channel_strategy": {"max_output_tokens": 8000, "thinking_level": "HIGH", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
-    "retention": {"max_output_tokens": 5000, "thinking_level": "HIGH", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
-    "playlist": {"max_output_tokens": 4500, "thinking_level": "MEDIUM", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
-    "default": {"max_output_tokens": 2000, "thinking_level": "LOW", "temperature": 0.2, "response_mime_type": "text/plain", "json_mode": False},
+    "batch_metadata": {"max_output_tokens": 4096, "thinking_level": "LOW", "temperature": 0.2, "reasoning_effort": "low", "response_mime_type": "application/json", "json_mode": True},
+    "batch_parser": {"max_output_tokens": 3500, "thinking_level": "MINIMAL", "temperature": 0.1, "reasoning_effort": "low", "response_mime_type": "application/json", "json_mode": True},
+    "comments": {"max_output_tokens": 700, "thinking_level": "MINIMAL", "temperature": 0.2, "reasoning_effort": "low", "response_mime_type": "application/json", "json_mode": True},
+    "daily_briefing": {"max_output_tokens": 500, "thinking_level": "MINIMAL", "temperature": 0.2, "reasoning_effort": "low", "response_mime_type": "text/plain", "json_mode": False},
+    "metadata_editor": {"max_output_tokens": 4096, "thinking_level": "MEDIUM", "temperature": 0.2, "reasoning_effort": "medium", "response_mime_type": "application/json", "json_mode": True},
+    "metadata_gatekeeper": {"max_output_tokens": 1200, "thinking_level": "MEDIUM", "temperature": 0.1, "reasoning_effort": "medium", "response_mime_type": "application/json", "json_mode": True},
+    "channel_strategy": {"max_output_tokens": 8000, "thinking_level": "HIGH", "temperature": 0.2, "reasoning_effort": "high", "response_mime_type": "application/json", "json_mode": True},
+    "retention": {"max_output_tokens": 5000, "thinking_level": "HIGH", "temperature": 0.2, "reasoning_effort": "high", "response_mime_type": "application/json", "json_mode": True},
+    "playlist": {"max_output_tokens": 4500, "thinking_level": "MEDIUM", "temperature": 0.2, "reasoning_effort": "medium", "response_mime_type": "application/json", "json_mode": True},
+    "default": {"max_output_tokens": 2000, "thinking_level": "LOW", "temperature": 0.2, "reasoning_effort": "low", "response_mime_type": "text/plain", "json_mode": False},
 }
 DEFAULT_TIMEOUT_SECONDS = 30
 
