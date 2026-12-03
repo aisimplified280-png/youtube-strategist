@@ -380,6 +380,25 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(hook["fields"]["title"]["intent"], "preserve")
         self.assertEqual(hook["fields"]["tags"]["intent"], "preserve")
 
+        title_search = strategist_chat._resolve_copilot_field_intents(
+            "Make the title more searchable."
+        )
+        self.assertEqual(title_search["requested_fields"], ["title"])
+        self.assertEqual(title_search["fields"]["description"]["intent"], "preserve")
+
+        description_search = strategist_chat._resolve_copilot_field_intents(
+            "Make the description more searchable."
+        )
+        self.assertEqual(description_search["requested_fields"], ["description"])
+        self.assertEqual(description_search["fields"]["title"]["intent"], "preserve")
+
+        keyword_tags = strategist_chat._resolve_copilot_field_intents(
+            "Optimize tags with better search terms."
+        )
+        self.assertEqual(keyword_tags["requested_fields"], ["tags"])
+        self.assertEqual(keyword_tags["fields"]["title"]["intent"], "preserve")
+        self.assertEqual(keyword_tags["fields"]["description"]["intent"], "preserve")
+
         full_review = strategist_chat._resolve_copilot_field_intents(
             "Please do a full metadata review and optimize everything."
         )
