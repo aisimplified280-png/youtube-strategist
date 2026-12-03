@@ -27,6 +27,7 @@ from ui.comments_inbox import render_comments_inbox
 from ui.creator_overview import render_creator_overview
 from ui.playlist_intelligence import render_playlist_intelligence
 from ui.retention_intelligence import render_retention_intelligence
+from pages.settings import render_settings
 
 
 def _read_secrets_safe():
@@ -167,6 +168,7 @@ def render_app():
         "Channel Strategist",
         "Playlist Intelligence",
         "Retention Intelligence",
+        "Settings & Connections",
     ]
     with st.sidebar:
         st.markdown("### Workspace")
@@ -549,6 +551,14 @@ def render_app():
         render_playlist_intelligence(youtube, secrets, analytics=analytics)
     elif active_workspace == "Retention Intelligence":
         render_retention_intelligence(youtube, analytics, secrets)
+    elif active_workspace == "Settings & Connections":
+        render_settings(
+            secrets=secrets,
+            subject=subject,
+            youtube_creds=yt_creds,
+            memory_creds=memory_creds,
+            token_store=token_store,
+        )
 
 
 def main():

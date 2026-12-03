@@ -71,6 +71,21 @@ class UISmokeTests(unittest.TestCase):
         ):
             self.assertIn(expected, button_labels, f"Missing starter suggestion: {expected}")
 
+    def test_settings_workspace_opens_ai_budget_panel(self):
+        """Owner can open Settings & Connections from the workspace sidebar."""
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.session_state["active_workspace"] = "Settings & Connections"
+
+        with patch("core.auth.verify_owner_access", return_value=(True, "owner123", None)):
+            at.run()
+
+        self.assertFalse(at.exception, f"Settings workspace raised unexpectedly: {at.exception}")
+        markdown_texts = [item.value for item in at.markdown]
+        visible_text = "\\n".join(markdown_texts)
+        self.assertIn("Settings & Connections", visible_text)
+        self.assertIn("AI Providers Configuration", visible_text)
+        self.assertIn("Shared daily AI budget", visible_text)
+
     def test_starting_point_shortcuts_disappear_after_conversation_begins(self):
         """Landing shortcuts are a one-time starting aid, not a persistent toolbar."""
         at = AppTest.from_file(APP_PATH, default_timeout=15)
