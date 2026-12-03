@@ -109,7 +109,7 @@ def find_active_reporting_job(
                     "No new report job was created to avoid duplicating an existing job."
                 )
 
-            params = {"maxResults": 50}
+            params = {"pageSize": 50}
             if entry.get("next_page_token"):
                 params["pageToken"] = entry["next_page_token"]
             try:
