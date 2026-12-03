@@ -2313,7 +2313,7 @@ def _render_current_suggestions_popover(context, batch_active: bool = False) -> 
 
     angles = proposal.get("title_angles") or []
     label = f"✨ Current suggestions ({len(angles)} title options)" if angles else "✨ Current suggestion"
-    with st.sidebar.popover(label, use_container_width=True):
+    with st.sidebar.popover(label, width="stretch"):
         if st.session_state.get("strategist_chat_revision_error"):
             st.warning(st.session_state["strategist_chat_revision_error"])
         st.caption("Saved in this conversation · not published")
@@ -2326,7 +2326,7 @@ def _render_current_suggestions_popover(context, batch_active: bool = False) -> 
                 if st.button(
                     f"{angle.get('label', 'Title option')}: {angle.get('title', '')}",
                     key=f"copilot_sidebar_angle_{context['target_id']}_{index}",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     proposal["proposed"]["title"] = angle["title"]
                     st.session_state.pop("strategist_chat_digest", None)
