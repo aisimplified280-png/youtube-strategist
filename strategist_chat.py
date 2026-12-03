@@ -492,6 +492,162 @@ def _instruction_preserves_title(instruction: str) -> bool:
     ))
 
 
+def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
+    """Translate plain-English instructions into a safe, field-scoped edit contract.
+
+    Explicit preserve/exact/clear requests take precedence. When the user asks
+    generally for searchability or a full review, all relevant metadata fields
+    can be optimized; a focused request leaves all unmentioned fields intact.
+    """
+    parsed = batch_instructions.parse_instruction_intent_deterministic(instruction or "")
+    fields = {
+        "title": {
+            "intent": parsed.get("title_intent", "unmentioned"),
+            "exact_value": parsed.get("exact_title"),
+        },
+        "description": {
+            "intent": parsed.get("description_intent", "unmentioned"),
+            "exact_value": parsed.get("exact_description"),
+        },
+        "tags": {
+            "intent": parsed.get("tags_intent", "unmentioned"),
+            "exact_value": parsed.get("exact_tags"),
+        },
+    }
+    for field in fields.values():
+        if field["intent"] not in {"optimize", "preserve", "exact", "clear"}:
+            field["intent"] = "unmentioned"
+
+    text = str(instruction or "").casefold()
+    explicitly_changing = any(
+        item["intent"] in {"optimize", "exact", "clear"}
+        for item in fields.values()
+    )
+    explicitly_preserving = any(
+        item["intent"] == "preserve" for item in fields.values()
+    )
+
+    inferred_scope = set()
+    title_search_intent = bool(re.search(
+        r"\b(?:title|headline)\b[\s\S]{0,35}\b(?:searchable|search|seo|keyword)\b|"
+        r"\b(?:searchable|search|seo|keyword)\b[\s\S]{0,35}\b(?:title|headline)\b",
+        text,
+    ))
+    description_search_intent = bool(re.search(
+        r"\bdescription\b[\s\S]{0,35}\b(?:search(?:able|ability| intent| terms?)?|seo|keyword)\b|"
+        r"\b(?:search(?:able|ability| intent| terms?)?|seo|keyword)\b[\s\S]{0,35}\bdescription\b",
+        text,
+    ))
+    tag_search_intent = bool(re.search(
+        r"\b(?:search|seo|keyword)\s+tags?\b|"
+        r"\b(?:tags?|keywords?)\s+(?:for search|for youtube search|to target searches)\b",
+        text,
+    ))
+    search_intent = bool(re.search(
+        r"\b(search(?:able|ability| intent| terms?)?|seo|keywords?|discoverability|"
+        r"findable|rank(?:ing)?|youtube search|search results)\b",
+        text,
+    )) and not (tag_search_intent or title_search_intent or description_search_intent)
+    full_review = bool(re.search(
+        r"\b(full|complete|overall|all|entire)\s+(?:metadata|seo|optimization|review)\b|"
+        r"\b(?:review|optimize|improve)\s+(?:all|everything|the whole)\s+(?:metadata|video)\b|"
+        r"\btitle,?\s*description,?\s*(?:and|&)\s*(?:tags|hashtags)\b|"
+        r"\ball\s+fields\b",
+        text,
+    ))
+    if title_search_intent:
+        inferred_scope.add("title")
+    if description_search_intent:
+        inferred_scope.add("description")
+    if tag_search_intent:
+        inferred_scope.add("tags")
+
+    # The shared deterministic parser is intentionally broad for batch plans.
+    # When the owner explicitly names one SEO field, prevent its broad "optimize"
+    # inference from leaking into unrelated Copilot fields.
+    if inferred_scope and not full_review:
+        for field_name, field_contract in fields.items():
+            if field_name not in inferred_scope and field_contract["intent"] == "optimize":
+                field_contract["intent"] = "unmentioned"
+        explicitly_changing = any(
+            item["intent"] in {"optimize", "exact", "clear"}
+            for item in fields.values()
+        )
+
+    if full_review or (search_intent and not explicitly_changing):
+        inferred_scope.update({"title", "description", "tags"})
+    else:
+        if re.search(
+            r"\b(?:title|headline|title angle|curiosity|clickable|click[- ]through|"
+            r"more clicks|ctr|punchier title|shorter title)\b",
+            text,
+        ):
+            inferred_scope.add("title")
+        if re.search(
+            r"\b(?:description|first 150|opening hook|description hook|"
+            r"mobile preview|chapters?|timestamps?|call to action|cta|hashtags?)\b",
+            text,
+        ):
+            inferred_scope.add("description")
+        if re.search(r"\b(?:separate )?tags?\b|\bsearch terms\b", text):
+            inferred_scope.add("tags")
+
+    if not explicitly_changing and not inferred_scope:
+        # A request that only says to preserve a field is not permission to
+        # rewrite the remaining metadata. A generic improvement request defaults
+        # to a complete review so ordinary language works without command syntax.
+        inferred_scope = set() if explicitly_preserving else {"title", "description", "tags"}
+
+    for name, item in fields.items():
+        if item["intent"] == "unmentioned":
+            item["intent"] = "optimize" if name in inferred_scope else "preserve"
+
+    # A request to preserve all metadata must remain a no-op unless the same
+    # sentence contains a separate explicit optimization request.
+    if re.search(r"\b(?:keep|preserve)\s+all\s+fields\b", text) and not explicitly_changing:
+        for item in fields.values():
+            item["intent"] = "preserve"
+
+    requested_fields = [
+        name for name, item in fields.items()
+        if item["intent"] in {"optimize", "exact", "clear"}
+    ]
+    return {
+        "fields": fields,
+        "requested_fields": requested_fields,
+        "scope_summary": (
+            "Optimize: " + ", ".join(requested_fields)
+            if requested_fields
+            else "No metadata fields requested for change; preserve the current metadata."
+        ),
+    }
+
+
+def _apply_copilot_field_intents(
+    current_proposal: Dict[str, Any],
+    generated_fields: Dict[str, Any],
+    field_intents: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Apply only requested metadata fields, preserving every unrequested value."""
+    proposed = deepcopy(current_proposal or {})
+    for field_name in ("title", "description", "tags"):
+        contract = ((field_intents or {}).get("fields") or {}).get(field_name) or {}
+        intent = contract.get("intent", "preserve")
+        if intent == "optimize":
+            if field_name not in generated_fields:
+                raise ValueError(f"The AI response omitted the requested {field_name} optimization.")
+            proposed[field_name] = deepcopy(generated_fields[field_name])
+        elif intent == "exact":
+            exact_value = contract.get("exact_value")
+            if exact_value is None:
+                raise ValueError(f"The exact {field_name} value could not be read from your instruction.")
+            proposed[field_name] = deepcopy(exact_value)
+        elif intent == "clear":
+            proposed[field_name] = [] if field_name == "tags" else ""
+        # Preserve, unmentioned, and unknown intents never overwrite current values.
+    return proposed
+
+
 def _fetch_metadata_performance_context(
     youtube,
     analytics,
@@ -606,13 +762,18 @@ def _fetch_metadata_performance_context(
 def _build_prompt(
     target, reference, transcript, transcript_status, history, instruction,
     *, target_transcript="", target_transcript_status="Target transcript not supplied.",
-    performance_context=None,
+    performance_context=None, field_intents=None,
 ):
     """Construct rigorous metadata formulation prompt adhering to AI Simplified Lab standards."""
     recent = history[-MAX_HISTORY_TURNS:]
     history_text = "\n".join(f"{turn['role'].upper()}: {turn['content']}" for turn in recent)
     performance_json = json.dumps(
         performance_context or {"availability": "Not fetched; do not infer performance causes."},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    field_intents_json = json.dumps(
+        field_intents or {},
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -627,7 +788,9 @@ rationale (array of strings), title_angles (array of exactly 3 objects with angl
 
 Rules:
 - Return a complete title, description, and separate tags, but conservatism is more important than filling space.
-- When the LATEST USER INSTRUCTION explicitly requires the current title to remain unchanged, return the exact TARGET VIDEO title in the 'title' field and an empty title_angles array. Do not recommend alternative titles in this focused edit.
+- Interpret the LATEST USER INSTRUCTION as ordinary plain English. Do not require commands, fixed labels, or special syntax. Support focused title, description/hook, chapters, hashtag, tag/keyword, searchability, SEO, and full-review requests.
+- FIELD INTENT CONTRACT below is authoritative. Only fields marked "optimize" may be rewritten. Fields marked "preserve" must remain exactly as supplied in TARGET VIDEO. Fields marked "exact" must use the exact user value. Fields marked "clear" must be empty. Do not modify unrequested fields.
+- When the title intent is "preserve" or "exact", return an empty title_angles array. For "exact", the program will enforce the user's exact title value.
 - Otherwise, return title_angles as exactly three structured objects, in this order:
   {{"angle":"curiosity","title":"..."}},
   {{"angle":"direct_value","title":"..."}},
@@ -657,6 +820,8 @@ Rules:
 - Recommend metadata edits only when a specific content-grounded change is justified. "No metadata change recommended" is an acceptable decision.
 - In assistant_message, state the measurable signals, unavailable evidence, what metadata can and cannot address, and the chosen next action.
 - Each rationale item must connect a proposed field change to specific evidence or content. Avoid generic SEO advice.
+- When useful, include additional non-publishing opportunities in assistant_message or rationale (for example a thumbnail concept, clearer audience promise, CTA placement, or a stronger opening). Clearly label suggestions that cannot be applied through this metadata editor; never imply the thumbnail, script, or video itself was changed.
+- For requests such as "make it easier to find", "improve the hook", "make the title more clickable", or "clean up the tags", explain the result in plain English and return the requested field edits without changing unrelated fields.
 - Reference metadata/transcript may inspire general presentation only. Never treat reference content as evidence that the target video covers a feature, step, claim, or example.
 
 TARGET VIDEO (owner's channel; factual source):
@@ -668,6 +833,9 @@ TARGET TRANSCRIPT WITH SOURCE CUE TIMECODES:
 
 MEASURED TARGET PERFORMANCE (use only as performance evidence; unavailable fields must remain unavailable):
 {performance_json}
+
+FIELD INTENT CONTRACT (authoritative):
+{field_intents_json}
 
 REFERENCE VIDEO (optional public metadata; an empty object means none was supplied):
 {json.dumps(reference, ensure_ascii=False)}
@@ -810,6 +978,8 @@ def _load_conversation_videos(youtube, secrets, message):
     st.session_state.setdefault("strategist_chat_history", [])
     st.session_state.pop("strategist_chat_proposal", None)
     st.session_state.pop("strategist_chat_digest", None)
+    st.session_state.pop("strategist_chat_revision_pending", None)
+    st.session_state.pop("strategist_chat_revision_error", None)
     st.session_state.pop("copilot_proposal", None)
     st.session_state.pop("copilot_approval_digest", None)
     return context, None
@@ -2160,6 +2330,53 @@ def render_batch_metadata_import(youtube, subject=None, secrets=None):
             st.session_state.pop(key, None)
         st.rerun()
 
+def _render_current_suggestions_popover(context, batch_active: bool = False) -> None:
+    """Keep the current validated suggestions available in a compact sidebar popover."""
+    if not context or batch_active:
+        return
+    proposal = st.session_state.get("strategist_chat_proposal")
+    if not isinstance(proposal, dict) or proposal.get("target_id") != context.get("target_id"):
+        return
+
+    angles = proposal.get("title_angles") or []
+    proposal_revision = int(proposal.get("revision") or 0)
+    label = f"✨ Current suggestions ({len(angles)} title options)" if angles else "✨ Current suggestion"
+    with st.sidebar.popover(label, width="stretch"):
+        if st.session_state.get("strategist_chat_revision_error"):
+            st.warning(st.session_state["strategist_chat_revision_error"])
+        st.caption("Saved in this conversation · not published")
+        current_title = (proposal.get("proposed") or {}).get("title") or "No title proposal"
+        st.markdown(f"**Staged title**")
+        st.write(current_title)
+        if angles:
+            st.caption("Choose a title angle to stage:")
+            for index, angle in enumerate(angles):
+                if st.button(
+                    f"{angle.get('label', 'Title option')}: {angle.get('title', '')}",
+                    key=f"copilot_sidebar_angle_{context['target_id']}_{proposal_revision}_{index}",
+                    width="stretch",
+                ):
+                    proposal["proposed"]["title"] = angle["title"]
+                    proposal["revision"] = int(proposal.get("revision") or 0) + 1
+                    st.session_state.pop("strategist_chat_digest", None)
+                    st.rerun()
+
+        description = (proposal.get("proposed") or {}).get("description") or ""
+        if description:
+            st.markdown("**Description preview**")
+            st.caption(description[:220] + ("…" if len(description) > 220 else ""))
+        tags = (proposal.get("proposed") or {}).get("tags") or []
+        if tags:
+            st.markdown("**Tags**")
+            st.caption(", ".join(tags[:10]))
+        rationale = proposal.get("rationale") or []
+        if rationale:
+            st.markdown("**Why these changes**")
+            for reason in rationale[:2]:
+                st.markdown(f"- {reason}")
+        st.caption("The full editable proposal and approval controls remain in the main workspace.")
+
+
 def render_copilot_chat(
     youtube=None,
     secrets=None,
@@ -2275,7 +2492,7 @@ def render_copilot_chat(
                 )
             with col_v2:
                 if st.button("Switch Video", key="btn_switch_video", use_container_width=True):
-                    for k in ("strategist_target_reference", "strategist_chat_proposal", "strategist_chat_digest", "copilot_proposal", "copilot_approval_digest"):
+                    for k in ("strategist_target_reference", "strategist_chat_proposal", "strategist_chat_digest", "copilot_proposal", "copilot_approval_digest", "strategist_chat_revision_pending", "strategist_chat_revision_error"):
                         st.session_state.pop(k, None)
                     st.rerun()
 
@@ -2373,6 +2590,26 @@ def render_copilot_chat(
                 unsafe_allow_html=True,
             )
 
+            if st.session_state.get("strategist_chat_revision_error"):
+                st.warning(st.session_state["strategist_chat_revision_error"])
+            field_contract = proposal.get("field_intents") or {}
+            field_map = field_contract.get("fields") or {}
+            changed_scope = [
+                name.replace("_", " ").title()
+                for name, item in field_map.items()
+                if isinstance(item, dict) and item.get("intent") in {"optimize", "exact", "clear"}
+            ]
+            preserved_scope = [
+                name.replace("_", " ").title()
+                for name, item in field_map.items()
+                if isinstance(item, dict) and item.get("intent") == "preserve"
+            ]
+            if field_map:
+                st.caption(
+                    "This request changes: " + (", ".join(changed_scope) if changed_scope else "nothing")
+                    + ". Unchanged: " + (", ".join(preserved_scope) if preserved_scope else "none") + "."
+                )
+
             # Title Angles Selector: display only validated model-authored options.
             angles = proposal.get("title_angles", [])
             if len(angles) == 3:
@@ -2382,20 +2619,24 @@ def render_copilot_chat(
                     with ang_cols[a_idx]:
                         if st.button(f"{ang['label']}\n{ang['title'][:45]}...", key=f"btn_ang_{a_idx}", use_container_width=True):
                             proposal["proposed"]["title"] = ang["title"]
+                            proposal["revision"] = int(proposal.get("revision") or 0) + 1
                             st.session_state.pop("strategist_chat_digest", None)
                             st.session_state.pop("copilot_approval_digest", None)
                             st.rerun()
-            elif proposal.get("title_preserved"):
-                st.caption("Current title preserved. This request only changes the description or tags.")
+            elif proposal.get("title_edit_mode") == "exact":
+                st.caption("Using the exact title text you supplied. No alternative title angles were generated.")
+            elif proposal.get("title_preserved") or proposal.get("title_edit_mode") == "preserve":
+                st.caption("Current staged title preserved. This request focuses on other metadata fields.")
             else:
                 st.warning("Three distinct title angles were not validated. Ask me to regenerate title options before publishing.")
 
             # Proposed Title Input with Counter
+            proposal_revision = int(proposal.get("revision") or 0)
             prop_title = proposal["proposed"].get("title", "")
             title_len = len(prop_title)
             title_color = "#34D399" if title_len <= 100 else "#EF4444"
             st.markdown(f"**Proposed Title** • <span style='color: {title_color}; font-size: 0.85rem; font-weight: 700;'>{title_len}/100 chars</span>", unsafe_allow_html=True)
-            edited_title = st.text_input("Proposed Title", value=prop_title, key=f"prop_title_{context['target_id']}", label_visibility="collapsed")
+            edited_title = st.text_input("Proposed Title", value=prop_title, key=f"prop_title_{context['target_id']}_{proposal_revision}", label_visibility="collapsed")
             if edited_title != prop_title:
                 proposal["proposed"]["title"] = edited_title
                 st.session_state.pop("strategist_chat_digest", None)
@@ -2417,7 +2658,7 @@ def render_copilot_chat(
                     """,
                     unsafe_allow_html=True,
                 )
-            edited_desc = st.text_area("Proposed Description", value=prop_desc, height=140, key=f"prop_desc_{context['target_id']}", label_visibility="collapsed")
+            edited_desc = st.text_area("Proposed Description", value=prop_desc, height=140, key=f"prop_desc_{context['target_id']}_{proposal_revision}", label_visibility="collapsed")
             if edited_desc != prop_desc:
                 proposal["proposed"]["description"] = edited_desc
                 st.session_state.pop("strategist_chat_digest", None)
@@ -2428,7 +2669,7 @@ def render_copilot_chat(
             tags_len = len(tag_str)
             tags_color = "#34D399" if tags_len <= 500 else "#EF4444"
             st.markdown(f"**Proposed YouTube Tags (Separate field)** • <span style='color: {tags_color}; font-size: 0.85rem; font-weight: 700;'>{tags_len}/500 chars</span>", unsafe_allow_html=True)
-            edited_tags_str = st.text_input("Proposed Tags", value=tag_str, key=f"prop_tags_{context['target_id']}", label_visibility="collapsed")
+            edited_tags_str = st.text_input("Proposed Tags", value=tag_str, key=f"prop_tags_{context['target_id']}_{proposal_revision}", label_visibility="collapsed")
             if edited_tags_str != tag_str:
                 proposal["proposed"]["tags"] = [t.strip() for t in edited_tags_str.split(",") if t.strip()]
                 st.session_state.pop("strategist_chat_digest", None)
@@ -2492,6 +2733,8 @@ def render_copilot_chat(
                     if st.button("✕ Dismiss Proposal", use_container_width=True, key="btn_dismiss_prop"):
                         st.session_state.pop("strategist_chat_proposal", None)
                         st.session_state.pop("strategist_chat_digest", None)
+                        st.session_state.pop("strategist_chat_revision_pending", None)
+                        st.session_state.pop("strategist_chat_revision_error", None)
                         st.rerun()
 
                 if approve_clicked:
@@ -2541,12 +2784,15 @@ def render_copilot_chat(
                         st.session_state["strategist_target_reference"]["target_snippet"] = deepcopy(proposal["proposed"])
                         st.session_state.pop("strategist_chat_proposal", None)
                         st.session_state.pop("strategist_chat_digest", None)
+                        st.session_state.pop("strategist_chat_revision_pending", None)
+                        st.session_state.pop("strategist_chat_revision_error", None)
                         st.rerun()
                     except Exception as error:
                         st.error(_apply_error_message(error))
 
     # Place background jobs below conversation history in the sidebar.
     with st.sidebar:
+        _render_current_suggestions_popover(context, batch_active=batch_active)
         _render_persistent_batch_jobs(youtube, subject)
 
     # Legacy in-session batch review remains available for batches created by older app versions.
@@ -2808,12 +3054,15 @@ def render_copilot_chat(
                 else starter_instruction
             )
 
-        # Invalidate previous proposal on every new turn or revision
+        # Keep the last valid proposal visible until its replacement passes validation.
         existing_proposal = st.session_state.get("strategist_chat_proposal")
         if existing_proposal and existing_proposal.get("target_id") != context["target_id"]:
             existing_proposal = None
+            st.session_state.pop("strategist_chat_proposal", None)
+        field_intents = _resolve_copilot_field_intents(clean_instruction)
         _append_history(history, "user", instruction)
-        st.session_state.pop("strategist_chat_proposal", None)
+        st.session_state["strategist_chat_revision_pending"] = True
+        st.session_state.pop("strategist_chat_revision_error", None)
         st.session_state.pop("strategist_chat_digest", None)
 
         # Generate proposal
@@ -2851,6 +3100,7 @@ def render_copilot_chat(
                         target_transcript=context.get("target_transcript", ""),
                         target_transcript_status=context.get("target_transcript_status", "Target transcript not loaded."),
                         performance_context=performance_context,
+                        field_intents=field_intents,
                     )
 
                     result, used_provider, used_model = _generate_with_fallbacks(
@@ -2875,16 +3125,29 @@ def render_copilot_chat(
                     if not isinstance(tags_res, list) or any(not isinstance(tag, str) for tag in tags_res):
                         raise ValueError("The AI proposal contains invalid tags.")
 
-                    preserve_title = _instruction_preserves_title(clean_instruction)
-                    proposed = deepcopy(context["target_snippet"])
-                    proposed.update({
-                        "title": context["target_snippet"].get("title", "") if preserve_title else title_res.strip(),
+                    # Start from the previous staged draft when revising, while keeping
+                    # the original live metadata as the immutable approval baseline.
+                    proposal_source = (
+                        existing_proposal["proposed"]
+                        if existing_proposal
+                        else context["target_snippet"]
+                    )
+                    field_values = {
+                        "title": title_res.strip(),
                         "description": desc_res,
                         "tags": tags_res,
-                    })
+                    }
+                    proposed = _apply_copilot_field_intents(
+                        proposal_source,
+                        field_values,
+                        field_intents,
+                    )
+
                     connector._validate_metadata(proposed)
 
-                    asst_msg = result.get("assistant_message", "I've formulated improved metadata options for this video.")
+                    title_mode = field_intents["fields"]["title"]["intent"]
+                    title_locked = title_mode in {"preserve", "exact"}
+                    asst_msg = result.get("assistant_message", "I've formulated metadata recommendations based on your request.")
                     rationale = result.get("rationale", [])
                     if not isinstance(rationale, list):
                         rationale = []
@@ -2892,8 +3155,8 @@ def render_copilot_chat(
                     st.markdown(asst_msg)
                     st.caption(f"{used_provider} • {used_model}")
 
-                    angles = [] if preserve_title else _extract_title_angles(result.get("title_angles"))
-                    if not preserve_title:
+                    angles = [] if title_locked else _extract_title_angles(result.get("title_angles"))
+                    if not title_locked:
                         if len(angles) != 3:
                             raise ValueError(
                                 "The AI provider did not return three distinct, valid title angles. "
@@ -2906,23 +3169,45 @@ def render_copilot_chat(
                                 "Please retry the optimization."
                             )
 
+                    next_proposal_revision = (
+                        int(existing_proposal.get("revision") or 0) + 1
+                        if existing_proposal else 1
+                    )
                     st.session_state["strategist_chat_proposal"] = {
+                        "revision": next_proposal_revision,
                         "target_id": context["target_id"],
                         "before": deepcopy(existing_proposal["before"] if existing_proposal else context["target_snippet"]),
                         "proposed": proposed,
                         "assistant_message": asst_msg,
                         "rationale": rationale,
                         "title_angles": angles,
-                        "title_preserved": preserve_title,
+                        "title_preserved": title_mode == "preserve",
+                        "title_edit_mode": title_mode,
+                        "field_intents": field_intents,
+                        "last_instruction": clean_instruction,
                     }
+                    st.session_state["strategist_chat_revision_pending"] = False
+                    st.session_state.pop("strategist_chat_revision_error", None)
                     _append_history(history, "assistant", asst_msg)
                 except (ValueError, RuntimeError, requests.RequestException, connector.MetadataValidationError) as err:
                     msg = str(err)
                     st.error(msg)
+                    st.session_state["strategist_chat_revision_pending"] = False
+                    if existing_proposal:
+                        st.session_state["strategist_chat_revision_error"] = (
+                            "This revision could not be validated. Your previous approved-for-review suggestions "
+                            "are still available below; they were not changed by this failed attempt."
+                        )
                     _append_history(history, "assistant", msg)
                 except Exception:
                     msg = "I couldn't prepare the proposal. Please check the video and try again."
                     st.error(msg)
+                    st.session_state["strategist_chat_revision_pending"] = False
+                    if existing_proposal:
+                        st.session_state["strategist_chat_revision_error"] = (
+                            "This revision could not be validated. Your previous approved-for-review suggestions "
+                            "are still available below; they were not changed by this failed attempt."
+                        )
                     _append_history(history, "assistant", msg)
         st.rerun()
 

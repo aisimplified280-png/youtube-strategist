@@ -353,6 +353,137 @@ class StrategistChatTests(unittest.TestCase):
         self.assertIn("[00:04] Target caption", prompt)
         self.assertIn("never use it to claim what the target video covers", prompt)
 
+    def test_copilot_field_intents_support_plain_english_requests(self):
+        title_only = strategist_chat._resolve_copilot_field_intents(
+            "Make the title more clickable and curiosity driven."
+        )
+        self.assertEqual(title_only["fields"]["title"]["intent"], "optimize")
+        self.assertEqual(title_only["fields"]["description"]["intent"], "preserve")
+        self.assertEqual(title_only["fields"]["tags"]["intent"], "preserve")
+
+        searchable = strategist_chat._resolve_copilot_field_intents(
+            "Make this video easier to find in YouTube search."
+        )
+        self.assertEqual(searchable["requested_fields"], ["title", "description", "tags"])
+
+        search_tags = strategist_chat._resolve_copilot_field_intents(
+            "Suggest better search tags for this topic."
+        )
+        self.assertEqual(search_tags["requested_fields"], ["tags"])
+        self.assertEqual(search_tags["fields"]["title"]["intent"], "preserve")
+        self.assertEqual(search_tags["fields"]["description"]["intent"], "preserve")
+
+        hook = strategist_chat._resolve_copilot_field_intents(
+            "Improve the first 150 characters and make the opening hook stronger."
+        )
+        self.assertEqual(hook["requested_fields"], ["description"])
+        self.assertEqual(hook["fields"]["title"]["intent"], "preserve")
+        self.assertEqual(hook["fields"]["tags"]["intent"], "preserve")
+
+        title_search = strategist_chat._resolve_copilot_field_intents(
+            "Make the title more searchable."
+        )
+        self.assertEqual(title_search["requested_fields"], ["title"])
+        self.assertEqual(title_search["fields"]["description"]["intent"], "preserve")
+
+        description_search = strategist_chat._resolve_copilot_field_intents(
+            "Make the description more searchable."
+        )
+        self.assertEqual(description_search["requested_fields"], ["description"])
+        self.assertEqual(description_search["fields"]["title"]["intent"], "preserve")
+
+        keyword_tags = strategist_chat._resolve_copilot_field_intents(
+            "Optimize tags with better search terms."
+        )
+        self.assertEqual(keyword_tags["requested_fields"], ["tags"])
+        self.assertEqual(keyword_tags["fields"]["title"]["intent"], "preserve")
+        self.assertEqual(keyword_tags["fields"]["description"]["intent"], "preserve")
+
+        full_review = strategist_chat._resolve_copilot_field_intents(
+            "Please do a full metadata review and optimize everything."
+        )
+        self.assertEqual(full_review["requested_fields"], ["title", "description", "tags"])
+
+    def test_copilot_field_intents_respect_exact_and_preserve_instructions(self):
+        intents = strategist_chat._resolve_copilot_field_intents(
+            'Set the title to "Build an AI Assistant in 10 Minutes" and keep the description and tags unchanged.'
+        )
+        self.assertEqual(intents["fields"]["title"]["intent"], "exact")
+        self.assertEqual(
+            intents["fields"]["title"]["exact_value"],
+            "Build an AI Assistant in 10 Minutes",
+        )
+        self.assertEqual(intents["fields"]["description"]["intent"], "preserve")
+        self.assertEqual(intents["fields"]["tags"]["intent"], "preserve")
+
+    def test_copilot_applies_only_requested_fields_and_preserves_existing_draft(self):
+        current = {
+            "title": "Existing staged title",
+            "description": "Existing staged description",
+            "tags": ["existing", "staged"],
+            "categoryId": "28",
+        }
+        intents = {
+            "fields": {
+                "title": {"intent": "optimize"},
+                "description": {"intent": "preserve"},
+                "tags": {"intent": "preserve"},
+            }
+        }
+        result = strategist_chat._apply_copilot_field_intents(
+            current,
+            {
+                "title": "A stronger title",
+                "description": "Model rewrote this but was not asked",
+                "tags": ["unrequested", "tags"],
+            },
+            intents,
+        )
+        self.assertEqual(result["title"], "A stronger title")
+        self.assertEqual(result["description"], "Existing staged description")
+        self.assertEqual(result["tags"], ["existing", "staged"])
+        self.assertEqual(result["categoryId"], "28")
+
+    def test_copilot_applies_exact_and_clear_values_without_model_rewriting_them(self):
+        current = {
+            "title": "Current title",
+            "description": "Current description",
+            "tags": ["current"],
+        }
+        intents = {
+            "fields": {
+                "title": {"intent": "exact", "exact_value": "Exact owner title"},
+                "description": {"intent": "clear"},
+                "tags": {"intent": "exact", "exact_value": ["one", "two"]},
+            }
+        }
+        result = strategist_chat._apply_copilot_field_intents(
+            current,
+            {"title": "AI title", "description": "AI description", "tags": ["AI"]},
+            intents,
+        )
+        self.assertEqual(result["title"], "Exact owner title")
+        self.assertEqual(result["description"], "")
+        self.assertEqual(result["tags"], ["one", "two"])
+
+    def test_metadata_prompt_contains_field_scope_contract(self):
+        field_intents = strategist_chat._resolve_copilot_field_intents(
+            "Improve only the description hook; keep title and tags."
+        )
+        prompt = strategist_chat._build_prompt(
+            {"title": "Current", "description": "Current description", "tags": ["one"]},
+            {},
+            "",
+            "No reference",
+            [],
+            "Improve only the description hook; keep title and tags.",
+            field_intents=field_intents,
+        )
+        self.assertIn("FIELD INTENT CONTRACT", prompt)
+        self.assertIn('"title": {"exact_value": null, "intent": "preserve"}', prompt)
+        self.assertIn('"description": {"exact_value": null, "intent": "optimize"}', prompt)
+        self.assertIn("Do not modify unrequested fields", prompt)
+
     @patch("core.llm.call_gemini_api")
     def test_model_fallback_on_quota_error(self, call_gemini):
         valid = json.dumps({"title": "A title", "description": "Text", "tags": []})
