@@ -9,12 +9,15 @@ import streamlit as st
 
 from core.oauth import create_purpose_state, build_flow, YOUTUBE_SCOPES, MEMORY_SCOPES
 from core.llm import resolve_ai_profile
+from core.ai_usage import AIUsageBudget
+from core.auth import is_demo_mode
 from ui.components import status_pill
 
 
 def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds=None, token_store=None):
     """Render Settings & Connections health overview."""
     secrets = secrets or {}
+    is_demo = is_demo_mode()
 
     st.markdown(
         """
@@ -156,6 +159,42 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                 "Cross-provider fallback: "
                 + ("enabled by owner policy" if ai_profile["allow_cross_provider_fallback"] else "disabled")
             )
+
+            st.markdown("**Shared daily AI budget**")
+            budget = AIUsageBudget(secrets)
+            if not budget.enabled:
+                st.caption(
+                    "Usage limits are not connected in this runtime. Configure Supabase service-role "
+                    "credentials and apply the AI usage-budget migration to enable app-wide tracking."
+                )
+            else:
+                budget_columns = st.columns(2)
+                provider_details = [
+                    ("Gemini", "gemini", ai_profile["gemini_key"]),
+                    ("Groq", "groq", ai_profile["groq_key"]),
+                ]
+                for column, (provider_label, provider_key, api_key) in zip(budget_columns, provider_details):
+                    with column:
+                        st.markdown(f"**{provider_label}**")
+                        if not api_key:
+                            st.caption("API key not configured.")
+                            continue
+                        usage = budget.get_usage(provider_key, api_key)
+                        if usage is None:
+                            st.caption(
+                                "Usage ledger not available yet. Apply migration "
+                                "`20261203090000_ai_usage_budget_ledger.sql` after merging the AI routing update."
+                            )
+                            continue
+                        st.metric(
+                            "Daily tokens used",
+                            f"{usage['tokens_used']:,} / {usage['tokens_limit']:,}",
+                        )
+                        st.progress(min(1.0, usage["tokens_used"] / max(1, usage["tokens_limit"])))
+                        st.caption(
+                            f"Requests: {usage['requests_used']:,} / {usage['requests_limit']:,} · "
+                            f"Remaining: {usage['tokens_remaining']:,} tokens"
+                        )
         except Exception as error:
             st.error(f"AI routing policy is invalid: {type(error).__name__}")
             st.caption("AI features will remain unavailable until the selected provider/model settings are corrected.")
