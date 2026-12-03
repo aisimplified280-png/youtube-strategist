@@ -159,6 +159,54 @@ class AIUsageBudget:
                 ) from error
             return None
 
+    def get_usage(self, provider: str, api_key: str) -> dict | None:
+        """Read today's app-wide usage for one provider credential without exposing it."""
+        provider = str(provider or "").strip().lower()
+        if provider not in self.limits or not self.enabled or not str(api_key or "").strip():
+            return None
+        fingerprint = hashlib.sha256(str(api_key).strip().encode("utf-8")).hexdigest()
+        usage_date = datetime.now(ZoneInfo(self.timezone)).date().isoformat()
+        try:
+            response = requests.get(
+                f"{self.url}/rest/v1/ai_usage_daily",
+                headers={
+                    "apikey": self.service_key,
+                    "Authorization": f"Bearer {self.service_key}",
+                    "Accept": "application/json",
+                },
+                params={
+                    "credential_fingerprint": f"eq.{fingerprint}",
+                    "provider": f"eq.{provider}",
+                    "usage_date": f"eq.{usage_date}",
+                    "select": "request_count,reserved_tokens,actual_tokens",
+                    "limit": "1",
+                },
+                timeout=10,
+            )
+            response.raise_for_status()
+            rows = response.json()
+            row = rows[0] if isinstance(rows, list) and rows else {}
+            requests_used = max(0, int(row.get("request_count") or 0))
+            reserved = max(0, int(row.get("reserved_tokens") or 0))
+            actual = max(0, int(row.get("actual_tokens") or 0))
+            limits = self.limits[provider]
+            tokens_used = reserved + actual
+            return {
+                "provider": provider,
+                "usage_date": usage_date,
+                "requests_used": requests_used,
+                "requests_limit": limits["requests"],
+                "requests_remaining": max(0, limits["requests"] - requests_used),
+                "tokens_used": tokens_used,
+                "reserved_tokens": reserved,
+                "actual_tokens": actual,
+                "tokens_limit": limits["tokens"],
+                "tokens_remaining": max(0, limits["tokens"] - tokens_used),
+            }
+        except Exception as error:
+            log.warning("Could not read AI usage status for %s (%s).", provider, type(error).__name__)
+            return None
+
     def settle(self, reservation: dict | None, actual_tokens: int | None) -> None:
         """Release reserved capacity and account for actual usage when known."""
         if not reservation or not self.enabled:
