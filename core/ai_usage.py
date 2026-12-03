@@ -73,9 +73,12 @@ class AIUsageBudget:
             or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
             or ""
         )
-        self.enabled = bool(self.url and self.service_key and _as_bool(
-            budgets.get("enabled", config.get("AI_USAGE_BUDGET_ENABLED")), True
-        ))
+        # If an owner explicitly enables budgets, keep the guard active even when
+        # Supabase credentials are missing. reserve() will then fail closed instead
+        # of silently allowing unmetered provider calls. When no explicit setting is
+        # supplied, enable automatically only when the ledger credentials exist.
+        enabled_setting = budgets.get("enabled", config.get("AI_USAGE_BUDGET_ENABLED"))
+        self.enabled = _as_bool(enabled_setting, bool(self.url and self.service_key))
         self.fail_closed = _as_bool(
             budgets.get("fail_closed", config.get("AI_USAGE_BUDGET_FAIL_CLOSED")), True
         )
