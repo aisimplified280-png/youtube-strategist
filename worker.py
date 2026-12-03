@@ -138,7 +138,14 @@ def process_one_job(store, cipher, groq_key, gemini_key):
                 "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "false"),
                 "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "false"),
             },
-            "groq": {"api_key": groq_key, "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")},
+            "groq": {
+                "api_key": groq_key,
+                "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+                "fallback_models": [
+                    model.strip() for model in os.getenv("GROQ_FALLBACK_MODELS", "").split(",")
+                    if model.strip()
+                ],
+            },
             "gemini": {
                 "api_key": gemini_key,
                 "batch_model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
