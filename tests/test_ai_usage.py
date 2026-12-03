@@ -24,6 +24,15 @@ class AIUsageBudgetTests(unittest.TestCase):
         self.assertIsNone(budget.reserve("gemini", "test-key", "prompt", 100))
         budget.settle(None, 50)
 
+    def test_explicitly_enabled_budget_without_supabase_credentials_fails_closed(self):
+        budget = AIUsageBudget({
+            "AI_USAGE_BUDGET_ENABLED": "true",
+            "AI_USAGE_BUDGET_FAIL_CLOSED": "true",
+        })
+        self.assertTrue(budget.enabled)
+        with self.assertRaisesRegex(AIUsageBudgetError, "budget service is unavailable"):
+            budget.reserve("gemini", "api-key", "prompt", 100)
+
     @patch("core.ai_usage.requests.post")
     def test_reservation_uses_hashed_credentials_and_settles_unknown_usage_conservatively(self, post):
         reserve_response = Mock()
