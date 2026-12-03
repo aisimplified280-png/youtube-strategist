@@ -1461,6 +1461,7 @@ Evidence:
                         "max_completion_tokens": 8000,
                         "reasoning_effort": "high" if cadence in {"weekly", "monthly"} else "medium",
                         "include_reasoning": False,
+                        "stream_options": {"include_usage": True},
                         "response_format": {"type": "json_object"},
                     },
                     stream=True,
