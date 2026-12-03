@@ -110,7 +110,16 @@ class AIUsageBudget:
 
         # Reserve conservatively: provider-specific tokenizers differ and Unicode-heavy
         # metadata/transcripts often consume more tokens per character than English text.
-        prompt_tokens = max(1, math.ceil(len(str(prompt or "")) / 3.0))
+        prompt_text = str(prompt or "")
+        ascii_chars = sum(1 for char in prompt_text if ord(char) < 128)
+        non_ascii_chars = len(prompt_text) - ascii_chars
+        # Unicode-heavy transcripts/comments can tokenize less compactly than
+        # English. Use a stricter estimate for those segments rather than assume
+        # a fixed English characters-per-token ratio.
+        prompt_tokens = max(
+            1,
+            math.ceil(ascii_chars / 3.0 + non_ascii_chars / 1.5),
+        )
         output_tokens = _int_setting(max_output_tokens, 1024, maximum=32_768)
         reserved_tokens = prompt_tokens + output_tokens
         fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
