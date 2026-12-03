@@ -605,15 +605,11 @@ class TestGeminiDecisionPipeline(unittest.TestCase):
         self.assertIn("Do not add factual claims", prompt)
         self.assertEqual(report["metadata_candidates"][0]["fields_to_modify"], [])
 
-    def test_strategy_model_defaults_match_api_key_benchmark(self):
-        self.assertEqual(DEFAULT_STRATEGY_MODEL, "gemini-3.6-flash")
+    def test_strategy_model_defaults_use_current_stable_flash_chain(self):
+        self.assertEqual(DEFAULT_STRATEGY_MODEL, "gemini-3.8-flash")
         self.assertEqual(
             list(DEFAULT_STRATEGY_FALLBACKS),
-            [
-                "gemini-3.5-flash-lite",
-                "gemini-flash-lite-latest",
-                "gemini-3-flash-preview",
-            ],
+            ["gemini-3.7-flash", "gemini-3.5-flash-lite"],
         )
 
     def test_configured_gemini_model_is_attempted_without_catalogue_preflight(self):

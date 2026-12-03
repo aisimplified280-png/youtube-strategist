@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import unicodedata
@@ -13,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
+from core.ai_usage import AIUsageBudget, AIUsageBudgetError
 import youtube_analytics_connector as connector
 import youtube_dashboard
 from core.channel_intelligence import discover_scheduled_uploads
@@ -21,12 +23,9 @@ GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{mode
 GEMINI_STREAM_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 # The scheduled Channel Strategist uses this ordered, explicitly configured chain.
-DEFAULT_STRATEGY_MODEL = "gemini-3.6-flash"
-DEFAULT_STRATEGY_FALLBACKS = (
-    "gemini-3.5-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-3-flash-preview",
-)
+DEFAULT_STRATEGY_MODEL = "gemini-3.8-flash"
+DEFAULT_STRATEGY_FALLBACKS = ("gemini-3.7-flash", "gemini-3.5-flash-lite")
+
 DEFAULT_GROQ_STRATEGY_MODEL = "openai/gpt-oss-120b"
 DEFAULT_GROQ_STRATEGY_FALLBACKS = ("openai/gpt-oss-20b",)
 VIDEO_METRICS = (
@@ -1056,6 +1055,36 @@ def _normalize_strategy_report(text: str, opportunities: List[Dict[str, Any]]) -
     return report
 
 
+def _reported_usage_tokens(usage: Any) -> Optional[int]:
+    """Normalize Gemini/Groq usage metadata to a total token count."""
+    if not isinstance(usage, dict):
+        return None
+    for key in ("totalTokenCount", "total_tokens", "totalTokens"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return max(0, int(value))
+    input_tokens = usage.get("promptTokenCount", usage.get("prompt_tokens"))
+    output_tokens = usage.get("candidatesTokenCount", usage.get("completion_tokens"))
+    thoughts = usage.get("thoughtsTokenCount", 0)
+    if isinstance(input_tokens, (int, float)) and isinstance(output_tokens, (int, float)):
+        return max(0, int(input_tokens) + int(output_tokens) + int(thoughts or 0))
+    return None
+
+
+def _strategy_usage_budget() -> AIUsageBudget:
+    """Build the same application-wide budget policy used by interactive AI tasks."""
+    config = {}
+    for key in (
+        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "AI_USAGE_BUDGET_ENABLED",
+        "AI_USAGE_BUDGET_FAIL_CLOSED", "AI_USAGE_BUDGET_TIMEZONE",
+        "AI_DAILY_BUDGET_GEMINI_REQUESTS", "AI_DAILY_BUDGET_GEMINI_TOKENS",
+        "AI_DAILY_BUDGET_GROQ_REQUESTS", "AI_DAILY_BUDGET_GROQ_TOKENS",
+    ):
+        if os.getenv(key) is not None:
+            config[key] = os.getenv(key)
+    return AIUsageBudget(config)
+
+
 def generate_strategy_report(
     snapshot: Dict[str, Any],
     api_key: str,
@@ -1204,12 +1233,24 @@ Evidence:
         raise RuntimeError("No valid Gemini strategy model IDs were configured.")
 
     failures = []
+    usage_budget = _strategy_usage_budget()
+    budget_by_provider = {"gemini": False, "groq": False}
+    gemini_thinking_level = "HIGH" if cadence in {"weekly", "monthly"} else "MEDIUM"
     for candidate in candidates:
+        if budget_by_provider["gemini"]:
+            break
         streamed_text = ""
         stream_metadata = {}
         for attempt in range(3):
             response = None
             attempt_started = time.monotonic()
+            reservation = None
+            try:
+                reservation = usage_budget.reserve("gemini", api_key, prompt, 8000)
+            except AIUsageBudgetError as budget_error:
+                failures.append(f"Gemini {candidate}: {budget_error}")
+                budget_by_provider["gemini"] = True
+                break
             if progress_callback:
                 progress_callback({
                     "provider": "gemini",
@@ -1236,7 +1277,7 @@ Evidence:
                             "responseMimeType": "application/json",
                             "temperature": 0.2,
                             "maxOutputTokens": 8000,
-                            "thinkingConfig": {"thinkingLevel": "LOW"},
+                            "thinkingConfig": {"thinkingLevel": gemini_thinking_level},
                         },
                     },
                     stream=True,
@@ -1251,10 +1292,18 @@ Evidence:
                         started_at=attempt_started,
                     )
                     response.close()
+                    # Missing usage means settle(None) and conservatively charge
+                    # the full token reservation, including potentially hidden thinking.
+                    usage_tokens = _reported_usage_tokens(stream_metadata.get("usage"))
+                    usage_budget.settle(reservation, usage_tokens)
+                    reservation = None
                     break
             except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
                 if response is not None:
                     response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+                    reservation = None
                 streamed_text = ""
                 stream_metadata = {}
                 if attempt < 2:
@@ -1277,11 +1326,17 @@ Evidence:
             except ValueError as error:
                 if response is not None:
                     response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+                    reservation = None
                 failures.append(f"Gemini {candidate}: invalid stream ({str(error)[:300]})")
                 break
             except requests.RequestException as error:
                 if response is not None:
                     response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+                    reservation = None
                 failures.append(f"Gemini {candidate}: request error {type(error).__name__}")
                 break
 
@@ -1289,6 +1344,16 @@ Evidence:
                 status_code = response.status_code
                 error_text = _gemini_error_message(response)
                 response.close()
+                if reservation is not None:
+                    # Authentication, invalid-model and rate-limit responses did
+                    # not return generated content. A server-side 5xx is uncertain,
+                    # so keep the full reservation charged.
+                    known_no_completion = status_code in {400, 401, 403, 404, 429}
+                    usage_budget.settle(
+                        reservation,
+                        0 if known_no_completion else None,
+                    )
+                    reservation = None
 
                 if status_code == 401:
                     raise RuntimeError(
@@ -1314,6 +1379,9 @@ Evidence:
                 failures.append(f"Gemini {candidate}: HTTP {status_code} ({error_text})")
                 break
 
+        if reservation is not None:
+            usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+            reservation = None
         if not streamed_text:
             continue
 
@@ -1340,6 +1408,8 @@ Evidence:
 
     # Cross-provider fallback is deliberately local to this strategy pipeline.
     # It is not enabled in the shared LLM router and cannot affect other app tasks.
+    if budget_by_provider["gemini"]:
+        failures.append("Gemini daily token/request budget exhausted; routed to Groq if its budget is available.")
     if not groq_api_key:
         raise RuntimeError(
             "Gemini strategy analysis failed after exhausting the configured Gemini model chain. "
@@ -1358,11 +1428,20 @@ Evidence:
 
     groq_failures = []
     for candidate in groq_models:
+        if budget_by_provider["groq"]:
+            break
         streamed_text = ""
         stream_metadata = {}
         for attempt in range(2):
             response = None
             attempt_started = time.monotonic()
+            reservation = None
+            try:
+                reservation = usage_budget.reserve("groq", groq_api_key, prompt, 8000)
+            except AIUsageBudgetError as budget_error:
+                groq_failures.append(f"Groq {candidate}: {budget_error}")
+                budget_by_provider["groq"] = True
+                break
             if progress_callback:
                 progress_callback({
                     "provider": "groq",
@@ -1386,9 +1465,10 @@ Evidence:
                         "model": candidate,
                         "messages": [{"role": "user", "content": prompt}],
                         "stream": True,
-                        "max_completion_tokens": 16000,
-                        "reasoning_effort": "high",
+                        "max_completion_tokens": 8000,
+                        "reasoning_effort": "high" if cadence in {"weekly", "monthly"} else "medium",
                         "include_reasoning": False,
+                        "stream_options": {"include_usage": True},
                         "response_format": {"type": "json_object"},
                     },
                     stream=True,
@@ -1403,10 +1483,18 @@ Evidence:
                         started_at=attempt_started,
                     )
                     response.close()
+                    usage_tokens = _reported_usage_tokens(stream_metadata.get("usage"))
+                    if usage_tokens is None:
+                        usage_tokens = max(1, len(prompt + streamed_text) // 4)
+                    usage_budget.settle(reservation, usage_tokens)
+                    reservation = None
                     break
             except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
                 if response is not None:
                     response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+                    reservation = None
                 streamed_text = ""
                 stream_metadata = {}
                 if attempt < 1:
@@ -1429,11 +1517,17 @@ Evidence:
             except ValueError as error:
                 if response is not None:
                     response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+                    reservation = None
                 groq_failures.append(f"Groq {candidate}: invalid stream ({str(error)[:300]})")
                 break
             except requests.RequestException as error:
                 if response is not None:
                     response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+                    reservation = None
                 groq_failures.append(f"Groq {candidate}: request error {type(error).__name__}")
                 break
 
@@ -1441,19 +1535,27 @@ Evidence:
                 status_code = response.status_code
                 error_text = str(getattr(response, "text", "") or "")[:500]
                 response.close()
+                if reservation is not None:
+                    usage_budget.settle(reservation, 0)
+                    reservation = None
                 if status_code in {400, 401, 403}:
                     raise RuntimeError(
                         f"Groq strategy fallback rejected the request (HTTP {status_code}); "
                         "check GROQ_API_KEY, model access and request compatibility. "
                         + error_text
                     )
-                retryable = status_code in {408, 429, 500, 502, 503, 504}
+                # A Groq 429 is an exhausted rate/quota window, not a transient
+                # network blip; advance to another model/provider immediately.
+                retryable = status_code in {408, 500, 502, 503, 504}
                 if retryable and attempt < 1:
                     time.sleep(1)
                     continue
                 groq_failures.append(f"Groq {candidate}: HTTP {status_code} ({error_text})")
                 break
 
+        if reservation is not None:
+            usage_budget.settle(reservation, reservation.get("reserved_tokens"))
+            reservation = None
         if not streamed_text:
             continue
 

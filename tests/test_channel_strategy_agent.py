@@ -251,7 +251,7 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         with (
             patch.object(
                 strategy_agent, "_list_available_strategy_models",
-                return_value={"gemini-3.6-flash"},
+                return_value={"gemini-3.8-flash"},
             ),
             patch.object(
                 strategy_agent.requests, "post",
@@ -268,7 +268,7 @@ class GeminiStructuredResponseTests(unittest.TestCase):
             )
 
         self.assertEqual(result["executive_summary"], "ok")
-        self.assertEqual(used_model, "gemini-3.6-flash")
+        self.assertEqual(used_model, "gemini-3.8-flash")
         self.assertEqual(post.call_count, 3)
         self.assertEqual(
             [call.kwargs["timeout"] for call in post.call_args_list],
@@ -331,7 +331,6 @@ class GeminiGroqFallbackTests(unittest.TestCase):
             self._gemini_http_error(404),
             self._gemini_http_error(404),
             self._gemini_http_error(404),
-            self._gemini_http_error(404),
             self._groq_success(self.report),
         ]
         progress = []
@@ -352,24 +351,23 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         expected_gemini_order = [DEFAULT_STRATEGY_MODEL, *DEFAULT_STRATEGY_FALLBACKS]
         actual_gemini_order = [
             call.args[0].split("/models/", 1)[1].split(":", 1)[0]
-            for call in post.call_args_list[:4]
+            for call in post.call_args_list[:len(expected_gemini_order)]
         ]
         self.assertEqual(actual_gemini_order, expected_gemini_order)
-        self.assertEqual(post.call_count, 5)
+        self.assertEqual(post.call_count, len(expected_gemini_order) + 1)
         self.assertEqual(model_used, f"groq:{DEFAULT_GROQ_STRATEGY_MODEL}")
         self.assertEqual(result["executive_summary"], self.report["executive_summary"])
 
-        groq_payload = post.call_args_list[4].kwargs["json"]
+        groq_payload = post.call_args_list[len(expected_gemini_order)].kwargs["json"]
         self.assertEqual(groq_payload["model"], DEFAULT_GROQ_STRATEGY_MODEL)
-        self.assertEqual(groq_payload["reasoning_effort"], "high")
+        self.assertEqual(groq_payload["reasoning_effort"], "medium")
         self.assertFalse(groq_payload["include_reasoning"])
         self.assertEqual(groq_payload["response_format"], {"type": "json_object"})
         self.assertTrue(groq_payload["stream"])
         self.assertTrue(any(event.get("provider") == "groq" for event in progress))
 
-    def test_fourth_gemini_model_wins_and_groq_is_not_called(self):
+    def test_last_configured_gemini_fallback_wins_and_groq_is_not_called(self):
         responses = [
-            self._gemini_http_error(404),
             self._gemini_http_error(404),
             self._gemini_http_error(404),
             self._gemini_success(self.report),
@@ -384,7 +382,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
 
         self.assertEqual(model_used, DEFAULT_STRATEGY_FALLBACKS[-1])
         self.assertEqual(result["executive_summary"], self.report["executive_summary"])
-        self.assertEqual(post.call_count, 4)
+        self.assertEqual(post.call_count, 3)
         self.assertNotIn("groq", post.call_args_list[-1].args[0])
 
     def test_gemini_authentication_error_does_not_switch_to_groq(self):
@@ -404,7 +402,6 @@ class GeminiGroqFallbackTests(unittest.TestCase):
             self._gemini_http_error(404),
             self._gemini_http_error(404),
             self._gemini_http_error(404),
-            self._gemini_http_error(404),
             self._groq_success(self.report),
         ]
         with patch.object(strategy_agent.requests, "post", side_effect=responses) as post:
@@ -416,9 +413,9 @@ class GeminiGroqFallbackTests(unittest.TestCase):
                 groq_model=DEFAULT_GROQ_STRATEGY_MODEL,
                 groq_fallback_models=list(DEFAULT_GROQ_STRATEGY_FALLBACKS),
             )
-        self.assertEqual(post.call_count, 6)
-        self.assertEqual(post.call_args_list[4].kwargs["json"]["model"], DEFAULT_GROQ_STRATEGY_MODEL)
-        self.assertEqual(post.call_args_list[5].kwargs["json"]["model"], DEFAULT_GROQ_STRATEGY_FALLBACKS[0])
+        self.assertEqual(post.call_count, 5)
+        self.assertEqual(post.call_args_list[3].kwargs["json"]["model"], DEFAULT_GROQ_STRATEGY_MODEL)
+        self.assertEqual(post.call_args_list[4].kwargs["json"]["model"], DEFAULT_GROQ_STRATEGY_FALLBACKS[0])
         self.assertEqual(model_used, f"groq:{DEFAULT_GROQ_STRATEGY_FALLBACKS[0]}")
         self.assertEqual(result["executive_summary"], self.report["executive_summary"])
 

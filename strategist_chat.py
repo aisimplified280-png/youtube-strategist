@@ -27,22 +27,18 @@ import content_memory
 import core.batch_metadata as batch_metadata
 import core.batch_instructions as batch_instructions
 from core.creator_db import record_proposal_decision, get_recent_proposal_history
-from core.llm import resolve_ai_profile
+from core.llm import LLMError, LLMRouter, resolve_ai_profile
 import youtube_analytics_connector as connector
 import youtube_dashboard
 
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 GROQ_CHAT_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-DEFAULT_MODEL = "gemini-3.6-flash"
-DEFAULT_GEMINI_FALLBACKS = [
-    "gemini-3.5-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-3-flash-preview",
-]
-DEFAULT_BATCH_GEMINI_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_BATCH_GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.6-flash"]
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_FALLBACKS = ["gemini-3.7-flash", "gemini-3.5-flash-lite"]
+DEFAULT_BATCH_GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_BATCH_GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 MAX_TRANSCRIPT_CHARS = 12000
 MAX_HISTORY_TURNS = 10
 
@@ -342,108 +338,42 @@ def _extract_json(text: Any) -> Dict[str, Any]:
 
 
 def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None):
-    """Execute Gemini generation with only the supplied, policy-approved model list."""
-    if not isinstance(api_key, str) or not api_key.strip():
-        raise ValueError("Add [gemini].api_key to Streamlit Secrets to enable Gemini.")
-
-    candidates = []
-    for candidate in [model or DEFAULT_MODEL, *(fallback_models or [])]:
-        candidate = str(candidate).strip()
-        if candidate and re.fullmatch(r"[A-Za-z0-9._-]+", candidate) and candidate not in candidates:
-            candidates.append(candidate)
-    if not candidates:
-        raise ValueError("Configure at least one valid Gemini model name.")
-
-    failures = []
-    for candidate in candidates:
-        try:
-            response = requests.post(
-                GEMINI_ENDPOINT.format(model=candidate),
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json={
-                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "responseMimeType": "application/json",
-                        "temperature": 0.7,
-                        "maxOutputTokens": 4096,
-                        "thinkingConfig": {"thinkingLevel": "HIGH"},
-                    },
-                },
-                timeout=60,
-            )
-        except requests.RequestException:
-            failures.append(f"{candidate}: network/timeout")
-            continue
-
-        if response.status_code in (401, 403):
-            raise RuntimeError("Gemini rejected the API key or access. Check [gemini].api_key and API permissions.")
-        if response.status_code in (404, 408, 429) or response.status_code >= 500:
-            failures.append(f"{candidate}: HTTP {response.status_code}")
-            continue
-        if response.status_code >= 400:
-            raise RuntimeError(f"Gemini request was rejected (HTTP {response.status_code}); check prompt and model configuration.")
-        try:
-            payload = response.json()
-            text = payload["candidates"][0]["content"]["parts"][0]["text"]
-            return _extract_json(text), candidate
-        except (ValueError, KeyError, IndexError, TypeError):
-            failures.append(f"{candidate}: invalid response")
-            continue
-
-    tried = ", ".join(candidates)
-    details = "; ".join(failures)
-    raise RuntimeError(f"All configured Gemini models failed ({tried}). Details: {details}")
+    """Compatibility wrapper routed through the shared, budget-aware Gemini gateway."""
+    config = {
+        "ai": {
+            "provider": "gemini",
+            "allow_model_fallbacks": bool(fallback_models),
+            "allow_cross_provider_fallback": False,
+        },
+        "gemini": {
+            "api_key": str(api_key or ""),
+            "metadata_model": model or DEFAULT_MODEL,
+            "fallback_models": list(fallback_models or []),
+        },
+    }
+    router = LLMRouter(config, task="metadata_editor")
+    raw, _provider, model_used = router.generate(prompt)
+    return _extract_json(raw), model_used
 
 
 def _groq_generate(api_key: str, model: str, prompt: str, fallback_models=None):
-    """Call Groq only when selected, with only policy-approved fallback models."""
-    if not isinstance(api_key, str) or not api_key.strip():
-        raise ValueError("Add [groq].api_key to Streamlit Secrets to enable Groq.")
-    candidates = []
-    for candidate in [model or DEFAULT_GROQ_MODEL, *(fallback_models or [])]:
-        candidate = str(candidate).strip()
-        if candidate and re.fullmatch(r"[A-Za-z0-9._/-]+", candidate) and candidate not in candidates:
-            candidates.append(candidate)
-    if not candidates:
-        raise ValueError("Configure at least one valid Groq model name.")
+    """Compatibility wrapper routed through the shared, budget-aware Groq gateway."""
+    config = {
+        "ai": {
+            "provider": "groq",
+            "allow_model_fallbacks": bool(fallback_models),
+            "allow_cross_provider_fallback": False,
+        },
+        "groq": {
+            "api_key": str(api_key or ""),
+            "model": model or DEFAULT_GROQ_MODEL,
+            "fallback_models": list(fallback_models or []),
+        },
+    }
+    router = LLMRouter(config, task="metadata_editor")
+    raw, _provider, model_used = router.generate(prompt)
+    return _extract_json(raw), model_used
 
-    failures = []
-    for candidate in candidates:
-        try:
-            response = requests.post(
-                GROQ_CHAT_ENDPOINT,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": candidate,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.7,
-                    "max_tokens": 4096,
-                },
-                timeout=90,
-            )
-        except requests.RequestException:
-            failures.append(f"{candidate}: network/timeout")
-            continue
-
-        if response.status_code == 429 or response.status_code >= 500 or response.status_code == 404:
-            failures.append(f"{candidate}: HTTP {response.status_code}")
-            continue
-        if response.status_code in (401, 403):
-            failures.append(f"{candidate}: authentication/permission HTTP {response.status_code}")
-            break
-        if response.status_code >= 400:
-            failures.append(f"{candidate}: HTTP {response.status_code}")
-            continue
-        try:
-            payload = response.json()
-            response_text = payload["choices"][0]["message"]["content"]
-            return _extract_json(response_text), candidate
-        except (ValueError, KeyError, IndexError, TypeError):
-            failures.append(f"{candidate}: invalid response")
-            continue
-
-    raise RuntimeError("Groq unavailable: " + "; ".join(failures or ["no usable model configured"]))
 
 
 def _validate_proposal_payload(result, preserve_title=False):
@@ -470,57 +400,80 @@ def _validate_proposal_payload(result, preserve_title=False):
     return True, None
 
 
-def _generate_with_fallbacks(groq_key, groq_model, groq_fallbacks,
-                             gemini_key, gemini_model, gemini_fallbacks, prompt,
-                             validator=None, primary_provider="gemini",
-                             allow_model_fallbacks=False,
-                             allow_cross_provider_fallback=False):
-    """Generate with one model/provider by default; every fallback requires explicit policy."""
-    if not allow_model_fallbacks:
-        groq_fallbacks = []
-        gemini_fallbacks = []
-    failures = []
-    providers = {
-        "groq": (
-            "Groq",
-            groq_key,
-            lambda: _groq_generate(groq_key, groq_model, prompt, groq_fallbacks),
-        ),
-        "gemini": (
-            "Gemini",
-            gemini_key,
-            lambda: _gemini_generate(gemini_key, gemini_model, prompt, gemini_fallbacks),
-        ),
-    }
-    primary_provider = str(primary_provider or "gemini").strip().lower()
-    if primary_provider not in providers:
-        raise ValueError("AI provider must be 'gemini' or 'groq'.")
-    order = [primary_provider]
-    if allow_cross_provider_fallback:
-        order.append("groq" if primary_provider == "gemini" else "gemini")
+def _generate_with_fallbacks(
+    groq_key, groq_model, groq_fallbacks,
+    gemini_key, gemini_model, gemini_fallbacks, prompt,
+    validator=None, primary_provider="gemini",
+    allow_model_fallbacks=False,
+    allow_cross_provider_fallback=False,
+    runtime_config=None,
+    task="metadata_editor",
+):
+    """Generate through the shared application router and its daily token budget."""
+    config = dict(runtime_config or {})
+    ai = dict(config.get("ai") or {})
+    ai.update({
+        "provider": str(primary_provider or "gemini").strip().lower(),
+        "allow_model_fallbacks": bool(allow_model_fallbacks),
+        "allow_cross_provider_fallback": bool(allow_cross_provider_fallback),
+    })
+    tasks = dict(ai.get("tasks") or {})
+    task_profile = dict(tasks.get(task) or {})
+    task_profile.update({
+        "provider": ai["provider"],
+        "allow_model_fallbacks": ai["allow_model_fallbacks"],
+        "allow_cross_provider_fallback": ai["allow_cross_provider_fallback"],
+        "gemini_model": gemini_model or DEFAULT_BATCH_GEMINI_MODEL,
+        "gemini_fallback_models": list(gemini_fallbacks or []),
+        "groq_model": groq_model or DEFAULT_GROQ_MODEL,
+        "groq_fallback_models": list(groq_fallbacks or []),
+    })
+    tasks[task] = task_profile
+    ai["tasks"] = tasks
+    config["ai"] = ai
 
-    for provider_key in order:
-        provider_name, api_key, generate = providers[provider_key]
-        if not isinstance(api_key, str) or not api_key.strip():
-            failures.append(f"{provider_name}: no API key configured")
-            continue
-        try:
-            result, used_model = generate()
-            if validator:
-                is_valid, val_err = validator(result)
-                if not is_valid:
-                    failures.append(f"{provider_name} semantic validation failed: {val_err}")
-                    continue
-            if result is not None:
-                return result, provider_name, used_model
-            failures.append(f"{provider_name}: empty response")
-        except (ValueError, RuntimeError, requests.RequestException) as error:
-            failures.append(f"{provider_name}: {error}")
+    gemini = dict(config.get("gemini") or {})
+    gemini["api_key"] = gemini_key or gemini.get("api_key") or ""
+    gemini["batch_model"] = gemini_model or gemini.get("batch_model") or DEFAULT_BATCH_GEMINI_MODEL
+    gemini["batch_fallback_models"] = list(gemini_fallbacks or gemini.get("batch_fallback_models") or [])
+    config["gemini"] = gemini
 
-    policy = f"provider={primary_provider}, cross_provider_fallback={bool(allow_cross_provider_fallback)}"
-    raise RuntimeError(
-        f"No configured AI provider could complete this request ({policy}). " + " | ".join(failures)
-    )
+    groq = dict(config.get("groq") or config.get("chatgroq") or {})
+    groq["api_key"] = groq_key or groq.get("api_key") or ""
+    groq["model"] = groq_model or groq.get("model") or DEFAULT_GROQ_MODEL
+    groq["fallback_models"] = list(groq_fallbacks or groq.get("fallback_models") or [])
+    config["groq"] = groq
+
+    try:
+        router = LLMRouter(config, task=task)
+    except Exception as error:
+        raise RuntimeError(f"Could not initialize the shared batch AI router: {type(error).__name__}.") from error
+
+    try:
+        raw, provider, model = router.generate(prompt)
+        result = _extract_json(raw)
+        if validator:
+            is_valid, reason = validator(result)
+            if not is_valid:
+                raise ValueError(str(reason or "Structured proposal did not pass semantic validation."))
+        return result, provider, model
+    except (ValueError, TypeError, KeyError) as first_error:
+        repair_prompt = (
+            prompt
+            + "\n\nThe previous response did not pass JSON or semantic validation. "
+            + "Repair it while preserving the user's exact intent and all unchanged fields. "
+            + "Return JSON only. Validation issue: "
+            + str(first_error)[:700]
+        )
+        raw, provider, model = router.generate(repair_prompt)
+        result = _extract_json(raw)
+        if validator:
+            is_valid, reason = validator(result)
+            if not is_valid:
+                raise RuntimeError(f"Shared AI repair failed semantic validation: {reason}")
+        return result, provider, model
+    except LLMError:
+        raise
 
 
 def _instruction_preserves_title(instruction: str) -> bool:
@@ -871,6 +824,7 @@ def generate_metadata_optimization(
         primary_provider=profile["provider"],
         allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
         allow_model_fallbacks=profile["allow_model_fallbacks"],
+        runtime_config=secrets or {},
     )
     angles = _extract_title_angles(result.get("title_angles"))
     if len(angles) != 3:
@@ -1028,6 +982,8 @@ def build_batch_metadata_generator(secrets: Optional[Dict[str, Any]] = None, you
             primary_provider=profile["provider"],
             allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
             allow_model_fallbacks=profile["allow_model_fallbacks"],
+            runtime_config=secrets,
+            task="batch_metadata",
         )
 
         # Provider helpers return decoded dictionaries. Accept raw JSON text too
@@ -2771,6 +2727,7 @@ def render_copilot_chat(
                         primary_provider=ai_profile["provider"],
                         allow_cross_provider_fallback=ai_profile["allow_cross_provider_fallback"],
                         allow_model_fallbacks=ai_profile["allow_model_fallbacks"],
+                        runtime_config=secrets,
                     )
 
                     title_res = result.get("title")

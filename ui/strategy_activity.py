@@ -1246,17 +1246,17 @@ def render_strategy_activity(store, youtube=None):
 
         st.divider()
         st.markdown("### Channel Strategist AI routing")
-        st.markdown("**Primary:** Gemini 3.6 Flash")
+        st.markdown("**Primary:** Gemini 3.8 Flash (medium reasoning daily; high reasoning weekly/monthly)")
         st.markdown(
-            "**Gemini fallbacks:** Gemini 3.5 Flash-Lite → Gemini Flash-Lite Latest → "
-            "Gemini 3 Flash Preview"
+            "**Gemini fallbacks:** Gemini 3.7 Flash → Gemini 3.5 Flash-Lite"
         )
         st.markdown(
-            "**Final provider fallback:** Groq GPT-OSS 120B → GPT-OSS 20B"
+            "**Final provider fallback:** Groq GPT-OSS 120B → GPT-OSS 20B (daily budget applies)"
         )
         st.caption(
-            "This ordered failover applies only to the Channel Strategist. Each Gemini model is tried "
-            "before Groq is used. The Groq stage requires the GROQ_API_KEY GitHub Actions secret. "
+            "Gemini remains primary. Recoverable model/service/quota failures advance through the "
+            "configured Gemini chain and then the Groq chain, within the shared daily provider budgets. "
+            "The Groq stage requires the GROQ_API_KEY GitHub Actions secret. "
             "Responses stream into the run record; the worker waits for a terminal stop marker and valid "
             "JSON before any strategy decision can proceed. Partial output is discarded on retries. "
             "Other app tasks keep their own provider-routing settings."

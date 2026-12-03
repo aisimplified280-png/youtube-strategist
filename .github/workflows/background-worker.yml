@@ -40,10 +40,21 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           AI_PROVIDER: "gemini"
-          AI_ALLOW_MODEL_FALLBACKS: "false"
-          AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"
-          GEMINI_MODEL: "gemini-3.5-flash-lite"
+          AI_ALLOW_MODEL_FALLBACKS: "true"
+          AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"
+          GEMINI_MODEL: "gemini-3.1-flash-lite"
+          GEMINI_FALLBACK_MODELS: "gemini-3.5-flash-lite,gemini-3.8-flash"
+          GROQ_MODEL: "openai/gpt-oss-20b"
+          GROQ_FALLBACK_MODELS: "openai/gpt-oss-120b"
+          AI_USAGE_BUDGET_ENABLED: "true"
+          AI_USAGE_BUDGET_FAIL_CLOSED: "true"
+          AI_USAGE_BUDGET_TIMEZONE: "Asia/Kolkata"
+          AI_DAILY_BUDGET_GEMINI_REQUESTS: "60"
+          AI_DAILY_BUDGET_GEMINI_TOKENS: "80000"
+          AI_DAILY_BUDGET_GROQ_REQUESTS: "30"
+          AI_DAILY_BUDGET_GROQ_TOKENS: "40000"
           WORKER_MAX_JOBS: "10"
           WORKER_IDLE_SECONDS: "5"
         run: python worker.py

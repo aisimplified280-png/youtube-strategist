@@ -117,7 +117,8 @@ def _parse_analysis(raw: str) -> dict | None:
 
 
 def _generate_groq_first(secrets: dict, prompt: str) -> tuple[str, str, str]:
-    """Compatibility wrapper around the task-aware gateway (Gemini-only by default)."""
+    """Compatibility wrapper around the task-aware Gemini-first, Groq-budgeted gateway."""
+
     try:
         router = LLMRouter(secrets or {}, task="comments")
         return router.generate(prompt)

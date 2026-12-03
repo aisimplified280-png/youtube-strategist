@@ -838,23 +838,23 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(row["proposed"]["tags"], ["ai", "apps"])
         self.assertEqual(len(row["title_angles"]), 3)
 
-    @patch("strategist_chat._gemini_generate")
-    def test_batch_generator_uses_gemini_by_default_even_with_groq_key(self, mock_gemini):
-        mock_gemini.return_value = (
-            json.dumps({
-                "title": "How LLM Caching Saves Time",
-                "recommended_title": "How LLM Caching Saves Time",
-                "recommendation_reason": "It gives viewers a clear practical outcome.",
-                "title_angles": [
-                    {"angle": "curiosity", "title": "Why LLMs Repeat the Same Work"},
-                    {"angle": "value", "title": "How LLM Caching Saves Time"},
-                    {"angle": "search", "title": "LLM Prompt Caching Explained"},
-                ],
-                "description": "A practical explanation of LLM prompt caching.",
-                "tags": ["LLM", "prompt caching", "AI system design"],
-                "rationale": "Clear, useful and searchable.",
-            }),
-            "gemini-3.5-flash-lite",
+    @patch("strategist_chat.LLMRouter")
+    def test_batch_generator_uses_gemini_by_default_even_with_groq_key(self, mock_router):
+        payload = {
+            "title": "How LLM Caching Saves Time",
+            "recommended_title": "How LLM Caching Saves Time",
+            "recommendation_reason": "It gives viewers a clear practical outcome.",
+            "title_angles": [
+                {"angle": "curiosity", "title": "Why LLMs Repeat the Same Work"},
+                {"angle": "value", "title": "How LLM Caching Saves Time"},
+                {"angle": "search", "title": "LLM Prompt Caching Explained"},
+            ],
+            "description": "A practical explanation of LLM prompt caching.",
+            "tags": ["LLM", "prompt caching", "AI system design"],
+            "rationale": "Clear, useful and searchable.",
+        }
+        mock_router.return_value.generate.return_value = (
+            json.dumps(payload), "Gemini", "gemini-3.5-flash-lite"
         )
         secrets = UserDict({
             "chatgroq": UserDict({"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}),
@@ -865,17 +865,17 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         result = generator(VIDEO_ID_1, make_snippet(VIDEO_ID_1), fields=["title", "description", "tags"])
         self.assertEqual(result["provider"], "Gemini")
         self.assertEqual(result["title"], "How LLM Caching Saves Time")
-        mock_gemini.assert_called_once()
+        mock_router.assert_called_once()
+        self.assertEqual(mock_router.call_args.kwargs["task"], "batch_metadata")
 
-        # A Groq key alone is not enough to enable a provider switch.
+        # A Groq key alone is not enough to enable a provider switch when Gemini is absent.
         alias_generator = strategist_chat.build_batch_metadata_generator(
             secrets={"CHATGROQ_API_KEY": "groq-test-key"}
         )
         self.assertIsNone(alias_generator)
 
-
-    @patch("strategist_chat._groq_generate")
-    def test_batch_generator_accepts_already_parsed_groq_response(self, mock_groq):
+    @patch("strategist_chat.LLMRouter")
+    def test_batch_generator_accepts_groq_response_from_shared_router(self, mock_router):
         payload = {
             "title": "How LLM Prompt Caching Cuts Repeat Processing",
             "recommended_title": "How LLM Prompt Caching Cuts Repeat Processing",
@@ -889,8 +889,9 @@ class TestAuditFollowUpRegression(unittest.TestCase):
             "tags": ["LLM", "prompt caching", "AI system design"],
             "rationale": "The package is clear, accurate and searchable.",
         }
-        # The real provider helper returns a dict after decoding the HTTP response.
-        mock_groq.return_value = (copy.deepcopy(payload), "openai/gpt-oss-120b")
+        mock_router.return_value.generate.return_value = (
+            json.dumps(copy.deepcopy(payload)), "Groq", "openai/gpt-oss-120b"
+        )
         generator = strategist_chat.build_batch_metadata_generator(
             secrets={"ai": {"provider": "groq"}, "groq": {"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}}
         )
@@ -904,44 +905,49 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(result["tags"], payload["tags"])
         self.assertEqual(result["provider"], "Groq")
         self.assertEqual(result["model"], "openai/gpt-oss-120b")
-        mock_groq.assert_called_once()
+        mock_router.assert_called_once()
+        self.assertEqual(mock_router.call_args.kwargs["task"], "batch_metadata")
 
-    @patch("core.batch_instructions._call_gemini_json")
-    @patch("core.batch_instructions._call_groq_json")
-    def test_batch_instruction_parser_uses_gemini_by_default(self, mock_groq, mock_gemini):
+    @patch("core.batch_instructions.LLMRouter")
+    def test_batch_instruction_parser_uses_gemini_by_default(self, mock_router):
         plan = {"videos": [], "shared_instructions": ""}
-        mock_gemini.return_value = plan
+        mock_router.return_value.generate.return_value = (
+            json.dumps(plan), "Gemini", "gemini-3.1-flash-lite"
+        )
 
         result = batch_instructions._interpret_batch_instructions_with_ai(
             "Optimize the listed videos",
             groq_key="groq-key",
-            groq_model="openai/gpt-oss-120b",
+            groq_model="openai/gpt-oss-20b",
             gemini_key="gemini-key",
-            gemini_model="gemini-3.5-flash-lite",
-            gemini_fallback_models=["unapproved-model"],
+            gemini_model="gemini-3.1-flash-lite",
+            gemini_fallback_models=["gemini-3.5-flash-lite"],
         )
 
         self.assertEqual(result, plan)
-        mock_gemini.assert_called_once()
-        self.assertEqual(mock_gemini.call_args.args[0], "gemini-key")
-        self.assertEqual(mock_gemini.call_args.args[1], "gemini-3.5-flash-lite")
-        self.assertEqual(mock_gemini.call_args.args[3], [])
-        mock_groq.assert_not_called()
+        mock_router.assert_called_once()
+        route = mock_router.call_args.args[0]
+        self.assertEqual(route["ai"]["provider"], "gemini")
+        self.assertFalse(route["ai"]["allow_cross_provider_fallback"])
+        self.assertEqual(route["gemini"]["api_key"], "gemini-key")
+        self.assertEqual(route["groq"]["api_key"], "groq-key")
+        mock_router.return_value.generate.assert_called_once()
 
-    @patch("core.batch_instructions._call_gemini_json")
-    @patch("core.batch_instructions._call_groq_json")
-    def test_batch_instruction_parser_cross_provider_fallback_requires_opt_in(self, mock_groq, mock_gemini):
+    @patch("core.batch_instructions.LLMRouter")
+    def test_batch_instruction_parser_passes_explicit_cross_provider_fallback(self, mock_router):
         plan = {"videos": [], "shared_instructions": ""}
-        mock_gemini.side_effect = RuntimeError("Gemini HTTP 429 quota exhausted")
-        mock_groq.return_value = plan
+        mock_router.return_value.generate.return_value = (
+            json.dumps(plan), "Groq", "openai/gpt-oss-20b"
+        )
         profile = {
             "provider": "gemini",
             "gemini_key": "gemini-key",
-            "gemini_model": "gemini-3.5-flash-lite",
+            "gemini_model": "gemini-3.1-flash-lite",
             "gemini_fallbacks": [],
             "groq_key": "groq-key",
-            "groq_model": "openai/gpt-oss-120b",
+            "groq_model": "openai/gpt-oss-20b",
             "groq_fallbacks": [],
+            "allow_model_fallbacks": True,
             "allow_cross_provider_fallback": True,
         }
 
@@ -951,8 +957,9 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         )
 
         self.assertEqual(result, plan)
-        mock_gemini.assert_called_once()
-        mock_groq.assert_called_once()
+        route = mock_router.call_args.args[0]
+        self.assertEqual(route["ai"]["provider"], "gemini")
+        self.assertTrue(route["ai"]["allow_cross_provider_fallback"])
 
     @patch("core.batch_instructions._interpret_batch_instructions_with_ai")
     def test_batch_parser_reads_nested_streamlit_provider_secrets(self, mock_interpret):
@@ -995,36 +1002,36 @@ class TestAuditFollowUpRegression(unittest.TestCase):
             mock_interpret.call_args.kwargs["routing_profile"]["provider"],
             "gemini",
         )
-        self.assertEqual(mock_interpret.call_args.kwargs["routing_profile"]["gemini_fallbacks"], [])
-        self.assertFalse(mock_interpret.call_args.kwargs["routing_profile"]["allow_cross_provider_fallback"])
+        self.assertEqual(
+            mock_interpret.call_args.kwargs["routing_profile"]["gemini_fallbacks"],
+            ["gemini-3.5-flash", "gemini-3.6-flash"],
+        )
+        self.assertTrue(mock_interpret.call_args.kwargs["routing_profile"]["allow_model_fallbacks"])
+        self.assertTrue(mock_interpret.call_args.kwargs["routing_profile"]["allow_cross_provider_fallback"])
 
-    @patch("strategist_chat._groq_generate")
-    @patch("strategist_chat._gemini_generate")
-    def test_02_batch_generator_uses_gemini_primary_without_implicit_model_fallback(self, mock_gemini, mock_groq):
-        mock_groq.reset_mock()
-        mock_gemini.return_value = (
-            {
-                "title": "Gemini Fallback Title",
-                "recommended_title": "Gemini Fallback Title",
-                "recommendation_reason": "The fallback title is concise and clearly searchable.",
-                "title_angles": [
-                    {"angle": "curiosity", "label": "Curiosity", "title": "Curious Title"},
-                    {"angle": "value", "label": "Direct Value", "title": "Gemini Fallback Title"},
-                    {"angle": "search", "label": "Search", "title": "Search Title"},
-                ],
-                "description": "Gemini Description",
-                "tags": ["ai", "gemini"],
-                "rationale": "Groq was rate-limited, Gemini recovered",
-            },
-            "gemini-3.5-flash-lite",
+    @patch("strategist_chat.LLMRouter")
+    def test_02_batch_generator_uses_gemini_primary_with_budgeted_routing(self, mock_router):
+        payload = {
+            "title": "Gemini Fallback Title",
+            "recommended_title": "Gemini Fallback Title",
+            "recommendation_reason": "The fallback title is concise and clearly searchable.",
+            "title_angles": [
+                {"angle": "curiosity", "label": "Curiosity", "title": "Curious Title"},
+                {"angle": "value", "label": "Direct Value", "title": "Gemini Fallback Title"},
+                {"angle": "search", "label": "Search", "title": "Search Title"},
+            ],
+            "description": "Gemini Description",
+            "tags": ["ai", "gemini"],
+            "rationale": "The proposal is grounded and readable",
+        }
+        mock_router.return_value.generate.return_value = (
+            json.dumps(payload), "Gemini", "gemini-3.1-flash-lite"
         )
         gen = strategist_chat.build_batch_metadata_generator(
             secrets={
                 "groq": {"api_key": "groq-key"},
                 "gemini": {
                     "api_key": "gemini-key",
-                    "model": "gemini-3.1-pro-preview",
-                    "fallback_models": ["gemini-3.8-flash"],
                 },
             }
         )
@@ -1032,11 +1039,11 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         result = gen(VIDEO_ID_1, make_snippet(VIDEO_ID_1), instruction="Optimize title")
         self.assertEqual(result["title"], "Gemini Fallback Title")
         self.assertEqual(result["provider"], "Gemini")
-        self.assertEqual(result["model"], "gemini-3.5-flash-lite")
-        mock_groq.assert_not_called()
-        mock_gemini.assert_called_once()
-        self.assertEqual(mock_gemini.call_args.args[1], "gemini-3.5-flash-lite")
-        self.assertEqual(mock_gemini.call_args.args[3], [])
+        self.assertEqual(result["model"], "gemini-3.1-flash-lite")
+        mock_router.assert_called_once()
+        self.assertEqual(mock_router.call_args.kwargs["task"], "batch_metadata")
+        mock_router.return_value.generate.assert_called_once()
+
     @patch("youtube_analytics_connector.fetch_video_transcript")
     def test_03_correct_transcript_passed_to_generator(self, mock_transcript):
         mock_transcript.return_value = "This is a detailed video transcript about neural networks."
@@ -2066,31 +2073,33 @@ class TestTitleOptimizationAndVerificationAudit(unittest.TestCase):
 
 
 class GeminiBatchInstructionFallbackTests(unittest.TestCase):
-    @patch("core.batch_instructions.requests.post")
-    def test_batch_parser_tries_flash_when_gemini_argon_is_quota_limited(self, post):
-        quota = Mock(status_code=429)
-        success = Mock(status_code=200)
-        success.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": '{ "videos": [], "shared_instructions": "" }'}]}}]
-        }
-        post.side_effect = [quota, success]
+    @patch("core.llm.call_gemini_api")
+    def test_batch_parser_tries_flash_when_gemini_primary_is_quota_limited(self, call_gemini):
+        from core.llm import LLMError
+        call_gemini.side_effect = [
+            LLMError("quota limited", provider="gemini", status_code=429, recoverable=True),
+            '{ "videos": [], "shared_instructions": "" }',
+        ]
 
         result = batch_instructions._call_gemini_json(
-            "gemini-key", "gemini-3.1-pro-preview", "prompt", ["gemini-3.8-flash"]
+            "gemini-key", "gemini-primary", "prompt", ["gemini-fallback"]
         )
         self.assertEqual(result["videos"], [])
-        self.assertEqual(post.call_count, 2)
-        self.assertIn("gemini-3.1-pro-preview", post.call_args_list[0].args[0])
-        self.assertIn("gemini-3.8-flash", post.call_args_list[1].args[0])
+        self.assertEqual(call_gemini.call_count, 2)
+        self.assertEqual(call_gemini.call_args_list[0].args[1], "gemini-primary")
+        self.assertEqual(call_gemini.call_args_list[1].args[1], "gemini-fallback")
 
-    @patch("core.batch_instructions.requests.post")
-    def test_batch_parser_does_not_retry_gemini_models_on_invalid_key(self, post):
-        post.return_value = Mock(status_code=403)
-        with self.assertRaisesRegex(RuntimeError, "rejected the API key"):
+    @patch("core.llm.call_gemini_api")
+    def test_batch_parser_does_not_retry_gemini_models_on_invalid_key(self, call_gemini):
+        from core.llm import LLMError
+        call_gemini.side_effect = LLMError(
+            "invalid API key", provider="gemini", status_code=403, recoverable=False
+        )
+        with self.assertRaisesRegex(LLMError, "non-recoverably"):
             batch_instructions._call_gemini_json(
-                "invalid-key", "gemini-3.1-pro-preview", "prompt", ["gemini-3.8-flash"]
+                "invalid-key", "gemini-primary", "prompt", ["gemini-fallback"]
             )
-        self.assertEqual(post.call_count, 1)
+        self.assertEqual(call_gemini.call_count, 1)
 
 
 if __name__ == "__main__":

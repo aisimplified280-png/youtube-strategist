@@ -84,17 +84,13 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         from core.llm import DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_FALLBACKS as ROUTER_FALLBACKS
         from core.channel_strategy_agent import DEFAULT_STRATEGY_MODEL, DEFAULT_STRATEGY_FALLBACKS
 
-        expected_fallbacks = [
-            "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
-        ]
-        self.assertEqual(DEFAULT_MODEL, "gemini-3.6-flash")
-        self.assertEqual(DEFAULT_BATCH_GEMINI_MODEL, "gemini-3.5-flash-lite")
-        self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.6-flash")
-        self.assertEqual(DEFAULT_STRATEGY_MODEL, "gemini-3.6-flash")
+        expected_fallbacks = ["gemini-3.7-flash", "gemini-3.5-flash-lite"]
+        self.assertEqual(DEFAULT_MODEL, "gemini-3.8-flash")
+        self.assertEqual(DEFAULT_BATCH_GEMINI_MODEL, "gemini-3.1-flash-lite")
+        self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.8-flash")
+        self.assertEqual(DEFAULT_STRATEGY_MODEL, "gemini-3.8-flash")
         self.assertEqual(DEFAULT_GEMINI_FALLBACKS, expected_fallbacks)
-        self.assertEqual(DEFAULT_BATCH_GEMINI_FALLBACKS, ["gemini-3.5-flash", "gemini-3.6-flash"])
+        self.assertEqual(DEFAULT_BATCH_GEMINI_FALLBACKS, ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
         self.assertEqual(ROUTER_FALLBACKS, expected_fallbacks)
         self.assertEqual(list(DEFAULT_STRATEGY_FALLBACKS), expected_fallbacks)
 
@@ -109,11 +105,14 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
             with self.subTest(workflow=relative_path):
                 with open(os.path.join(repository_root, relative_path), "r", encoding="utf-8") as f:
                     workflow = f.read()
-                self.assertIn('GEMINI_MODEL: "gemini-3.6-flash"', workflow)
+                self.assertIn('GEMINI_MODEL: "gemini-3.8-flash"', workflow)
                 self.assertIn('AI_PROVIDER: "gemini"', workflow)
                 self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "true"', workflow)
-                self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', workflow)
-                self.assertIn('GEMINI_FALLBACK_MODELS: "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3-flash-preview"', workflow)
+                self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"', workflow)
+                self.assertIn('GEMINI_FALLBACK_MODELS: "gemini-3.7-flash,gemini-3.5-flash-lite"', workflow)
+                self.assertIn('AI_USAGE_BUDGET_ENABLED: "true"', workflow)
+                self.assertIn('AI_DAILY_BUDGET_GEMINI_TOKENS: "80000"', workflow)
+                self.assertIn('AI_DAILY_BUDGET_GROQ_TOKENS: "40000"', workflow)
                 self.assertIn('GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}', workflow)
                 self.assertIn('GROQ_STRATEGY_MODEL: "openai/gpt-oss-120b"', workflow)
                 self.assertIn('GROQ_STRATEGY_FALLBACK_MODELS: "openai/gpt-oss-20b"', workflow)
@@ -121,12 +120,12 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
 
         with open(os.path.join(repository_root, ".github/workflows/background-worker.yml"), "r", encoding="utf-8") as f:
             batch_workflow = f.read()
-        self.assertIn('GEMINI_MODEL: "gemini-3.5-flash-lite"', batch_workflow)
+        self.assertIn('GEMINI_MODEL: "gemini-3.1-flash-lite"', batch_workflow)
         self.assertIn('AI_PROVIDER: "gemini"', batch_workflow)
-        self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "false"', batch_workflow)
-        self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "false"', batch_workflow)
-        self.assertNotIn("GEMINI_FALLBACK_MODELS:", batch_workflow)
-        self.assertNotIn("GROQ_API_KEY:", batch_workflow)
+        self.assertIn('AI_ALLOW_MODEL_FALLBACKS: "true"', batch_workflow)
+        self.assertIn('AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"', batch_workflow)
+        self.assertIn('GEMINI_FALLBACK_MODELS: "gemini-3.5-flash-lite,gemini-3.8-flash"', batch_workflow)
+        self.assertIn("GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}", batch_workflow)
 
 
     def test_channel_strategist_sections_are_separated(self):
@@ -142,7 +141,7 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertIn('if section == "Run & action history":', activity_code)
         self.assertIn('if section == "Learning":', activity_code)
         self.assertIn("def _friendly_gemini_error", activity_code)
-        self.assertIn("Gemini 3.6 Flash", activity_code)
+        self.assertIn("Gemini 3.8 Flash", activity_code)
         self.assertNotIn("Monitoring Cadence", activity_code)
 
     # Criterion 2: Regular video URL parsing
@@ -578,11 +577,14 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertEqual(result.get("result"), "success")
 
     # Criterion 18: Fail-safe single-model Gemini routing
-    @patch("strategist_chat._gemini_generate")
-    def test_18_no_implicit_model_or_provider_fallback(self, generate):
-        """A quota error from the selected Gemini model fails closed without Groq/model switching."""
-        generate.side_effect = RuntimeError("Gemini quota exhausted")
-        with self.assertRaisesRegex(RuntimeError, "cross_provider_fallback=False"):
+    @patch("core.llm.call_gemini_api")
+    def test_18_fallback_can_be_disabled_for_a_sensitive_metadata_run(self, generate):
+        """An owner may disable model and cross-provider fallback for a targeted run."""
+        from core.llm import LLMError
+        generate.side_effect = LLMError(
+            "Gemini quota exhausted", provider="gemini", status_code=429, recoverable=True
+        )
+        with self.assertRaisesRegex(LLMError, "cross_provider_fallback=False"):
             strategist_chat._generate_with_fallbacks(
                 groq_key="groq-key",
                 groq_model="groq-model",
@@ -592,9 +594,10 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                 gemini_fallbacks=["gemini-unapproved-fallback"],
                 prompt="Optimize video",
                 primary_provider="gemini",
+                allow_model_fallbacks=False,
                 allow_cross_provider_fallback=False,
             )
-        generate.assert_called_once_with("gemini-key", "gemini-selected-model", "Optimize video", [])
+        generate.assert_called_once()
 
 
     # Criterion 19: Owner-isolated proposal history

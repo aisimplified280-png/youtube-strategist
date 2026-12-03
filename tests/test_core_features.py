@@ -90,8 +90,12 @@ class CoreLLMRouterTests(unittest.TestCase):
 
     def test_router_does_not_fallback_to_groq_without_opt_in(self):
         router = LLMRouter({
+            "ai": {
+                "allow_model_fallbacks": False,
+                "allow_cross_provider_fallback": False,
+            },
             "groq": {"api_key": "g-key", "model": "g-model"},
-            "gemini": {"api_key": "gem-key", "model": "gemini-3.6-flash"},
+            "gemini": {"api_key": "gem-key", "model": "gemini-3.8-flash"},
         })
         with patch("core.llm.call_groq_api") as mock_groq, \
              patch("core.llm.call_gemini_api", side_effect=LLMError("Gemini 429", recoverable=True)):

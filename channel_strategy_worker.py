@@ -664,6 +664,7 @@ def _process_candidate(
     daily_count: int = 0,
     cadence_count: int = 0,
     model_name: str = "",
+    allow_cross_provider_fallback: bool = True,
 ) -> tuple[str, int, int]:
     video_id = str(row.get("video_id") or candidate.get("video_id") or "")
     before_full = row.get("before") or {}
@@ -748,6 +749,12 @@ def _process_candidate(
             before,
             proposed,
             min_confidence=min_confidence,
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            # Do not let the same provider review its own generated proposal.
+            allow_groq_fallback=(
+                allow_cross_provider_fallback
+                and not str(model_name or "").lower().startswith("groq:")
+            ),
         )
         if gatekeeper_result.get("decision") == "PASS":
             candidate_decision["decision"] = "auto_publish"
@@ -1186,7 +1193,14 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             raise RuntimeError("The channel strategist primary provider must remain Gemini.")
         model = route_profile["gemini_model"]
         fallback_models = route_profile["gemini_fallbacks"] or list(DEFAULT_STRATEGY_FALLBACKS)
-        groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+        allow_cross_provider_fallback = (
+            os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "true").strip().lower()
+            in {"1", "true", "yes", "on", "enabled"}
+        )
+        groq_api_key = (
+            os.getenv("GROQ_API_KEY", "").strip()
+            if allow_cross_provider_fallback else ""
+        )
         groq_model = os.getenv("GROQ_STRATEGY_MODEL", DEFAULT_GROQ_STRATEGY_MODEL).strip()
         groq_fallback_models = [
             item.strip()
@@ -1340,6 +1354,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     daily_count=daily_count,
                     cadence_count=cadence_count,
                     model_name=metadata_model,
+                    allow_cross_provider_fallback=allow_cross_provider_fallback,
                 )
                 if result in counters:
                     counters[result] += 1
