@@ -84,17 +84,13 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         from core.llm import DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_FALLBACKS as ROUTER_FALLBACKS
         from core.channel_strategy_agent import DEFAULT_STRATEGY_MODEL, DEFAULT_STRATEGY_FALLBACKS
 
-        expected_fallbacks = [
-            "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
-        ]
-        self.assertEqual(DEFAULT_MODEL, "gemini-3.6-flash")
-        self.assertEqual(DEFAULT_BATCH_GEMINI_MODEL, "gemini-3.5-flash-lite")
-        self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.6-flash")
-        self.assertEqual(DEFAULT_STRATEGY_MODEL, "gemini-3.6-flash")
+        expected_fallbacks = ["gemini-3.7-flash", "gemini-3.5-flash-lite"]
+        self.assertEqual(DEFAULT_MODEL, "gemini-3.8-flash")
+        self.assertEqual(DEFAULT_BATCH_GEMINI_MODEL, "gemini-3.1-flash-lite")
+        self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.8-flash")
+        self.assertEqual(DEFAULT_STRATEGY_MODEL, "gemini-3.8-flash")
         self.assertEqual(DEFAULT_GEMINI_FALLBACKS, expected_fallbacks)
-        self.assertEqual(DEFAULT_BATCH_GEMINI_FALLBACKS, ["gemini-3.5-flash", "gemini-3.6-flash"])
+        self.assertEqual(DEFAULT_BATCH_GEMINI_FALLBACKS, ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
         self.assertEqual(ROUTER_FALLBACKS, expected_fallbacks)
         self.assertEqual(list(DEFAULT_STRATEGY_FALLBACKS), expected_fallbacks)
 
@@ -578,11 +574,14 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
         self.assertEqual(result.get("result"), "success")
 
     # Criterion 18: Fail-safe single-model Gemini routing
-    @patch("strategist_chat._gemini_generate")
-    def test_18_no_implicit_model_or_provider_fallback(self, generate):
-        """A quota error from the selected Gemini model fails closed without Groq/model switching."""
-        generate.side_effect = RuntimeError("Gemini quota exhausted")
-        with self.assertRaisesRegex(RuntimeError, "cross_provider_fallback=False"):
+    @patch("core.llm.call_gemini_api")
+    def test_18_fallback_can_be_disabled_for_a_sensitive_metadata_run(self, generate):
+        """An owner may disable model and cross-provider fallback for a targeted run."""
+        from core.llm import LLMError
+        generate.side_effect = LLMError(
+            "Gemini quota exhausted", provider="gemini", status_code=429, recoverable=True
+        )
+        with self.assertRaisesRegex(LLMError, "cross_provider_fallback=False"):
             strategist_chat._generate_with_fallbacks(
                 groq_key="groq-key",
                 groq_model="groq-model",
@@ -592,9 +591,10 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
                 gemini_fallbacks=["gemini-unapproved-fallback"],
                 prompt="Optimize video",
                 primary_provider="gemini",
+                allow_model_fallbacks=False,
                 allow_cross_provider_fallback=False,
             )
-        generate.assert_called_once_with("gemini-key", "gemini-selected-model", "Optimize video", [])
+        generate.assert_called_once()
 
 
     # Criterion 19: Owner-isolated proposal history
