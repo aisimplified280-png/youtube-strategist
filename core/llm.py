@@ -468,7 +468,14 @@ class LLMRouter:
                     )
                     return str(completion), provider_name, model
                 except LLMError as error:
-                    self.usage_budget.settle(reservation, _actual_token_count(getattr(error, "usage", None)))
+                    reported_error_usage = _actual_token_count(getattr(error, "usage", None))
+                    if reported_error_usage is None and error.status_code in {400, 401, 403, 404, 429}:
+                        # Rejected/unauthorized/unavailable/rate-limited requests do
+                        # not return a generated completion; release their reservation.
+                        reported_error_usage = 0
+                    # Timeouts and 5xx responses remain unknown and are charged
+                    # at the full reservation to protect the daily cap.
+                    self.usage_budget.settle(reservation, reported_error_usage)
                     _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
                     errors.append(f"{provider_name} ({model}): {error}")
                     if not error.recoverable:
