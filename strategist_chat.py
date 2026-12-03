@@ -561,6 +561,19 @@ def _resolve_copilot_field_intents(instruction: str) -> Dict[str, Any]:
         inferred_scope.add("description")
     if tag_search_intent:
         inferred_scope.add("tags")
+
+    # The shared deterministic parser is intentionally broad for batch plans.
+    # When the owner explicitly names one SEO field, prevent its broad "optimize"
+    # inference from leaking into unrelated Copilot fields.
+    if inferred_scope and not full_review:
+        for field_name, field_contract in fields.items():
+            if field_name not in inferred_scope and field_contract["intent"] == "optimize":
+                field_contract["intent"] = "unmentioned"
+        explicitly_changing = any(
+            item["intent"] in {"optimize", "exact", "clear"}
+            for item in fields.values()
+        )
+
     if full_review or (search_intent and not explicitly_changing):
         inferred_scope.update({"title", "description", "tags"})
     else:
