@@ -479,24 +479,28 @@ def parse_instruction_intent_deterministic(instruction: str) -> Dict[str, Any]:
     return extract_field_values_and_intents(instruction)
 
 
+def _decode_batch_provider_json(raw: str) -> Dict[str, Any]:
+    cleaned = str(raw or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I)
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, dict):
+        raise ValueError("Batch provider response must be a JSON object.")
+    return parsed
+
+
 def _call_groq_json(api_key: str, model: str, prompt: str) -> Dict[str, Any]:
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    response = requests.post(
-        GROQ_CHAT_ENDPOINT,
-        headers=headers,
-        json={
-            "model": model or DEFAULT_GROQ_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.2,
-            "max_tokens": 4096,
+    """Compatibility wrapper using the shared Groq gateway and usage budget."""
+    router = LLMRouter({
+        "ai": {
+            "provider": "groq",
+            "allow_model_fallbacks": False,
+            "allow_cross_provider_fallback": False,
         },
-        timeout=60,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    content_str = payload["choices"][0]["message"]["content"]
-    return json.loads(content_str)
+        "groq": {"api_key": api_key, "model": model or DEFAULT_GROQ_MODEL},
+    }, task="batch_parser")
+    raw, _provider, _model = router.generate(prompt)
+    return _decode_batch_provider_json(raw)
 
 
 def _call_gemini_json(
@@ -505,48 +509,22 @@ def _call_gemini_json(
     prompt: str,
     fallback_models: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    candidates = []
-    for candidate in [model or DEFAULT_BATCH_GEMINI_MODEL, *(fallback_models or [])]:
-        candidate = str(candidate or "").strip()
-        if candidate and candidate not in candidates and re.fullmatch(r"[A-Za-z0-9._-]+", candidate):
-            candidates.append(candidate)
-    failures = []
-    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "responseMimeType": "application/json",
-            "thinkingConfig": {"thinkingLevel": "HIGH"},
+    """Compatibility wrapper using the shared Gemini gateway and usage budget."""
+    router = LLMRouter({
+        "ai": {
+            "provider": "gemini",
+            "allow_model_fallbacks": bool(fallback_models),
+            "allow_cross_provider_fallback": False,
         },
-    }
-    for candidate in candidates:
-        try:
-            response = requests.post(
-                GEMINI_ENDPOINT.format(model=candidate),
-                headers=headers,
-                json=body,
-                timeout=60,
-            )
-        except requests.RequestException as error:
-            failures.append(f"{candidate}: {type(error).__name__}")
-            continue
-        if response.status_code in (401, 403):
-            raise RuntimeError("Gemini rejected the API key or access. Check the API key and permissions.")
-        if response.status_code in (404, 408, 429) or response.status_code >= 500:
-            failures.append(f"{candidate}: HTTP {response.status_code}")
-            continue
-        if response.status_code >= 400:
-            raise RuntimeError(f"Gemini request was rejected (HTTP {response.status_code}).")
-        try:
-            payload = response.json()
-            result = json.loads(payload["candidates"][0]["content"]["parts"][0]["text"])
-            if not isinstance(result, dict):
-                raise ValueError("Gemini response was not a JSON object.")
-            return result
-        except (ValueError, KeyError, IndexError, TypeError) as error:
-            failures.append(f"{candidate}: invalid structured response ({type(error).__name__})")
-    raise RuntimeError("All configured Gemini batch-parser models failed: " + "; ".join(failures))
+        "gemini": {
+            "api_key": api_key,
+            "batch_model": model or DEFAULT_BATCH_GEMINI_MODEL,
+            "batch_fallback_models": list(fallback_models or []),
+        },
+    }, task="batch_parser")
+    raw, _provider, _model = router.generate(prompt)
+    return _decode_batch_provider_json(raw)
+
 
 
 def _interpret_batch_instructions_with_ai(
