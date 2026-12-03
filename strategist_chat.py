@@ -824,6 +824,7 @@ def generate_metadata_optimization(
         primary_provider=profile["provider"],
         allow_cross_provider_fallback=profile["allow_cross_provider_fallback"],
         allow_model_fallbacks=profile["allow_model_fallbacks"],
+        runtime_config=secrets or {},
     )
     angles = _extract_title_angles(result.get("title_angles"))
     if len(angles) != 3:
@@ -2726,6 +2727,7 @@ def render_copilot_chat(
                         primary_provider=ai_profile["provider"],
                         allow_cross_provider_fallback=ai_profile["allow_cross_provider_fallback"],
                         allow_model_fallbacks=ai_profile["allow_model_fallbacks"],
+                        runtime_config=secrets,
                     )
 
                     title_res = result.get("title")
