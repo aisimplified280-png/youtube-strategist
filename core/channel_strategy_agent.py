@@ -1544,7 +1544,9 @@ Evidence:
                         "check GROQ_API_KEY, model access and request compatibility. "
                         + error_text
                     )
-                retryable = status_code in {408, 429, 500, 502, 503, 504}
+                # A Groq 429 is an exhausted rate/quota window, not a transient
+                # network blip; advance to another model/provider immediately.
+                retryable = status_code in {408, 500, 502, 503, 504}
                 if retryable and attempt < 1:
                     time.sleep(1)
                     continue
