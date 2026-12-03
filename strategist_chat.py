@@ -37,8 +37,8 @@ GROQ_CHAT_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 DEFAULT_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACKS = ["gemini-3.7-flash", "gemini-3.5-flash-lite"]
-DEFAULT_BATCH_GEMINI_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_BATCH_GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.6-flash"]
+DEFAULT_BATCH_GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_BATCH_GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 MAX_TRANSCRIPT_CHARS = 12000
 MAX_HISTORY_TURNS = 10
 
