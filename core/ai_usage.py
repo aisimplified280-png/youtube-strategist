@@ -12,6 +12,7 @@ import math
 import os
 from datetime import datetime
 from typing import Any
+from collections.abc import Mapping
 from zoneinfo import ZoneInfo
 
 import requests
@@ -24,7 +25,7 @@ class AIUsageBudgetError(RuntimeError):
 
 
 def _mapping(value: Any) -> dict:
-    return value if isinstance(value, dict) else {}
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _int_setting(value: Any, default: int, minimum: int = 1, maximum: int = 10_000_000) -> int:
