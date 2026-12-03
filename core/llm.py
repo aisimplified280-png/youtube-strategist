@@ -21,16 +21,16 @@ DEFAULT_GROQ_STRATEGY_MODEL = "openai/gpt-oss-120b"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACKS = ["gemini-3.7-flash", "gemini-3.5-flash-lite"]
 TASK_OPTIONS = {
-    "batch_metadata": {"max_output_tokens": 3000, "thinking_level": "LOW", "temperature": 0.1},
-    "batch_parser": {"max_output_tokens": 3500, "thinking_level": "LOW", "temperature": 0.1},
-    "comments": {"max_output_tokens": 700, "thinking_level": "MINIMAL", "temperature": 0.2},
-    "daily_briefing": {"max_output_tokens": 500, "thinking_level": "LOW", "temperature": 0.2},
-    "metadata_editor": {"max_output_tokens": 3000, "thinking_level": "MEDIUM", "temperature": 0.2},
-    "metadata_gatekeeper": {"max_output_tokens": 1200, "thinking_level": "MEDIUM", "temperature": 0.1},
-    "channel_strategy": {"max_output_tokens": 8000, "thinking_level": "HIGH", "temperature": 0.2},
-    "retention": {"max_output_tokens": 5000, "thinking_level": "HIGH", "temperature": 0.2},
-    "playlist": {"max_output_tokens": 4500, "thinking_level": "MEDIUM", "temperature": 0.2},
-    "default": {"max_output_tokens": 2000, "thinking_level": "LOW", "temperature": 0.2},
+    "batch_metadata": {"max_output_tokens": 4096, "thinking_level": "MEDIUM", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
+    "batch_parser": {"max_output_tokens": 3500, "thinking_level": "MINIMAL", "temperature": 0.1, "response_mime_type": "application/json", "json_mode": True},
+    "comments": {"max_output_tokens": 700, "thinking_level": "MINIMAL", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
+    "daily_briefing": {"max_output_tokens": 500, "thinking_level": "MINIMAL", "temperature": 0.2, "response_mime_type": "text/plain", "json_mode": False},
+    "metadata_editor": {"max_output_tokens": 4096, "thinking_level": "MEDIUM", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
+    "metadata_gatekeeper": {"max_output_tokens": 1200, "thinking_level": "MEDIUM", "temperature": 0.1, "response_mime_type": "application/json", "json_mode": True},
+    "channel_strategy": {"max_output_tokens": 8000, "thinking_level": "HIGH", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
+    "retention": {"max_output_tokens": 5000, "thinking_level": "HIGH", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
+    "playlist": {"max_output_tokens": 4500, "thinking_level": "MEDIUM", "temperature": 0.2, "response_mime_type": "application/json", "json_mode": True},
+    "default": {"max_output_tokens": 2000, "thinking_level": "LOW", "temperature": 0.2, "response_mime_type": "text/plain", "json_mode": False},
 }
 DEFAULT_TIMEOUT_SECONDS = 30
 
@@ -91,8 +91,8 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     )
 
     if task in {"batch_metadata", "batch_parser", "comments", "daily_briefing"}:
-        default_gemini = "gemini-3.5-flash-lite"
-        default_fallbacks = ["gemini-3.8-flash", "gemini-3.7-flash"]
+        default_gemini = "gemini-3.1-flash-lite"
+        default_fallbacks = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     else:
         default_gemini = DEFAULT_GEMINI_MODEL
         default_fallbacks = DEFAULT_GEMINI_FALLBACKS
@@ -117,14 +117,14 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
             or config.get("GEMINI_FALLBACK_MODELS") or default_fallbacks
         )
     elif task == "metadata_editor":
-        gemini_model = task_cfg.get("gemini_model") or gemini.get("metadata_model") or gemini.get("model") or default_gemini
-        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("fallback_models") or default_fallbacks
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("metadata_model") or gemini.get("model") or DEFAULT_GEMINI_MODEL
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("fallback_models") or DEFAULT_GEMINI_FALLBACKS
     elif task == "comments":
-        gemini_model = task_cfg.get("gemini_model") or gemini.get("comment_model") or gemini.get("model") or default_gemini
-        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("comment_fallback_models") or gemini.get("fallback_models") or default_fallbacks
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("comment_model") or gemini.get("model") or "gemini-3.1-flash-lite"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("comment_fallback_models") or gemini.get("fallback_models") or ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     elif task == "daily_briefing":
-        gemini_model = task_cfg.get("gemini_model") or gemini.get("briefing_model") or gemini.get("model") or default_gemini
-        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("briefing_fallback_models") or gemini.get("fallback_models") or default_fallbacks
+        gemini_model = task_cfg.get("gemini_model") or gemini.get("briefing_model") or gemini.get("model") or "gemini-3.1-flash-lite"
+        gemini_fallbacks = task_cfg.get("gemini_fallback_models") or gemini.get("briefing_fallback_models") or gemini.get("fallback_models") or ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     elif task == "metadata_gatekeeper":
         gemini_model = task_cfg.get("gemini_model") or gemini.get("gatekeeper_model") or config.get("GEMINI_GATEKEEPER_MODEL") or DEFAULT_GEMINI_MODEL
         gemini_fallbacks = task_cfg.get("gemini_fallback_models") or ["gemini-3.7-flash"]
@@ -207,8 +207,9 @@ def _actual_token_count(usage: Any) -> int | None:
             return max(0, int(value))
     input_tokens = usage.get("promptTokenCount", usage.get("prompt_tokens"))
     output_tokens = usage.get("candidatesTokenCount", usage.get("completion_tokens"))
+    thinking_tokens = usage.get("thoughtsTokenCount", usage.get("reasoning_tokens", 0))
     if isinstance(input_tokens, (int, float)) and isinstance(output_tokens, (int, float)):
-        return max(0, int(input_tokens) + int(output_tokens))
+        return max(0, int(input_tokens) + int(output_tokens) + int(thinking_tokens or 0))
     return None
 
 
@@ -273,6 +274,7 @@ def call_groq_api(
     max_completion_tokens: int = 2048,
     temperature: float = 0.2,
     reasoning_effort: str = "low",
+    json_mode: bool = False,
 ) -> LLMCompletion:
     """Execute a bounded Groq chat completion request."""
     if not api_key:
@@ -286,6 +288,8 @@ def call_groq_api(
     }
     if reasoning_effort in {"low", "medium", "high"}:
         payload["reasoning_effort"] = reasoning_effort
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     try:
         response = requests.post(
             GROQ_ENDPOINT,
@@ -326,6 +330,7 @@ def call_gemini_api(
     thinking_level: str = "LOW",
     max_output_tokens: int = 2048,
     temperature: float = 0.2,
+    response_mime_type: str = "",
 ) -> LLMCompletion:
     """Execute a Gemini generateContent request with task-specific reasoning limits."""
     if not api_key:
@@ -336,14 +341,16 @@ def call_gemini_api(
     if level not in allowed_levels:
         level = "LOW"
     url = GEMINI_ENDPOINT.format(model=model)
+    generation_config = {
+        "temperature": float(temperature),
+        "maxOutputTokens": max(256, min(int(max_output_tokens), 16_384)),
+        "thinkingConfig": {"thinkingLevel": level},
+    }
+    if response_mime_type in {"application/json", "text/plain"}:
+        generation_config["responseMimeType"] = response_mime_type
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": float(temperature),
-            "maxOutputTokens": max(256, min(int(max_output_tokens), 16_384)),
-            "responseMimeType": "text/plain",
-            "thinkingConfig": {"thinkingLevel": level},
-        },
+        "generationConfig": generation_config,
     }
     try:
         response = requests.post(
@@ -440,6 +447,7 @@ class LLMRouter:
                             thinking_level=str(self.generation.get("thinking_level", "LOW")),
                             max_output_tokens=int(self.generation.get("max_output_tokens", 2048)),
                             temperature=float(self.generation.get("temperature", 0.2)),
+                            response_mime_type=str(self.generation.get("response_mime_type", "")),
                         )
                     else:
                         completion = call_groq_api(
@@ -447,6 +455,7 @@ class LLMRouter:
                             max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
                             temperature=float(self.generation.get("temperature", 0.2)),
                             reasoning_effort=str(self.generation.get("reasoning_effort", "low")),
+                            json_mode=bool(self.generation.get("json_mode", False)),
                         )
                     actual_tokens = _actual_token_count(getattr(completion, "usage", None))
                     if actual_tokens is None:
