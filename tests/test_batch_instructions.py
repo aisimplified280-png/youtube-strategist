@@ -2073,31 +2073,33 @@ class TestTitleOptimizationAndVerificationAudit(unittest.TestCase):
 
 
 class GeminiBatchInstructionFallbackTests(unittest.TestCase):
-    @patch("core.batch_instructions.requests.post")
-    def test_batch_parser_tries_flash_when_gemini_argon_is_quota_limited(self, post):
-        quota = Mock(status_code=429)
-        success = Mock(status_code=200)
-        success.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": '{ "videos": [], "shared_instructions": "" }'}]}}]
-        }
-        post.side_effect = [quota, success]
+    @patch("core.llm.call_gemini_api")
+    def test_batch_parser_tries_flash_when_gemini_primary_is_quota_limited(self, call_gemini):
+        from core.llm import LLMError
+        call_gemini.side_effect = [
+            LLMError("quota limited", provider="gemini", status_code=429, recoverable=True),
+            '{ "videos": [], "shared_instructions": "" }',
+        ]
 
         result = batch_instructions._call_gemini_json(
-            "gemini-key", "gemini-3.1-pro-preview", "prompt", ["gemini-3.8-flash"]
+            "gemini-key", "gemini-primary", "prompt", ["gemini-fallback"]
         )
         self.assertEqual(result["videos"], [])
-        self.assertEqual(post.call_count, 2)
-        self.assertIn("gemini-3.1-pro-preview", post.call_args_list[0].args[0])
-        self.assertIn("gemini-3.8-flash", post.call_args_list[1].args[0])
+        self.assertEqual(call_gemini.call_count, 2)
+        self.assertEqual(call_gemini.call_args_list[0].args[1], "gemini-primary")
+        self.assertEqual(call_gemini.call_args_list[1].args[1], "gemini-fallback")
 
-    @patch("core.batch_instructions.requests.post")
-    def test_batch_parser_does_not_retry_gemini_models_on_invalid_key(self, post):
-        post.return_value = Mock(status_code=403)
-        with self.assertRaisesRegex(RuntimeError, "rejected the API key"):
+    @patch("core.llm.call_gemini_api")
+    def test_batch_parser_does_not_retry_gemini_models_on_invalid_key(self, call_gemini):
+        from core.llm import LLMError
+        call_gemini.side_effect = LLMError(
+            "invalid API key", provider="gemini", status_code=403, recoverable=False
+        )
+        with self.assertRaisesRegex(LLMError, "non-recoverably"):
             batch_instructions._call_gemini_json(
-                "invalid-key", "gemini-3.1-pro-preview", "prompt", ["gemini-3.8-flash"]
+                "invalid-key", "gemini-primary", "prompt", ["gemini-fallback"]
             )
-        self.assertEqual(post.call_count, 1)
+        self.assertEqual(call_gemini.call_count, 1)
 
 
 if __name__ == "__main__":
