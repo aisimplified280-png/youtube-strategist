@@ -2312,6 +2312,7 @@ def _render_current_suggestions_popover(context, batch_active: bool = False) -> 
         return
 
     angles = proposal.get("title_angles") or []
+    proposal_revision = int(proposal.get("revision") or 0)
     label = f"✨ Current suggestions ({len(angles)} title options)" if angles else "✨ Current suggestion"
     with st.sidebar.popover(label, width="stretch"):
         if st.session_state.get("strategist_chat_revision_error"):
@@ -2325,7 +2326,7 @@ def _render_current_suggestions_popover(context, batch_active: bool = False) -> 
             for index, angle in enumerate(angles):
                 if st.button(
                     f"{angle.get('label', 'Title option')}: {angle.get('title', '')}",
-                    key=f"copilot_sidebar_angle_{context['target_id']}_{index}",
+                    key=f"copilot_sidebar_angle_{context['target_id']}_{proposal_revision}_{index}",
                     width="stretch",
                 ):
                     proposal["proposed"]["title"] = angle["title"]
@@ -2601,11 +2602,12 @@ def render_copilot_chat(
                 st.warning("Three distinct title angles were not validated. Ask me to regenerate title options before publishing.")
 
             # Proposed Title Input with Counter
+            proposal_revision = int(proposal.get("revision") or 0)
             prop_title = proposal["proposed"].get("title", "")
             title_len = len(prop_title)
             title_color = "#34D399" if title_len <= 100 else "#EF4444"
             st.markdown(f"**Proposed Title** • <span style='color: {title_color}; font-size: 0.85rem; font-weight: 700;'>{title_len}/100 chars</span>", unsafe_allow_html=True)
-            edited_title = st.text_input("Proposed Title", value=prop_title, key=f"prop_title_{context['target_id']}", label_visibility="collapsed")
+            edited_title = st.text_input("Proposed Title", value=prop_title, key=f"prop_title_{context['target_id']}_{proposal_revision}", label_visibility="collapsed")
             if edited_title != prop_title:
                 proposal["proposed"]["title"] = edited_title
                 st.session_state.pop("strategist_chat_digest", None)
@@ -2627,7 +2629,7 @@ def render_copilot_chat(
                     """,
                     unsafe_allow_html=True,
                 )
-            edited_desc = st.text_area("Proposed Description", value=prop_desc, height=140, key=f"prop_desc_{context['target_id']}", label_visibility="collapsed")
+            edited_desc = st.text_area("Proposed Description", value=prop_desc, height=140, key=f"prop_desc_{context['target_id']}_{proposal_revision}", label_visibility="collapsed")
             if edited_desc != prop_desc:
                 proposal["proposed"]["description"] = edited_desc
                 st.session_state.pop("strategist_chat_digest", None)
@@ -2638,7 +2640,7 @@ def render_copilot_chat(
             tags_len = len(tag_str)
             tags_color = "#34D399" if tags_len <= 500 else "#EF4444"
             st.markdown(f"**Proposed YouTube Tags (Separate field)** • <span style='color: {tags_color}; font-size: 0.85rem; font-weight: 700;'>{tags_len}/500 chars</span>", unsafe_allow_html=True)
-            edited_tags_str = st.text_input("Proposed Tags", value=tag_str, key=f"prop_tags_{context['target_id']}", label_visibility="collapsed")
+            edited_tags_str = st.text_input("Proposed Tags", value=tag_str, key=f"prop_tags_{context['target_id']}_{proposal_revision}", label_visibility="collapsed")
             if edited_tags_str != tag_str:
                 proposal["proposed"]["tags"] = [t.strip() for t in edited_tags_str.split(",") if t.strip()]
                 st.session_state.pop("strategist_chat_digest", None)
@@ -3138,7 +3140,12 @@ def render_copilot_chat(
                                 "Please retry the optimization."
                             )
 
+                    next_proposal_revision = (
+                        int(existing_proposal.get("revision") or 0) + 1
+                        if existing_proposal else 1
+                    )
                     st.session_state["strategist_chat_proposal"] = {
+                        "revision": next_proposal_revision,
                         "target_id": context["target_id"],
                         "before": deepcopy(existing_proposal["before"] if existing_proposal else context["target_snippet"]),
                         "proposed": proposed,
