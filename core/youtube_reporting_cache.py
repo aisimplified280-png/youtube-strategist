@@ -90,6 +90,7 @@ def find_active_reporting_job(
                 "jobs": [],
                 "next_page_token": None,
                 "loaded": False,
+                "page_count": 0,
             })
 
         current_time = time.time()
