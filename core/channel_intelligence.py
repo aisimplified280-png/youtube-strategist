@@ -13,6 +13,8 @@ import json
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
+
+from core.youtube_reporting_cache import find_active_reporting_job
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -126,17 +128,9 @@ def _reporting_items(resource, item_key: str, **parameters) -> list[dict[str, An
 
 
 def _get_activity_report_job(reporting):
-    """Find or create the documented channel_basic_a3 daily activity report job."""
-    jobs = _reporting_items(reporting.jobs(), "jobs")
-    now = datetime.now(timezone.utc)
-    for job in jobs:
-        if job.get("reportTypeId") != "channel_basic_a3":
-            continue
-        expires = job.get("expireTime")
-        if expires:
-            parsed = _parse_datetime(expires)
-            if parsed and parsed <= now:
-                continue
+    """Find or create channel_basic_a3 using shared, bounded Reporting API job discovery."""
+    job = find_active_reporting_job(reporting, "channel_basic_a3")
+    if job:
         return job, False
 
     report_types = _reporting_items(reporting.reportTypes(), "reportTypes")
@@ -908,7 +902,16 @@ def collect_channel_intelligence(
         # Intelligence collection must never block the existing strategist or its
         # publishing pipeline. Metadata/schedule snapshots are still persisted.
         raw_daily = []
-        daily_error = f"{type(error).__name__}: {str(error)[:500]}"
+        response = getattr(error, "resp", None)
+        status = getattr(response, "status", None) or getattr(error, "status_code", None)
+        if str(status) == "429" or "RATE_LIMIT_EXCEEDED" in str(error):
+            daily_error = (
+                "YouTube Reporting API rate limit reached (HTTP 429). Daily activity "
+                "was skipped for this run; the rest of the channel scan completed. "
+                "The next scheduled run will try again."
+            )
+        else:
+            daily_error = f"{type(error).__name__}: {str(error)[:350]}"
         log.warning("Daily video activity query unavailable: %s", daily_error)
     if derived_metrics_allowed:
         enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
