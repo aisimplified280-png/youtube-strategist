@@ -76,13 +76,27 @@ def _video_titles(snapshot, video_ids):
 def _apply_and_refresh(youtube, action, snapshot):
     """Re-read the live inventory, revalidate the exact action, then apply it."""
     fresh = collect_playlist_snapshot(youtube)
+    st.session_state["_playlist_intel_snapshot"] = fresh
     checked = validate_recommendation_plan(
         {"summary": "Owner-approved playlist action", "actions": [action]},
         fresh,
     )
     if not checked["actions"]:
-        return False, "The action is already complete against the current playlist state."
+        kind = str(action.get("action") or "")
+        if kind == "remove_from_playlist":
+            message = "No write sent: this video is already absent from the selected playlist. The inventory has been refreshed."
+        elif kind == "add_to_playlist":
+            message = "No write sent: this video is already in the selected playlist. The inventory has been refreshed."
+        else:
+            message = "No write sent: the requested change is already complete in the live playlist state."
+        st.session_state["_playlist_intel_notice"] = message
+        return False, message
     result = apply_playlist_action(youtube, checked["actions"][0], fresh)
+    if isinstance(result, dict) and result.get("already_absent_video_ids"):
+        result["notice"] = (
+            f"Removed {len(result.get('removed_video_ids') or [])} existing playlist entry/entries. "
+            f"Skipped {len(result['already_absent_video_ids'])} video(s) that were already absent."
+        )
     return True, result
 
 
@@ -166,6 +180,9 @@ def _render_manual_controls(youtube, snapshot):
     )
 
     video_map = {item["video_id"]: item for item in videos}
+    # Rotate widget identities after any playlist action, resetting stale selections
+    # and confirmations without mutating an already-rendered widget's session state.
+    form_version = int(st.session_state.get("_playlist_intel_form_version", 0) or 0)
     if playlists:
         left, right = st.columns(2)
         playlist_ids = [item["playlist_id"] for item in playlists]
@@ -178,17 +195,17 @@ def _render_manual_controls(youtube, snapshot):
                     "Owner upload",
                     video_ids,
                     format_func=lambda value: _video_label(video_map[value]),
-                    key="playlist_manual_add_video",
+                    key=f"playlist_manual_add_video_{form_version}",
                 )
                 add_playlist = st.selectbox(
                     "Destination",
                     playlist_ids,
                     format_func=lambda value: _playlist_label(snapshot, value),
-                    key="playlist_manual_add_target",
+                    key=f"playlist_manual_add_target_{form_version}",
                 )
                 confirm_add = st.checkbox(
                     "I approve this addition.",
-                    key="playlist_manual_add_confirm",
+                    key=f"playlist_manual_add_confirm_{form_version}",
                 )
                 if st.button(
                     "Add to playlist",
@@ -204,11 +221,18 @@ def _render_manual_controls(youtube, snapshot):
                             snapshot,
                         )
                         if ok:
-                            st.success("Added the video and verified it on YouTube.")
+                            added_ids = result.get("added_video_ids", []) if isinstance(result, dict) else []
+                            if added_ids:
+                                st.success("Added the video and verified it on YouTube.")
+                            else:
+                                st.info("The video was already in this playlist; no duplicate entry was created.")
+                            st.session_state["_playlist_intel_form_version"] = form_version + 1
+                            st.session_state.pop("_playlist_intel_notice", None)
                             st.session_state.pop("_playlist_intel_snapshot", None)
                             st.rerun()
                         else:
-                            st.warning(str(result))
+                            st.session_state["_playlist_intel_form_version"] = form_version + 1
+                            st.rerun()
                     except Exception as error:
                         st.error(f"Playlist action was not verified: {type(error).__name__}: {str(error)[:400]}")
 
@@ -219,7 +243,7 @@ def _render_manual_controls(youtube, snapshot):
                     "Source playlist",
                     playlist_ids,
                     format_func=lambda value: _playlist_label(snapshot, value),
-                    key="playlist_manual_remove_source",
+                    key=f"playlist_manual_remove_source_{form_version}",
                 )
                 owner_video_ids = [
                     row["video_id"]
@@ -231,11 +255,11 @@ def _render_manual_controls(youtube, snapshot):
                         "Video to remove",
                         owner_video_ids,
                         format_func=lambda value: _video_label(video_map[value]),
-                        key=f"playlist_manual_remove_video_{remove_playlist}",
+                        key=f"playlist_manual_remove_video_{remove_playlist}_{form_version}",
                     )
                     confirm_remove = st.checkbox(
                         "I understand this removes only the playlist entry.",
-                        key="playlist_manual_remove_confirm",
+                        key=f"playlist_manual_remove_confirm_{form_version}",
                     )
                     if st.button(
                         "Remove from playlist",
@@ -251,11 +275,15 @@ def _render_manual_controls(youtube, snapshot):
                                 snapshot,
                             )
                             if ok:
-                                st.success("Removed the entry and verified the result.")
+                                message = result.get("notice") if isinstance(result, dict) else None
+                                st.success(message or "Removed the entry and verified the result.")
+                                st.session_state["_playlist_intel_form_version"] = form_version + 1
+                                st.session_state.pop("_playlist_intel_notice", None)
                                 st.session_state.pop("_playlist_intel_snapshot", None)
                                 st.rerun()
                             else:
-                                st.warning(str(result))
+                                st.session_state["_playlist_intel_form_version"] = form_version + 1
+                                st.rerun()
                         except Exception as error:
                             st.error(f"Playlist action was not verified: {type(error).__name__}: {str(error)[:400]}")
                 else:
@@ -509,6 +537,10 @@ def render_playlist_intelligence(youtube, secrets, analytics=None):
     metric_cols[2].metric("Uploads in no playlist", no_playlist)
     if snapshot.get("format_classification_status"):
         st.caption(snapshot["format_classification_status"])
+
+    notice = st.session_state.pop("_playlist_intel_notice", None)
+    if notice:
+        st.info(notice)
 
     _render_inventory(snapshot)
     st.divider()

@@ -319,12 +319,20 @@ def validate_recommendation_plan(plan: dict[str, Any], snapshot: dict[str, Any])
     videos = {str(row["video_id"]): row for row in snapshot.get("videos") or []}
     playlists = {str(row["playlist_id"]): row for row in snapshot.get("playlists") or []}
     membership = {
-        str(video_id): set(values or [])
-        for video_id, values in (
-            (row["video_id"], row.get("playlist_ids") or [])
-            for row in snapshot.get("videos") or []
-        )
+        str(row["video_id"]): set(row.get("playlist_ids") or [])
+        for row in snapshot.get("videos") or []
     }
+    # The playlist-items inventory is authoritative for add/remove actions.
+    # Prefer it when present so stale per-video membership summaries cannot
+    # disagree with the exact playlist entries used for deletion.
+    playlist_items = snapshot.get("playlist_items") or {}
+    if playlist_items:
+        membership = {video_id: set() for video_id in videos}
+        for playlist_id, items in playlist_items.items():
+            for item in items or []:
+                video_id = str(item.get("video_id") or "")
+                if video_id in videos:
+                    membership[video_id].add(str(playlist_id))
     raw_actions = plan.get("actions")
     if not isinstance(raw_actions, list):
         raise ValueError("Playlist plan must include an actions list.")
@@ -375,8 +383,14 @@ def validate_recommendation_plan(plan: dict[str, Any], snapshot: dict[str, Any])
                     if playlist_id not in membership.get(video_id, set())
                 ]
             elif kind == "remove_from_playlist":
-                if any(playlist_id not in membership.get(video_id, set()) for video_id in ids):
-                    raise ValueError(f"Playlist action {index} tries to remove a video that is not in that playlist.")
+                present_ids = [
+                    video_id for video_id in ids
+                    if playlist_id in membership.get(video_id, set())
+                ]
+                action["already_absent_video_ids"] = [
+                    video_id for video_id in ids if video_id not in present_ids
+                ]
+                action["video_ids"] = present_ids
             elif kind == "rename_playlist":
                 new_title = " ".join(str(raw.get("new_title") or "").split())
                 if not new_title or len(new_title) > 150:
@@ -650,8 +664,12 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
         if kind == "remove_from_playlist":
             current = fetch_playlist_items(youtube, playlist_id)
             removed = []
+            already_absent = list(action.get("already_absent_video_ids") or [])
             for video_id in ids:
                 matching = [item for item in current if item["video_id"] == video_id]
+                if not matching:
+                    already_absent.append(video_id)
+                    continue
                 for item in matching:
                     youtube.playlistItems().delete(id=item["playlist_item_id"]).execute()
                 refreshed = fetch_playlist_items(youtube, playlist_id)
@@ -659,7 +677,12 @@ def apply_playlist_action(youtube, action: dict[str, Any], snapshot: dict[str, A
                     raise RuntimeError(f"YouTube did not verify removal of video {video_id}.")
                 removed.append(video_id)
                 current = refreshed
-            return {"status": "completed", "playlist_id": playlist_id, "removed_video_ids": removed}
+            return {
+                "status": "completed",
+                "playlist_id": playlist_id,
+                "removed_video_ids": removed,
+                "already_absent_video_ids": list(dict.fromkeys(already_absent)),
+            }
 
         snippet = resource.get("snippet") or {}
         expected = next((row for row in snapshot.get("playlists") or [] if row["playlist_id"] == playlist_id), None)
