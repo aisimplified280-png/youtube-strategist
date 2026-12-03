@@ -486,7 +486,7 @@ def generate_playlist_recommendations(snapshot: dict[str, Any], secrets: dict[st
         "CURRENT PLAYLISTS:\n" + json.dumps(playlist_rows, ensure_ascii=False)
         + "\n\nOWNER UPLOADS:\n" + json.dumps(video_rows, ensure_ascii=False)
     )
-    router = LLMRouter(secrets or {}, task="channel_strategy")
+    router = LLMRouter(secrets or {}, task="playlist")
     raw, provider, model = router.generate(prompt)
     plan = validate_recommendation_plan(_extract_json(raw), snapshot)
     plan["provider"] = provider
