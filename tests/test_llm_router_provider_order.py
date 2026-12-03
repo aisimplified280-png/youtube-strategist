@@ -22,6 +22,7 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
 
     def test_gemini_failure_uses_groq_when_both_keys_are_available(self):
         router = LLMRouter({
+            "ai": {"allow_model_fallbacks": False},
             "groq": {"api_key": "groq-key", "model": "groq-primary"},
             "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
         })
