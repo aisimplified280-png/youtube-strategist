@@ -76,13 +76,27 @@ def _video_titles(snapshot, video_ids):
 def _apply_and_refresh(youtube, action, snapshot):
     """Re-read the live inventory, revalidate the exact action, then apply it."""
     fresh = collect_playlist_snapshot(youtube)
+    st.session_state["_playlist_intel_snapshot"] = fresh
     checked = validate_recommendation_plan(
         {"summary": "Owner-approved playlist action", "actions": [action]},
         fresh,
     )
     if not checked["actions"]:
-        return False, "The action is already complete against the current playlist state."
+        kind = str(action.get("action") or "")
+        if kind == "remove_from_playlist":
+            message = "No write sent: this video is already absent from the selected playlist. The inventory has been refreshed."
+        elif kind == "add_to_playlist":
+            message = "No write sent: this video is already in the selected playlist. The inventory has been refreshed."
+        else:
+            message = "No write sent: the requested change is already complete in the live playlist state."
+        st.session_state["_playlist_intel_notice"] = message
+        return False, message
     result = apply_playlist_action(youtube, checked["actions"][0], fresh)
+    if isinstance(result, dict) and result.get("already_absent_video_ids"):
+        result["notice"] = (
+            f"Removed {len(result.get('removed_video_ids') or [])} existing playlist entry/entries. "
+            f"Skipped {len(result['already_absent_video_ids'])} video(s) that were already absent."
+        )
     return True, result
 
 
@@ -204,11 +218,18 @@ def _render_manual_controls(youtube, snapshot):
                             snapshot,
                         )
                         if ok:
-                            st.success("Added the video and verified it on YouTube.")
+                            added_ids = result.get("added_video_ids", []) if isinstance(result, dict) else []
+                            if added_ids:
+                                st.success("Added the video and verified it on YouTube.")
+                            else:
+                                st.info("The video was already in this playlist; no duplicate entry was created.")
+                            st.session_state.pop("playlist_manual_add_confirm", None)
+                            st.session_state.pop("_playlist_intel_notice", None)
                             st.session_state.pop("_playlist_intel_snapshot", None)
                             st.rerun()
                         else:
-                            st.warning(str(result))
+                            st.session_state.pop("playlist_manual_add_confirm", None)
+                            st.rerun()
                     except Exception as error:
                         st.error(f"Playlist action was not verified: {type(error).__name__}: {str(error)[:400]}")
 
@@ -251,11 +272,17 @@ def _render_manual_controls(youtube, snapshot):
                                 snapshot,
                             )
                             if ok:
-                                st.success("Removed the entry and verified the result.")
+                                message = result.get("notice") if isinstance(result, dict) else None
+                                st.success(message or "Removed the entry and verified the result.")
+                                st.session_state.pop("playlist_manual_remove_confirm", None)
+                                st.session_state.pop(f"playlist_manual_remove_video_{remove_playlist}", None)
+                                st.session_state.pop("_playlist_intel_notice", None)
                                 st.session_state.pop("_playlist_intel_snapshot", None)
                                 st.rerun()
                             else:
-                                st.warning(str(result))
+                                st.session_state.pop("playlist_manual_remove_confirm", None)
+                                st.session_state.pop(f"playlist_manual_remove_video_{remove_playlist}", None)
+                                st.rerun()
                         except Exception as error:
                             st.error(f"Playlist action was not verified: {type(error).__name__}: {str(error)[:400]}")
                 else:
@@ -509,6 +536,10 @@ def render_playlist_intelligence(youtube, secrets, analytics=None):
     metric_cols[2].metric("Uploads in no playlist", no_playlist)
     if snapshot.get("format_classification_status"):
         st.caption(snapshot["format_classification_status"])
+
+    notice = st.session_state.pop("_playlist_intel_notice", None)
+    if notice:
+        st.info(notice)
 
     _render_inventory(snapshot)
     st.divider()
