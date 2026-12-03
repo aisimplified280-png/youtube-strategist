@@ -838,23 +838,23 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(row["proposed"]["tags"], ["ai", "apps"])
         self.assertEqual(len(row["title_angles"]), 3)
 
-    @patch("strategist_chat._gemini_generate")
-    def test_batch_generator_uses_gemini_by_default_even_with_groq_key(self, mock_gemini):
-        mock_gemini.return_value = (
-            json.dumps({
-                "title": "How LLM Caching Saves Time",
-                "recommended_title": "How LLM Caching Saves Time",
-                "recommendation_reason": "It gives viewers a clear practical outcome.",
-                "title_angles": [
-                    {"angle": "curiosity", "title": "Why LLMs Repeat the Same Work"},
-                    {"angle": "value", "title": "How LLM Caching Saves Time"},
-                    {"angle": "search", "title": "LLM Prompt Caching Explained"},
-                ],
-                "description": "A practical explanation of LLM prompt caching.",
-                "tags": ["LLM", "prompt caching", "AI system design"],
-                "rationale": "Clear, useful and searchable.",
-            }),
-            "gemini-3.5-flash-lite",
+    @patch("strategist_chat.LLMRouter")
+    def test_batch_generator_uses_gemini_by_default_even_with_groq_key(self, mock_router):
+        payload = {
+            "title": "How LLM Caching Saves Time",
+            "recommended_title": "How LLM Caching Saves Time",
+            "recommendation_reason": "It gives viewers a clear practical outcome.",
+            "title_angles": [
+                {"angle": "curiosity", "title": "Why LLMs Repeat the Same Work"},
+                {"angle": "value", "title": "How LLM Caching Saves Time"},
+                {"angle": "search", "title": "LLM Prompt Caching Explained"},
+            ],
+            "description": "A practical explanation of LLM prompt caching.",
+            "tags": ["LLM", "prompt caching", "AI system design"],
+            "rationale": "Clear, useful and searchable.",
+        }
+        mock_router.return_value.generate.return_value = (
+            json.dumps(payload), "Gemini", "gemini-3.5-flash-lite"
         )
         secrets = UserDict({
             "chatgroq": UserDict({"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}),
@@ -865,17 +865,17 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         result = generator(VIDEO_ID_1, make_snippet(VIDEO_ID_1), fields=["title", "description", "tags"])
         self.assertEqual(result["provider"], "Gemini")
         self.assertEqual(result["title"], "How LLM Caching Saves Time")
-        mock_gemini.assert_called_once()
+        mock_router.assert_called_once()
+        self.assertEqual(mock_router.call_args.kwargs["task"], "batch_metadata")
 
-        # A Groq key alone is not enough to enable a provider switch.
+        # A Groq key alone is not enough to enable a provider switch when Gemini is absent.
         alias_generator = strategist_chat.build_batch_metadata_generator(
             secrets={"CHATGROQ_API_KEY": "groq-test-key"}
         )
         self.assertIsNone(alias_generator)
 
-
-    @patch("strategist_chat._groq_generate")
-    def test_batch_generator_accepts_already_parsed_groq_response(self, mock_groq):
+    @patch("strategist_chat.LLMRouter")
+    def test_batch_generator_accepts_groq_response_from_shared_router(self, mock_router):
         payload = {
             "title": "How LLM Prompt Caching Cuts Repeat Processing",
             "recommended_title": "How LLM Prompt Caching Cuts Repeat Processing",
@@ -889,8 +889,9 @@ class TestAuditFollowUpRegression(unittest.TestCase):
             "tags": ["LLM", "prompt caching", "AI system design"],
             "rationale": "The package is clear, accurate and searchable.",
         }
-        # The real provider helper returns a dict after decoding the HTTP response.
-        mock_groq.return_value = (copy.deepcopy(payload), "openai/gpt-oss-120b")
+        mock_router.return_value.generate.return_value = (
+            json.dumps(copy.deepcopy(payload)), "Groq", "openai/gpt-oss-120b"
+        )
         generator = strategist_chat.build_batch_metadata_generator(
             secrets={"ai": {"provider": "groq"}, "groq": {"api_key": "groq-test-key", "model": "openai/gpt-oss-120b"}}
         )
@@ -904,7 +905,8 @@ class TestAuditFollowUpRegression(unittest.TestCase):
         self.assertEqual(result["tags"], payload["tags"])
         self.assertEqual(result["provider"], "Groq")
         self.assertEqual(result["model"], "openai/gpt-oss-120b")
-        mock_groq.assert_called_once()
+        mock_router.assert_called_once()
+        self.assertEqual(mock_router.call_args.kwargs["task"], "batch_metadata")
 
     @patch("core.batch_instructions.LLMRouter")
     def test_batch_instruction_parser_uses_gemini_by_default(self, mock_router):
