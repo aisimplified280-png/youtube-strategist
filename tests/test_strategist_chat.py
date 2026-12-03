@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 import requests
 import strategist_chat
+from core.llm import LLMError
 
 
 class StrategistChatTests(unittest.TestCase):
@@ -297,7 +298,6 @@ class StrategistChatTests(unittest.TestCase):
 
     @patch("core.llm.call_gemini_api")
     def test_model_fallback_on_quota_error(self, call_gemini):
-        from core.llm import LLMError
         valid = json.dumps({"title": "A title", "description": "Text", "tags": []})
         call_gemini.side_effect = [
             LLMError("Gemini quota exhausted", provider="gemini", status_code=429, recoverable=True),
@@ -325,7 +325,7 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(result["title"], "A title")
         self.assertEqual(call_gemini.call_count, 2)
 
-    @patch("core.llm.call_gemini_api", side_effect=__import__("core.llm", fromlist=["LLMError"]).LLMError(
+    @patch("core.llm.call_gemini_api", side_effect=LLMError(
         "All models rate limited", provider="gemini", status_code=429, recoverable=True
     ))
     def test_all_models_exhausted_reports_fallback_failure(self, call_gemini):
