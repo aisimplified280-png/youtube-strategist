@@ -1,7 +1,7 @@
 # YouTube Strategist
 
-> **A private, owner-only YouTube Metadata Copilot for AI Simplified Lab.**  
-> One conversational interface to scan channel performance, find videos worth optimizing, formulate evidence-based metadata proposals, and publish either exact owner-approved proposals or eligible high-confidence proposals that pass the autonomous gatekeeper.
+> **A private, owner-only YouTube Strategist for AI Simplified Lab.**  
+> A workspace-based control centre for metadata editing, batch preparation, audience engagement, channel intelligence, retention inspection and approval-gated publishing.
 
 ---
 
@@ -9,11 +9,11 @@
 
 This repository uses one owner-authenticated Streamlit application as the control centre. GitHub Actions supplies reliable scheduled execution because Streamlit Community Cloud is not an always-on worker. Supabase stores encrypted OAuth grants, run snapshots, proposals, and an audit trail. No second dashboard is required.
 
-# Part 1: Streamlit Copilot and Autonomous YouTube Strategist
+# Part 1: Streamlit Workspaces and Autonomous YouTube Strategist
 
 ## What It Does
 
-- **One owner-only Streamlit workspace:** Google sign-in, YouTube OAuth, conversational metadata optimization, strategist settings, proposal approvals, performance evaluation, and run history stay in the existing app.
+- **Owner-only workspaces:** Google sign-in, YouTube OAuth, Metadata Editor, Batch Metadata, Comments Inbox, strategist settings, proposal approvals, performance evaluation, and run history stay in the existing app. There is no chat window or saved conversation history.
 - **Three monitoring and optimization cadences:**
   - **Daily monitoring (`30 2 * * *` UTC / 08:00 AM IST):** rapid detection of emerging packaging underperformance, recent upload health, steady maintenance.
   - **Weekly optimization (`30 3 * * 0` UTC / Sun 09:00 AM IST):** cross-video pattern recognition, weekly upload optimization sweep, cohort comparisons, systematic topic gaps.
@@ -43,7 +43,7 @@ The daily, weekly and monthly Strategist workflows can also be started manually 
 
 ### Application-wide AI routing and usage budgets
 
-All active AI features use the shared `core/llm.py` gateway and the same daily usage ledger: Metadata Copilot, batch metadata generation and instruction parsing, comment triage, daily briefing, playlist intelligence, retention analysis, Channel Strategist, and the independent metadata critic.
+All active AI features use the shared `core/llm.py` gateway and the same daily usage ledger: metadata optimization, batch metadata generation and instruction parsing, comment triage, daily briefing, playlist intelligence, retention analysis, Channel Strategist, and the independent metadata critic.
 
 - **Gemini stays primary.** Routine tasks begin with Gemini 3.1 Flash-Lite using minimal/low reasoning and constrained output. Interactive metadata editing and the independent critic use the stronger Flash profile with medium reasoning. Channel strategy and retention analysis use higher reasoning; playlist planning uses a medium profile.
 - **Fallback is selective.** Recoverable rate-limit, timeout, unavailable-model and service errors advance through configured Gemini models, then to Groq when enabled and within budget. Invalid credentials, permissions and malformed requests fail visibly instead of consuming another provider's quota. Routine Groq fallback uses GPT-OSS 20B; the heavier Channel Strategist uses GPT-OSS 120B with a 20B fallback.
@@ -177,10 +177,10 @@ batch_fallback_models = []
 
 ## The Fine Print (Honest Technical Boundaries)
 
-- **Audit & History Persistence:** In the hosted dashboard, active chat turns and session audit records are stored in server-side session state. Verified experiments and weekly scans can be saved to your private Google Sheet ("Strategist Memory") using the `drive.file` scope. The command-line script writes local files to `~/.ai-simplified-youtube/metadata_audit.jsonl`.
+- **Audit & History Persistence:** Conversation history is not part of the hosted workspace and legacy owner-scoped chat rows are cleared on the first authenticated app launch after this update. Metadata approval audits, channel strategy history, batch jobs, and verified experiments remain separate and are retained according to their own workflows. Verified experiments and weekly scans can be saved to your private Google Sheet ("Strategist Memory") using the `drive.file` scope. The command-line script writes local files to `~/.ai-simplified-youtube/metadata_audit.jsonl`.
 - **Google OAuth Testing Refresh Token Expiry:** Google specifies that refresh tokens in "Testing" mode expire after 7 days when accessing sensitive YouTube scopes. When this occurs, the app displays a clear "Reconnect needed" status pill and button rather than crashing.
 - **Reporting API Reach Data Delay:** Thumbnail impressions and CTR are sourced from the asynchronous `channel_reach_basic_a1` report. When first enabled, Google can take up to 48 hours to generate the first daily report file.
-- **Owner-only operation:** The hosted Copilot has no Demo Mode, synthetic channel fixtures, or simulated approval. If Google or YouTube credentials are disconnected, it asks the owner to sign in or reconnect before accessing channel data.
+- **Owner-only operation:** The hosted Strategist has no Demo Mode, synthetic channel fixtures, or simulated approval. If Google or YouTube credentials are disconnected, it asks the owner to sign in or reconnect before accessing channel data.
 
 ---
 
@@ -214,7 +214,7 @@ python skills/yt-script/hookscore.py --hook "Are you wasting 3 hours every day o
 
 ## Testing
 
-Run all unit tests across the connector, security gate, token store, chat co-pilot, studio analyzer, linter, and LLM router:
+Run all unit tests across the connector, security gate, token store, workspace UI, studio analyzer, linter, and LLM router:
 ```bash
 python -m unittest discover tests
 ```
