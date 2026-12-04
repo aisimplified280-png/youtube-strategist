@@ -444,7 +444,9 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         groq_prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
         reserved_prompt = budget.reserve.call_args_list[1].args[2]
         self.assertEqual(groq_prompt, reserved_prompt)
-        self.assertLessEqual(len(groq_prompt), 24000)
+        self.assertEqual(budget.reserve.call_args_list[1].args[3], 7500)
+        self.assertEqual(post.call_args.kwargs["json"]["max_completion_tokens"], 3500)
+        self.assertLessEqual(len(groq_prompt), 16000)
         self.assertNotIn("Source description 0. " * 30, groq_prompt)
         self.assertIn('"video_id":"video_0"', groq_prompt)
         self.assertIn('"video_id":"video_7"', groq_prompt)
