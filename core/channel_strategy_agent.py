@@ -1334,7 +1334,6 @@ Evidence:
     "opportunities": opportunities,
 }, ensure_ascii=False)}
 """
-    groq_prompt = _build_groq_fallback_prompt(prompt, snapshot)
     requested_models = [model]
     # Alternate model IDs are never attempted implicitly. Callers must
     # pass an explicit list after the owner enables the fallback policy.
@@ -1533,6 +1532,7 @@ Evidence:
             + "; ".join(failures)
         )
 
+    groq_prompt = _build_groq_fallback_prompt(prompt, snapshot)
     groq_models = []
     for candidate in [groq_model or DEFAULT_GROQ_STRATEGY_MODEL, *(
         groq_fallback_models if groq_fallback_models is not None
