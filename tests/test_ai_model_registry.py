@@ -3,7 +3,6 @@ import unittest
 from core.ai_model_registry import (
     REGISTRY_VERIFIED_AT,
     get_free_model_ids,
-    get_model_record,
     get_model_registry_snapshot,
     get_task_model_candidates,
     is_model_eligible,
@@ -51,8 +50,18 @@ class FreeModelRegistryTests(unittest.TestCase):
         self.assertNotIn("nvidia/nemotron-3-ultra-550b-a55b:free", strategy)
         self.assertIn("nvidia/nemotron-3-ultra-550b-a55b:free", briefing)
 
+    def test_openrouter_task_filter_rejects_text_only_models_for_json_tasks(self):
+        self.assertFalse(
+            is_model_eligible(
+                "openrouter",
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "channel_strategy",
+                require_json=True,
+            )
+        )
+
     def test_exact_provider_and_task_are_required(self):
-        self.assertFalse(is_model_eligible("openrouter", "google/gemma-4-31b-it:free", "channel_strategy", require_json=False))
+        self.assertFalse(is_model_eligible("openrouter", "google/gemma-4-31b-it:free", "safety_review", require_json=False))
         self.assertFalse(is_model_eligible("openrouter", "openrouter/free", "channel_strategy"))
         self.assertFalse(is_model_eligible("gemini", "gemini-4-argon", "channel_strategy"))
 
@@ -104,7 +113,7 @@ class SyntheticBenchmarkTests(unittest.TestCase):
         self.assertEqual(result["average"], 5.0)
 
     def test_human_score_requires_all_integer_dimensions(self):
-        with self.assertRaisesRegex(ValueError, "reasoning_quality"):
+        with self.assertRaisesRegex(ValueError, "task_completion"):
             score_human_review({"evidence_grounding": 5})
 
 
