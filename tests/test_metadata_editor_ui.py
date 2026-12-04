@@ -85,6 +85,15 @@ class MetadataEditorUITests(unittest.TestCase):
         self.assertIn("Nothing has been published", source)
 
 
+    def test_metadata_editor_uses_persistent_section_tabs(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "ui", "metadata_editor.py"), encoding="utf-8") as handle:
+            source = handle.read()
+        self.assertIn("st.tabs(SECTIONS)", source)
+        self.assertNotIn('st.segmented_control(\\n        "Metadata section"', source)
+        for section in ("Core", "Localization", "Status", "Recording", "Advanced"):
+            self.assertIn(section, source)
+
     def test_empty_advanced_parts_do_not_create_unrelated_updates(self):
         before = {"snippet": {"title": "Title"}, "status": {"privacyStatus": "public"}}
         draft = {
