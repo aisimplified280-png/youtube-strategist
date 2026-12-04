@@ -61,7 +61,7 @@ def _model_list(value: Any) -> List[str]:
     result = []
     for candidate in value:
         name = str(candidate or "").strip()
-        if name and re.fullmatch(r"[A-Za-z0-9._/:-]+", name) and name not in result:
+        if name and re.fullmatch(r"[A-Za-z0-9._~/:-]+", name) and name not in result:
             result.append(name)
     return result
 
