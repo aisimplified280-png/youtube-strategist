@@ -75,8 +75,23 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
         post.assert_not_called()
 
     @patch("core.llm.AIUsageBudget")
+    def test_openrouter_requires_the_shared_usage_ledger(self, budget_class):
+        budget_class.return_value.enabled = False
+        with self.assertRaisesRegex(ValueError, "requires the shared Supabase AI usage ledger"):
+            LLMRouter({
+                "gemini": {"api_key": "gemini-key"},
+                "openrouter": {
+                    "api_key": "openrouter-key",
+                    "enabled": True,
+                    "allow_private_data": True,
+                    "model": FREE_MODEL,
+                },
+            }, task="metadata_editor")
+
+    @patch("core.llm.AIUsageBudget")
     def test_openrouter_is_used_only_after_existing_gemini_failure(self, budget_class):
         budget = budget_class.return_value
+        budget.enabled = True
         budget.reserve.return_value = {"provider": "openrouter", "reserved_tokens": 100}
         router = LLMRouter({
             "ai": {"provider": "gemini", "allow_model_fallbacks": False},
