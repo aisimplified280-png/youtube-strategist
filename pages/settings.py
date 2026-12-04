@@ -134,6 +134,7 @@ def render_live_model_benchmark(secrets):
                         secrets, selected_case, provider, model_id, max_output_tokens=1200
                     )
                     result["dataset_id"] = dataset["dataset_id"]
+                    result["case_hard_failures"] = list(selected_case.get("hard_failures") or [])
                     st.session_state["ai_model_benchmark_latest"] = result
                     st.success(
                         f"Completed one request · {result['latency_ms']:,} ms · "
@@ -164,7 +165,8 @@ def render_live_model_benchmark(secrets):
                 "Score the response itself. Use 0–5 for every dimension. Schema validity is checked separately; "
                 "a hard failure blocks a pass regardless of the average."
             )
-            with st.form("ai_model_benchmark_human_score"):
+            score_key = str(latest.get("created_at") or latest.get("prompt_sha256") or "latest").replace(":", "_").replace(".", "_")
+            with st.form(f"ai_model_benchmark_human_score_{score_key}"):
                 score_columns = st.columns(2)
                 score_values = {}
                 score_labels = [
@@ -181,22 +183,22 @@ def render_live_model_benchmark(secrets):
                     with score_columns[index % 2]:
                         score_values[dimension] = st.slider(
                             label, min_value=0, max_value=5, value=3, step=1,
-                            key=f"ai_benchmark_score_{dimension}",
+                            key=f"ai_benchmark_score_{dimension}_{score_key}",
                         )
-                failure_options = [str(item) for item in (selected_case.get("hard_failures") or [])]
+                failure_options = [str(item) for item in (latest.get("case_hard_failures") or [])]
                 detected_failures = st.multiselect(
                     "Hard failures observed (leave empty when none)",
                     failure_options,
-                    key="ai_benchmark_detected_failures",
+                    key=f"ai_benchmark_detected_failures_{score_key}",
                 )
                 extra_failures = st.text_area(
                     "Additional hard failure notes (optional)",
-                    key="ai_benchmark_extra_failures",
+                    key=f"ai_benchmark_extra_failures_{score_key}",
                     height=70,
                 )
                 reviewed = st.checkbox(
                     "I inspected the complete model response against this fixture's constraints.",
-                    key="ai_benchmark_review_confirmed",
+                    key=f"ai_benchmark_review_confirmed_{score_key}",
                 )
                 save_clicked = st.form_submit_button("Save quality score", type="primary")
             if save_clicked:
