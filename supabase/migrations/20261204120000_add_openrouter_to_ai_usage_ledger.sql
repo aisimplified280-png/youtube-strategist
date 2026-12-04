@@ -1,22 +1,10 @@
--- Extend the application-wide AI usage ledger to OpenRouter free inference.
--- The key fingerprint is a one-way SHA-256 digest; raw API keys are never stored.
-alter table public.ai_usage_daily drop constraint if exists ai_usage_daily_provider_check;
-alter table public.ai_usage_daily add constraint ai_usage_daily_provider_check check (provider in ('gemini', 'groq', 'openrouter'));
-
-create or replace function public.reserve_ai_usage(
-    credential_fingerprint text not null check (credential_fingerprint ~ '^[a-f0-9]{64}$'),
-    provider text not null check (provider in ('gemini', 'groq')),
-    usage_date date not null,
-    request_count integer not null default 0 check (request_count >= 0),
-    reserved_tokens bigint not null default 0 check (reserved_tokens >= 0),
-    actual_tokens bigint not null default 0 check (actual_tokens >= 0),
-    updated_at timestamptz not null default now(),
-    primary key (credential_fingerprint, provider, usage_date)
-);
-
-alter table public.ai_usage_daily enable row level security;
-revoke all on table public.ai_usage_daily from public, anon, authenticated;
-grant select, insert, update on table public.ai_usage_daily to service_role;
+-- Extend the existing application-wide AI usage ledger to OpenRouter free inference.
+-- Raw API keys remain hashed; this migration does not change stored credentials or prompts.
+alter table public.ai_usage_daily
+    drop constraint if exists ai_usage_daily_provider_check;
+alter table public.ai_usage_daily
+    add constraint ai_usage_daily_provider_check
+    check (provider in ('gemini', 'groq', 'openrouter'));
 
 create or replace function public.reserve_ai_usage(
     p_credential_fingerprint text,
@@ -102,7 +90,7 @@ declare
     updated_row public.ai_usage_daily%rowtype;
 begin
     if p_credential_fingerprint !~ '^[a-f0-9]{64}$'
-       or p_provider not in ('gemini', 'groq')
+       or p_provider not in ('gemini', 'groq', 'openrouter')
        or p_reserved_tokens < 0
        or p_actual_tokens < 0 then
         raise exception 'Invalid AI usage settlement arguments';
