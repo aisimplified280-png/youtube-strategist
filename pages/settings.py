@@ -105,13 +105,17 @@ def render_live_model_benchmark(secrets):
             "Context window is not a per-minute quota."
         )
 
+        provider_section = secrets.get(provider, {}) or {}
+        if provider == "groq" and not provider_section:
+            provider_section = secrets.get("chatgroq", {}) or {}
+        provider_key_names = {
+            "gemini": ("GEMINI_API_KEY", "gemini_api_key"),
+            "groq": ("GROQ_API_KEY", "groq_api_key", "CHATGROQ_API_KEY"),
+            "openrouter": ("OPENROUTER_API_KEY",),
+        }[provider]
         provider_key_exists = bool(
-            (secrets.get(provider, {}) or {}).get("api_key")
-            or secrets.get({
-                "gemini": "GEMINI_API_KEY",
-                "groq": "GROQ_API_KEY",
-                "openrouter": "OPENROUTER_API_KEY",
-            }[provider])
+            (provider_section.get("api_key") if hasattr(provider_section, "get") else "")
+            or any(secrets.get(name) for name in provider_key_names)
         )
         can_run = bool(store_ready and budget.enabled and provider_key_exists)
         if not provider_key_exists:
