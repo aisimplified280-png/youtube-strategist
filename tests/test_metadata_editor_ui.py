@@ -1,7 +1,11 @@
 import os
 import unittest
 
-from ui.metadata_editor import _changed_parts, _metadata_growth_review, _parse_video_id
+from unittest.mock import patch
+
+from ui.metadata_editor import (
+    _changed_parts, _loaded_retention_evidence, _metadata_growth_review, _parse_video_id,
+)
 
 
 class MetadataEditorUITests(unittest.TestCase):
@@ -93,6 +97,75 @@ class MetadataEditorUITests(unittest.TestCase):
         self.assertNotIn('st.segmented_control(\\n        "Metadata section"', source)
         for section in ("Core", "Localization", "Status", "Recording", "Advanced"):
             self.assertIn(section, source)
+
+    def test_loaded_retention_evidence_requires_policy_and_same_video(self):
+        video_id = "abcdefghijk"
+        retention = {
+            "video": {"video_id": video_id, "duration_seconds": 600},
+            "period_start": "2026-10-01",
+            "period_end": "2026-10-28",
+            "audience_type": "ORGANIC",
+            "points": [
+                {"elapsedSeconds": 0, "elapsedVideoTimeRatio": 0.0, "audienceWatchRatio": 1.0},
+                {"elapsedSeconds": 30, "elapsedVideoTimeRatio": 0.05, "audienceWatchRatio": 0.8},
+                {"elapsedSeconds": 60, "elapsedVideoTimeRatio": 0.1, "audienceWatchRatio": 0.7},
+            ],
+        }
+        state = {
+            "_retention_intel_retention": retention,
+            "_retention_intel_retention_key": (video_id, 28, "ORGANIC"),
+            "_retention_intel_insights": {"moments": [{
+                "timestamp_seconds": 30, "type": "sharp_drop", "severity": "medium",
+                "source_evidence": "watch ratio fell", "model_observation": "drop in the segment",
+                "interpretation": "A possible explanation transition issue.",
+                "editor_action": "Try shortening the setup.", "transcript_excerpt": "Here is the setup.",
+            }], "limitations": ["No causation"]},
+            "_retention_intel_insight_key": (video_id, "2026-10-01", "2026-10-28", "ORGANIC"),
+        }
+        with patch("ui.metadata_editor.st.session_state", state), patch(
+            "ui.metadata_editor._derived_metrics_approval_enabled", return_value=True
+        ):
+            result, status = _loaded_retention_evidence({}, video_id)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["video_id"], video_id)
+        self.assertEqual(result["point_count"], 3)
+        self.assertEqual(result["editorial_findings"][0]["timestamp_seconds"], 30)
+        self.assertIn("not the percentage of viewers", result["metric_semantics"]["audienceWatchRatio"])
+        self.assertIn("available", status.lower())
+
+    def test_loaded_retention_evidence_is_ignored_without_policy_approval_or_for_other_video(self):
+        video_id = "abcdefghijk"
+        state = {
+            "_retention_intel_retention": {
+                "video": {"video_id": video_id}, "period_start": "2026-10-01",
+                "period_end": "2026-10-28", "audience_type": "ORGANIC",
+                "points": [{"elapsedVideoTimeRatio": 0.0}, {"elapsedVideoTimeRatio": 1.0}],
+            },
+            "_retention_intel_retention_key": (video_id, 28, "ORGANIC"),
+        }
+        with patch("ui.metadata_editor.st.session_state", state), patch(
+            "ui.metadata_editor._derived_metrics_approval_enabled", return_value=False
+        ):
+            denied, _ = _loaded_retention_evidence({}, video_id)
+        self.assertIsNone(denied)
+        with patch("ui.metadata_editor.st.session_state", state), patch(
+            "ui.metadata_editor._derived_metrics_approval_enabled", return_value=True
+        ):
+            mismatch, status = _loaded_retention_evidence({}, "zyxwvutsrqp")
+        self.assertIsNone(mismatch)
+        self.assertIn("different video", status)
+
+    def test_metadata_optimizer_receives_available_analytics_and_optional_retention(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "strategist_chat.py"), encoding="utf-8") as handle:
+            prompt_source = handle.read()
+        with open(os.path.join(root, "app.py"), encoding="utf-8") as handle:
+            app_source = handle.read()
+        self.assertIn("_fetch_metadata_performance_context(", prompt_source)
+        self.assertIn("performance_context=performance_context", prompt_source)
+        self.assertIn("retention_context=retention_context", prompt_source)
+        self.assertIn('build(\n                            "youtubereporting", "v1"', app_source)
+        self.assertIn("analytics=analytics, reporting=reporting, credentials=yt_creds", app_source)
 
     def test_empty_advanced_parts_do_not_create_unrelated_updates(self):
         before = {"snippet": {"title": "Title"}, "status": {"privacyStatus": "public"}}
