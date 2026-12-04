@@ -762,7 +762,7 @@ def _fetch_metadata_performance_context(
 def _build_prompt(
     target, reference, transcript, transcript_status, history, instruction,
     *, target_transcript="", target_transcript_status="Target transcript not supplied.",
-    performance_context=None, field_intents=None,
+    performance_context=None, field_intents=None, retention_context=None,
 ):
     """Construct rigorous metadata formulation prompt adhering to AI Simplified Lab standards."""
     recent = history[-MAX_HISTORY_TURNS:]
@@ -774,6 +774,13 @@ def _build_prompt(
     )
     field_intents_json = json.dumps(
         field_intents or {},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    retention_json = json.dumps(
+        retention_context or {
+            "availability": "Not included. Do not infer retention performance or editing causes."
+        },
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -817,6 +824,9 @@ Rules:
 - Treat average view duration and average percentage viewed as descriptive values only. Do not label them weak or strong without an explicit benchmark supplied in context.
 - This workflow must not calculate peer/cohort comparisons, channel-wide patterns, custom derived metrics, or cross-video rankings. Those remain disabled pending the owner's additional YouTube approval.
 - Do not claim low reach, poor retention, or weak engagement from raw values without a valid baseline. State what the returned measurements do and do not establish.
+- Retention evidence, when explicitly included below, is for cautious editorial context. Audience watch ratio is not a viewer-survival percentage and can exceed 1.0 when segments are replayed.
+- A retention drop is not proof of why viewers left. Do not claim that metadata changes will fix an in-video pacing, explanation, audio, or editing problem.
+- Use retention findings to distinguish a packaging mismatch from an editing opportunity. Suggest a title or description adjustment only when the measured curve and transcript show a credible promise mismatch; otherwise label the needed change as an editorial experiment outside this metadata editor.
 - Recommend metadata edits only when a specific content-grounded change is justified. "No metadata change recommended" is an acceptable decision.
 - In assistant_message, state the measurable signals, unavailable evidence, what metadata can and cannot address, and the chosen next action.
 - Each rationale item must connect a proposed field change to specific evidence or content. Avoid generic SEO advice.
@@ -833,6 +843,9 @@ TARGET TRANSCRIPT WITH SOURCE CUE TIMECODES:
 
 MEASURED TARGET PERFORMANCE (use only as performance evidence; unavailable fields must remain unavailable):
 {performance_json}
+
+RETENTION INTELLIGENCE (included only after the owner explicitly selected the already-loaded same-video report and the YouTube derived-metrics approval gate is enabled):
+{retention_json}
 
 FIELD INTENT CONTRACT (authoritative):
 {field_intents_json}
@@ -1085,7 +1098,15 @@ def _extract_title_angles(structured_angles: Any) -> List[Dict[str, str]]:
 
 
 def generate_metadata_optimization(
-    youtube, secrets: Optional[Dict[str, Any]], video_id: str, current_resource: Dict[str, Any]
+    youtube,
+    secrets: Optional[Dict[str, Any]],
+    video_id: str,
+    current_resource: Dict[str, Any],
+    *,
+    analytics=None,
+    reporting=None,
+    credentials=None,
+    retention_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate a grounded, validated owner-channel metadata proposal for manual review."""
     if youtube is None:
@@ -1103,16 +1124,30 @@ def generate_metadata_optimization(
         raise ValueError("The video has no published title to ground an optimization.")
     transcript, transcript_status = _transcript_text(video_id)
     target = {
-        "video_id": video_id, "title": title,
+        "video_id": video_id,
+        "title": title,
         "description": str(live_snippet.get("description") or ""),
         "tags": [str(tag).strip() for tag in (live_snippet.get("tags") or []) if str(tag).strip()],
+        "category_id": str(live_snippet.get("categoryId") or ""),
+        "default_language": str(live_snippet.get("defaultLanguage") or ""),
+        "default_audio_language": str(live_snippet.get("defaultAudioLanguage") or ""),
+        "localizations": deepcopy((current_resource or {}).get("localizations") or {}),
+        "recording_date": str(((current_resource or {}).get("recordingDetails") or {}).get("recordingDate") or ""),
+        "paid_product_placement_declared": (current_resource or {}).get("paidProductPlacementDetails", {}).get("hasPaidProductPlacement"),
     }
+    performance_context = _fetch_metadata_performance_context(
+        youtube, analytics, reporting, credentials, video_id, is_owner=True
+    )
     prompt = _build_prompt(
         target, {}, "", "No reference video supplied; reference comparison is disabled.", [],
-        "Review the complete current metadata and formulate the strongest supported optimization. "
+        "Review the complete current metadata and measured performance evidence. "
+        "Formulate the strongest supported optimization, using the transcript for topic accuracy. "
         "Return three distinct title angles, a complete improved description with relevant hashtags, "
-        "and separate YouTube tags. Explain the highest-impact changes.",
-        target_transcript=transcript, target_transcript_status=transcript_status,
+        "and separate YouTube tags. Explain the highest-impact changes and what metadata cannot fix.",
+        target_transcript=transcript,
+        target_transcript_status=transcript_status,
+        performance_context=performance_context,
+        retention_context=retention_context,
     )
     profile = resolve_ai_profile(secrets or {}, task="metadata_editor")
     result, provider, model = _generate_with_fallbacks(
@@ -1143,6 +1178,13 @@ def generate_metadata_optimization(
         "assistant_message": str(result.get("assistant_message") or "A metadata optimization proposal is ready for your review."),
         "rationale": [str(item) for item in rationale if str(item).strip()][:8],
         "provider": provider, "model": model, "transcript_status": transcript_status,
+        "performance_context": performance_context,
+        "retention_context_used": bool(retention_context),
+        "retention_period": {
+            "start_date": (retention_context or {}).get("period_start"),
+            "end_date": (retention_context or {}).get("period_end"),
+            "audience_type": (retention_context or {}).get("audience_type"),
+        } if retention_context else None,
     }
 
 
