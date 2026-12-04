@@ -14,6 +14,9 @@ from core.ai_usage import AIUsageBudget, AIUsageBudgetError
 from core.prompts import REPAIR_PROMPT
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_FREE_MODEL_ALLOWLIST = {"baidu/ernie-5.5-flash-preview:free"}
+DEFAULT_OPENROUTER_MODEL = "baidu/ernie-5.5-flash-preview:free"
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
@@ -57,7 +60,7 @@ def _model_list(value: Any) -> List[str]:
     result = []
     for candidate in value:
         name = str(candidate or "").strip()
-        if name and re.fullmatch(r"[A-Za-z0-9._/-]+", name) and name not in result:
+        if name and re.fullmatch(r"[A-Za-z0-9._/:-]+", name) and name not in result:
             result.append(name)
     return result
 
@@ -70,6 +73,7 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     task_cfg = _mapping(tasks.get(task))
     gemini = _mapping(config.get("gemini"))
     groq = _mapping(config.get("groq") or config.get("chatgroq"))
+    openrouter = _mapping(config.get("openrouter"))
 
     provider = str(
         task_cfg.get("provider")
@@ -77,8 +81,8 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         or config.get("AI_PROVIDER")
         or "gemini"
     ).strip().lower()
-    if provider not in {"gemini", "groq"}:
-        raise ValueError("AI provider must be explicitly set to 'gemini' or 'groq'.")
+    if provider not in {"gemini", "groq", "openrouter"}:
+        raise ValueError("AI provider must be explicitly set to 'gemini', 'groq', or 'openrouter'.")
 
     gemini_key = (
         gemini.get("api_key") or config.get("GEMINI_API_KEY")
@@ -89,6 +93,27 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         or config.get("groq_api_key") or config.get("CHATGROQ_API_KEY")
         or ""
     )
+    openrouter_key = str(openrouter.get("api_key") or config.get("OPENROUTER_API_KEY") or "").strip()
+    openrouter_enabled = _enabled(openrouter.get("enabled", config.get("OPENROUTER_ENABLED")), False)
+    openrouter_private_data_approved = _enabled(
+        openrouter.get("allow_private_data", config.get("OPENROUTER_ALLOW_PRIVATE_DATA")), False
+    )
+    openrouter_model = str(openrouter.get("model") or DEFAULT_OPENROUTER_MODEL).strip()
+    openrouter_fallbacks = _model_list(openrouter.get("fallback_models", []))
+    configured_openrouter_models = [openrouter_model, *openrouter_fallbacks]
+    invalid_openrouter_models = [
+        model for model in configured_openrouter_models
+        if not model.endswith(":free") or model not in OPENROUTER_FREE_MODEL_ALLOWLIST
+    ]
+    if invalid_openrouter_models:
+        raise ValueError(
+            "OpenRouter accepts only exact, code-allowlisted free model IDs; invalid model configuration was rejected."
+        )
+    openrouter_available = bool(openrouter_enabled and openrouter_private_data_approved and openrouter_key)
+    if provider == "openrouter" and not openrouter_available:
+        raise ValueError(
+            "OpenRouter is not active. Add its API key, enable it, and explicitly approve private-data use after reviewing provider terms."
+        )
 
     if task in {"batch_metadata", "batch_parser", "comments", "daily_briefing"}:
         default_gemini = "gemini-3.1-flash-lite"
@@ -142,7 +167,8 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         task_cfg.get("allow_model_fallbacks", ai.get("allow_model_fallbacks")),
         default=_enabled(config.get("AI_ALLOW_MODEL_FALLBACKS"), True),
     )
-    cross_default = bool(gemini_key and groq_key) and task not in {"metadata_gatekeeper"}
+    cross_default = bool(gemini_key and groq_key) or bool(openrouter_available and (gemini_key or groq_key))
+    cross_default = cross_default and task not in {"metadata_gatekeeper"}
     allow_cross_provider_fallback = _enabled(
         task_cfg.get("allow_cross_provider_fallback", ai.get("allow_cross_provider_fallback")),
         default=_enabled(config.get("AI_ALLOW_CROSS_PROVIDER_FALLBACK"), cross_default),
@@ -167,6 +193,12 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         "groq_key": str(groq_key or ""),
         "groq_model": str(groq_model or default_groq_model),
         "groq_fallbacks": _model_list(groq_fallbacks) if allow_model_fallbacks else [],
+        "openrouter_key": openrouter_key,
+        "openrouter_enabled": openrouter_enabled,
+        "openrouter_private_data_approved": openrouter_private_data_approved,
+        "openrouter_available": openrouter_available,
+        "openrouter_model": openrouter_model,
+        "openrouter_fallbacks": openrouter_fallbacks if allow_model_fallbacks else [],
         "generation": options,
     }
 
@@ -389,6 +421,90 @@ def call_gemini_api(
     msg = f"Gemini HTTP {response.status_code}: {response.text[:200]}"
     raise LLMError(msg, provider="gemini", status_code=response.status_code, recoverable=recoverable)
 
+
+def call_openrouter_api(
+    api_key: str,
+    model: str,
+    prompt: str,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    *,
+    max_completion_tokens: int = 2048,
+    temperature: float = 0.2,
+    json_mode: bool = False,
+) -> LLMCompletion:
+    """Call one explicitly allowlisted OpenRouter free model; never auto-route."""
+    if not api_key:
+        raise LLMError("OpenRouter API key not configured.", provider="openrouter", recoverable=True)
+    if model not in OPENROUTER_FREE_MODEL_ALLOWLIST or not model.endswith(":free"):
+        raise LLMError(
+            "OpenRouter model rejected: only exact allowlisted free model IDs are permitted.",
+            provider="openrouter", recoverable=False,
+        )
+
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "max_tokens": max(256, min(int(max_completion_tokens), 16_384)),
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        response = requests.post(
+            OPENROUTER_ENDPOINT,
+            headers={
+                "Authorization": f"Bearer {api_key.strip()}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app",
+                "X-Title": "AI Simplified Lab YouTube Strategist",
+            },
+            json=payload,
+            timeout=timeout,
+        )
+    except requests.Timeout:
+        raise LLMError(
+            f"OpenRouter request timed out after {timeout}s.",
+            provider="openrouter", recoverable=True,
+        )
+    except requests.RequestException as error:
+        raise LLMError(
+            f"OpenRouter network error: {type(error).__name__}",
+            provider="openrouter", recoverable=True,
+        )
+
+    if response.status_code == 200:
+        try:
+            data = response.json()
+            choices = data.get("choices", [])
+            if choices and isinstance(choices[0].get("message"), dict):
+                content = choices[0]["message"].get("content", "")
+                if isinstance(content, list):
+                    content = "".join(
+                        str(part.get("text") or "")
+                        for part in content if isinstance(part, dict)
+                    )
+                if content:
+                    return LLMCompletion(str(content), data.get("usage"))
+        except (ValueError, TypeError, KeyError, IndexError):
+            pass
+        raise LLMError(
+            "OpenRouter returned an empty or invalid completion.",
+            provider="openrouter", recoverable=True,
+        )
+
+    # A 402 can mean free inference is unavailable for this account. It is
+    # recoverable only by trying another already-configured free provider.
+    # The router never changes this model ID or enables paid routing.
+    recoverable = response.status_code in {402, 404, 408, 413, 429, 500, 502, 503, 504}
+    message = f"OpenRouter HTTP {response.status_code}: {response.text[:180]}"
+    if response.status_code == 402:
+        message += " (free inference unavailable; no paid model or credit purchase will be attempted)"
+    raise LLMError(
+        message, provider="openrouter",
+        status_code=response.status_code, recoverable=recoverable,
+    )
+
+
 class LLMRouter:
     """Task-aware Gemini-first gateway with budget-aware model and provider fallbacks."""
 
@@ -404,6 +520,10 @@ class LLMRouter:
         self.gemini_key = self.profile["gemini_key"]
         self.gemini_model = self.profile["gemini_model"]
         self.gemini_fallbacks = list(self.profile["gemini_fallbacks"])
+        self.openrouter_key = self.profile["openrouter_key"]
+        self.openrouter_model = self.profile["openrouter_model"]
+        self.openrouter_fallbacks = list(self.profile["openrouter_fallbacks"])
+        self.openrouter_available = self.profile["openrouter_available"]
         self.generation = self.profile["generation"]
         self.usage_budget = AIUsageBudget(self.config)
 
@@ -412,11 +532,23 @@ class LLMRouter:
         providers = {
             "groq": ("Groq", self.groq_key, self.groq_model, self.groq_fallbacks, "groq"),
             "gemini": ("Gemini", self.gemini_key, self.gemini_model, self.gemini_fallbacks, "gemini"),
+            "openrouter": (
+                "OpenRouter", self.openrouter_key, self.openrouter_model,
+                self.openrouter_fallbacks, "openrouter",
+            ),
         }
         order = [self.primary_provider]
         if self.allow_cross_provider_fallback:
-            other = "groq" if self.primary_provider == "gemini" else "gemini"
-            order.append(other)
+            if self.primary_provider == "gemini":
+                order.extend(["groq", "openrouter"])
+            elif self.primary_provider == "groq":
+                order.extend(["gemini", "openrouter"])
+            else:
+                order.extend(["gemini", "groq"])
+        order = [
+            provider for provider in dict.fromkeys(order)
+            if provider != "openrouter" or self.openrouter_available
+        ]
 
         errors = []
         for provider_key in order:
@@ -449,12 +581,19 @@ class LLMRouter:
                             temperature=float(self.generation.get("temperature", 0.2)),
                             response_mime_type=str(self.generation.get("response_mime_type", "")),
                         )
-                    else:
+                    elif provider_id == "groq":
                         completion = call_groq_api(
                             api_key, model, prompt,
                             max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
                             temperature=float(self.generation.get("temperature", 0.2)),
                             reasoning_effort=str(self.generation.get("reasoning_effort", "low")),
+                            json_mode=bool(self.generation.get("json_mode", False)),
+                        )
+                    else:
+                        completion = call_openrouter_api(
+                            api_key, model, prompt,
+                            max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
+                            temperature=float(self.generation.get("temperature", 0.2)),
                             json_mode=bool(self.generation.get("json_mode", False)),
                         )
                     # When usage metadata is missing, settle(None) charges the
