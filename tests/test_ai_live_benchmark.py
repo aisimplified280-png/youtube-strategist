@@ -48,6 +48,17 @@ class LiveSyntheticBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "synthetic-only"):
             build_benchmark_prompt(private_case)
 
+    def test_modified_or_uncommitted_synthetic_fixture_is_rejected(self):
+        modified_case = dict(self.case)
+        modified_case["input"] = dict(self.case["input"])
+        modified_case["input"]["video_title"] = "Private unpublished title"
+        with patch("core.ai_usage.AIUsageBudget") as budget_class:
+            with self.assertRaisesRegex(ValueError, "unchanged, committed synthetic"):
+                run_synthetic_benchmark(
+                    self.config, modified_case, "gemini", "gemini-3.8-flash"
+                )
+        budget_class.assert_not_called()
+
     def test_paid_or_wrong_task_model_rejected_before_budget_or_network(self):
         with patch("core.ai_usage.AIUsageBudget") as budget_class, patch("core.llm.call_gemini_api") as generate:
             with self.assertRaisesRegex(ValueError, "not allowlisted"):
