@@ -1085,6 +1085,121 @@ def _strategy_usage_budget() -> AIUsageBudget:
     return AIUsageBudget(config)
 
 
+def _compact_strategy_video_for_groq(row: Dict[str, Any], *, description_chars: int = 450) -> Dict[str, Any]:
+    """Keep decision-relevant video evidence while bounding metadata prompt size."""
+    if not isinstance(row, dict):
+        return {}
+    compact = {
+        key: row.get(key)
+        for key in (
+            "video_id", "title", "url", "format_group", "views", "lifetime_views",
+            "watch_time_minutes", "average_view_percentage", "subscribers_gained",
+            "subscribers_per_1000_views", "impressions", "ctr_percent", "ctr_status",
+            "duration_seconds", "creator_content_type", "opportunity_score", "priority",
+            "diagnosis", "diagnosis_reason",
+        )
+        if key in row
+    }
+    metadata = row.get("current_metadata")
+    if isinstance(metadata, dict):
+        description = str(metadata.get("description") or "")
+        compact["current_metadata"] = {
+            "title": str(metadata.get("title") or "")[:180],
+            "description": description[:description_chars],
+            "tags": [
+                str(tag)[:64] for tag in (metadata.get("tags") or [])[:8]
+                if str(tag).strip()
+            ],
+        }
+    for key in ("reasons",):
+        if isinstance(compact.get(key), list):
+            compact[key] = compact[key][:3]
+    return compact
+
+
+def _build_groq_fallback_prompt(prompt: str, snapshot: Dict[str, Any]) -> str:
+    """Create a bounded evidence package for Groq's smaller on-demand TPM window.
+
+    Gemini retains the full prompt. Groq receives the highest-value channel
+    evidence and a small set of video examples, with source metadata preserved
+    verbatim up to a safe per-field limit.
+    """
+    prefix = prompt.split("\nEvidence:\n", 1)[0]
+    channel_intelligence = snapshot.get("channel_intelligence") or {}
+    if isinstance(channel_intelligence, dict):
+        compact_intelligence = {}
+        for key, value in channel_intelligence.items():
+            if isinstance(value, list):
+                compact_intelligence[key] = value[:6]
+            elif isinstance(value, dict):
+                compact_intelligence[key] = {
+                    nested_key: nested_value
+                    for nested_key, nested_value in list(value.items())[:12]
+                }
+            else:
+                compact_intelligence[key] = value
+    else:
+        compact_intelligence = {}
+
+    def make_evidence(opportunity_count: int, unscored_count: int, description_chars: int):
+        return {
+            "cadence": snapshot.get("cadence"),
+            "benchmarks": snapshot.get("benchmarks") or {},
+            "period": snapshot.get("metrics_period") or {},
+            "catalogue": snapshot.get("catalogue") or {},
+            "current_channel_metrics": snapshot.get("channel_metrics") or {},
+            "previous_channel_metrics": snapshot.get("previous_channel_metrics") or {},
+            "period_deltas_percent": snapshot.get("period_deltas_percent") or {},
+            "traffic_sources_status": snapshot.get("traffic_sources_status"),
+            "traffic_sources": (snapshot.get("traffic_sources") or [])[:8],
+            "reach_status": snapshot.get("reach_status"),
+            "video_analytics_statuses": (snapshot.get("video_analytics_statuses") or [])[:4],
+            "daily_trend_status": snapshot.get("daily_trend_status"),
+            "daily_trend_90_days": (snapshot.get("daily_trend") or [])[-30:],
+            "channel_intelligence": compact_intelligence,
+            "top_videos_by_views": [
+                _compact_strategy_video_for_groq(row, description_chars=description_chars)
+                for row in (snapshot.get("top_videos_by_views") or [])[:3]
+            ],
+            "top_videos_by_subscriber_conversion": [
+                _compact_strategy_video_for_groq(row, description_chars=description_chars)
+                for row in (snapshot.get("top_videos_by_subscriber_conversion") or [])[:3]
+            ],
+            "unscored_short_duration_uploads": [
+                _compact_strategy_video_for_groq(row, description_chars=description_chars)
+                for row in (snapshot.get("unscored_short_duration_uploads") or [])[:unscored_count]
+            ],
+            "opportunities": [
+                _compact_strategy_video_for_groq(row, description_chars=description_chars)
+                for row in (snapshot.get("opportunities") or [])[:opportunity_count]
+            ],
+            "fallback_note": (
+                "This is a prioritized evidence subset for fallback analysis. "
+                "Do not infer facts about omitted uploads; use only supplied exact metadata."
+            ),
+        }
+
+    # Target <= 4,000 estimated input tokens (4 chars/token), leaving headroom
+    # under the current 8,000 TPM Groq on-demand limit for request overhead.
+    for opportunity_count, unscored_count, description_chars in (
+        (8, 4, 450), (6, 3, 350), (4, 2, 250), (3, 1, 160), (2, 0, 100)
+    ):
+        evidence_json = json.dumps(
+            make_evidence(opportunity_count, unscored_count, description_chars),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        candidate = prefix + "\nEvidence:\n" + evidence_json
+        if len(candidate) <= 16000:
+            return candidate
+
+    # The fixed strategy instructions themselves should fit; fail closed if a
+    # future prompt expansion consumes the entire provider budget.
+    raise RuntimeError(
+        "Groq fallback prompt exceeds the safe 4,000-token input budget even after evidence compaction."
+    )
+
+
 def generate_strategy_report(
     snapshot: Dict[str, Any],
     api_key: str,
@@ -1417,6 +1532,7 @@ Evidence:
             + "; ".join(failures)
         )
 
+    groq_prompt = _build_groq_fallback_prompt(prompt, snapshot)
     groq_models = []
     for candidate in [groq_model or DEFAULT_GROQ_STRATEGY_MODEL, *(
         groq_fallback_models if groq_fallback_models is not None
@@ -1437,7 +1553,7 @@ Evidence:
             attempt_started = time.monotonic()
             reservation = None
             try:
-                reservation = usage_budget.reserve("groq", groq_api_key, prompt, 8000)
+                reservation = usage_budget.reserve("groq", groq_api_key, groq_prompt, 3500)
             except AIUsageBudgetError as budget_error:
                 groq_failures.append(f"Groq {candidate}: {budget_error}")
                 budget_by_provider["groq"] = True
@@ -1463,9 +1579,9 @@ Evidence:
                     },
                     json={
                         "model": candidate,
-                        "messages": [{"role": "user", "content": prompt}],
+                        "messages": [{"role": "user", "content": groq_prompt}],
                         "stream": True,
-                        "max_completion_tokens": 8000,
+                        "max_completion_tokens": 3500,
                         "reasoning_effort": "high" if cadence in {"weekly", "monthly"} else "medium",
                         "include_reasoning": False,
                         "stream_options": {"include_usage": True},
@@ -1485,7 +1601,7 @@ Evidence:
                     response.close()
                     usage_tokens = _reported_usage_tokens(stream_metadata.get("usage"))
                     if usage_tokens is None:
-                        usage_tokens = max(1, len(prompt + streamed_text) // 4)
+                        usage_tokens = max(1, len(groq_prompt + streamed_text) // 4)
                     usage_budget.settle(reservation, usage_tokens)
                     reservation = None
                     break
