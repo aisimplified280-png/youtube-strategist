@@ -191,6 +191,8 @@ def _config_mapping(value: Any) -> dict[str, Any]:
 def _provider_api_key(config: Mapping[str, Any], provider: str) -> str:
     root = _config_mapping(config)
     section = _config_mapping(root.get(provider))
+    if provider == "groq" and not section:
+        section = _config_mapping(root.get("chatgroq"))
     aliases = {
         "gemini": ("GEMINI_API_KEY", "gemini_api_key"),
         "groq": ("GROQ_API_KEY", "groq_api_key", "CHATGROQ_API_KEY"),
@@ -241,8 +243,17 @@ def run_synthetic_benchmark(
     if provider_key not in {"gemini", "groq", "openrouter"}:
         raise ValueError("Unsupported benchmark provider.")
     task = str(case.get("task") or "").strip()
-    if case.get("privacy") != "synthetic_only":
-        raise ValueError("Only explicitly synthetic benchmark fixtures may be sent.")
+    dataset = load_synthetic_benchmark_cases()
+    canonical_case = next(
+        (candidate for candidate in dataset["cases"] if candidate.get("id") == case.get("id")),
+        None,
+    )
+    if (
+        case.get("privacy") != "synthetic_only"
+        or canonical_case is None
+        or dict(case) != canonical_case
+    ):
+        raise ValueError("Only unchanged, committed synthetic benchmark fixtures may be sent.")
     if not is_model_eligible(provider_key, model_name, task, require_json=True):
         raise ValueError("Selected model is not allowlisted for this task and JSON response format.")
 
@@ -323,7 +334,7 @@ def run_synthetic_benchmark(
     except LLMError as error:
         if reservation is not None:
             reported_usage = _actual_token_count(getattr(error, "usage", None))
-            if reported_usage is None and error.status_code in {400, 401, 403, 404, 413, 429}:
+            if reported_usage is None and error.status_code in {400, 401, 402, 403, 404, 413, 429}:
                 reported_usage = 0
             budget.settle(reservation, reported_usage)
         raise
