@@ -18,7 +18,7 @@ Status: design baseline for the next AI-routing implementation. This document do
 |---|---|---|
 | Google Gemini Developer API | Existing provider; verify model-level free-tier eligibility | Use only models shown as free in the owner's AI Studio project; disclose free-tier data-use terms |
 | Groq | Existing provider; verify account quota | Respect live account limits and per-model TPM/RPM; do not assume public quota figures |
-| OpenRouter | Adapter implemented behind two explicit opt-ins; disabled by default | Only `baidu/ernie-5.5-flash-preview:free` is currently code-allowlisted; exact `:free` IDs only, no generic router, no paid model fallback. The owner must review OpenRouter and Baidu data terms and explicitly enable private-data use. App cap: 45 requests/day, below OpenRouter's published 50/day free cap |
+| OpenRouter | Adapter implemented behind two explicit opt-ins; disabled by default | The exact free model IDs in the dated registry are code-allowlisted; task and JSON capability checks apply. Exact `:free` IDs only, no generic router, no paid model fallback. The owner must review OpenRouter and model-provider data terms and explicitly enable private-data use. App cap: 45 requests/day, below OpenRouter's published 50/day free cap |
 | Cloudflare Workers AI | Candidate; not enabled by this baseline | Use only models covered by the Workers Free allocation; no paid-only model, paid billing, or overage |
 | Other providers | Not approved | Require official free API terms, no-card/no-trial verification, privacy review, and benchmark results before adding |
 
@@ -86,3 +86,70 @@ Track hallucinations, schema failures, invalid IDs/timestamps, and policy violat
 6. Compare all supported modules before changing production defaults.
 
 No provider is activated by this document or by the OpenRouter adapter PR. OpenRouter requires an API key, enabled=true, allow_private_data=true, and cross-provider fallback permission. The selected model must remain on the exact code allowlist. Provider secrets are added by the owner only after the relevant adapter, tests, and privacy review are merged.
+
+
+## Verified free-model registry snapshot — 2026-12-04
+
+The repository now contains an exact-ID registry in `core/ai_model_registry.py`. The registry was assembled from the owner's API inventory and current provider documentation. It is a **benchmark candidate catalog**, not a claim that every model has been proven best for its assigned task.
+
+### Gemini Developer API
+
+The verified free candidates in this snapshot are:
+
+- General reasoning: `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`
+- Lightweight structured tasks: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`
+- General and complex reasoning benchmark candidates: `gemini-2.5-flash`, `gemini-2.5-pro`
+
+Do not infer free-tier access from the `/models` API listing alone. That endpoint lists accessible model IDs, not necessarily free-tier eligibility. This registry excludes `gemini-3.1-pro-preview` and the Gemini 4 family from free-only routing. Gemini free-tier prompts may be used by Google to improve products; private channel data therefore remains subject to owner privacy review and applicable opt-in policy.
+
+Source: https://ai.google.dev/gemini-api/docs/pricing
+
+### Groq
+
+General text-generation candidates:
+
+- `openai/gpt-oss-120b`
+- `qwen/qwen3.8-27b`
+- `openai/gpt-oss-20b`
+
+The Groq free-plan summary lists 30 RPM, 1,000 RPD, 8,000 TPM and 200,000 TPD for these models. The 8K TPM ceiling is especially important for long Channel Strategist prompts. The app's daily budget is a separate guardrail; current account limits and response rate-limit headers remain authoritative. `openai/gpt-oss-safeguard-20b` is recorded as a safety-specialist candidate, not a general-purpose generation fallback.
+
+Sources:
+- https://console.groq.com/docs/rate-limits
+- https://console.groq.com/docs/billing-faqs
+
+### OpenRouter
+
+The owner's 2026-12-04 inventory returned these free variants:
+
+- `baidu/ernie-5.5-flash-preview:free`
+- `google/gemma-4-31b-it:free`
+- `google/gemma-4-26b-a4b-it:free`
+- `nvidia/nemotron-3.5-super-vl:free`
+- `particle-ai/particle-1:free`
+- `~recursive/flint-latest:free`
+- `recursive/flint-v1.1:free`
+- `liquid/lfm-3-1.7b:free`
+- `nvidia/nemotron-3-ultra-550b-a55b:free`
+- `nvidia/nemotron-3.5-lightning:free`
+- `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`
+
+The tool-call-only `scaledown/toolcall:free` entry is excluded from the general chat model registry. Models whose returned capability list does not include `response_format` or `structured_outputs` are restricted to text-only benchmark tasks; they are not offered for JSON-required app tasks.
+
+OpenRouter `:free` variants currently have 20 requests/minute and 50 requests/day; failed attempts count toward the daily cap. The app's existing 45-request daily cap remains below that published limit. The generic `openrouter/free` auto-router remains prohibited.
+
+Sources:
+- https://openrouter.ai/collections/free-models/
+- https://openrouter.ai/pricing
+
+### Task-aware candidate ordering
+
+The registry ranks candidates by task fit hypothesis for Metadata, Batch Metadata, Channel Strategy, Playlist, Retention, Comments and Daily Briefing. Candidates are filtered by exact provider/model ID, task support and JSON capability where required.
+
+Candidate order is **not a measured quality ranking**. The production model defaults and provider order are unchanged by this registry. New models must pass a controlled synthetic benchmark and human review before production promotion.
+
+### Synthetic benchmark helpers
+
+`core/ai_benchmark.py` prepares a deterministic prompt from synthetic fixture cases, validates the shared JSON response contract, and calculates an eight-dimension human score. It does not call provider APIs or consume model tokens. The eight scores cover evidence grounding, task completion, actionability, reasoning quality, specificity, output validity, clarity, and safety/policy.
+
+A recorded hard failure blocks a pass regardless of the average. Schema success is not a quality score. Live API benchmarking must remain an explicit owner-controlled action with usage-budget reservations and privacy approval; it is not performed automatically by this helper.

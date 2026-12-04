@@ -11,11 +11,12 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 import requests
 
 from core.ai_usage import AIUsageBudget, AIUsageBudgetError
+from core.ai_model_registry import get_free_model_ids, is_model_eligible
 from core.prompts import REPAIR_PROMPT
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_FREE_MODEL_ALLOWLIST = {"baidu/ernie-5.5-flash-preview:free"}
+OPENROUTER_FREE_MODEL_ALLOWLIST = get_free_model_ids("openrouter")
 DEFAULT_OPENROUTER_MODEL = "baidu/ernie-5.5-flash-preview:free"
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
@@ -60,7 +61,7 @@ def _model_list(value: Any) -> List[str]:
     result = []
     for candidate in value:
         name = str(candidate or "").strip()
-        if name and re.fullmatch(r"[A-Za-z0-9._/:-]+", name) and name not in result:
+        if name and re.fullmatch(r"[A-Za-z0-9._~/:-]+", name) and name not in result:
             result.append(name)
     return result
 
@@ -101,13 +102,18 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     openrouter_model = str(openrouter.get("model") or DEFAULT_OPENROUTER_MODEL).strip()
     openrouter_fallbacks = _model_list(openrouter.get("fallback_models", []))
     configured_openrouter_models = [openrouter_model, *openrouter_fallbacks]
+    require_openrouter_json = bool(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]).get("json_mode", False))
     invalid_openrouter_models = [
         model for model in configured_openrouter_models
-        if not model.endswith(":free") or model not in OPENROUTER_FREE_MODEL_ALLOWLIST
+        if not model.endswith(":free")
+        or model not in OPENROUTER_FREE_MODEL_ALLOWLIST
+        or not is_model_eligible(
+            "openrouter", model, task, require_json=require_openrouter_json
+        )
     ]
     if invalid_openrouter_models:
         raise ValueError(
-            "OpenRouter accepts only exact, code-allowlisted free model IDs; invalid model configuration was rejected."
+            "OpenRouter accepts only exact, code-allowlisted free model IDs that support this task and response format."
         )
     openrouter_available = bool(openrouter_enabled and openrouter_private_data_approved and openrouter_key)
     if provider == "openrouter" and not openrouter_available:
