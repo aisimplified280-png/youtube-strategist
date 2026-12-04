@@ -1124,7 +1124,7 @@ def _build_groq_fallback_prompt(prompt: str, snapshot: Dict[str, Any]) -> str:
     evidence and a small set of video examples, with source metadata preserved
     verbatim up to a safe per-field limit.
     """
-    prefix = prompt.split("\\nEvidence:\\n", 1)[0]
+    prefix = prompt.split("\nEvidence:\n", 1)[0]
     channel_intelligence = snapshot.get("channel_intelligence") or {}
     if isinstance(channel_intelligence, dict):
         compact_intelligence = {}
@@ -1189,7 +1189,7 @@ def _build_groq_fallback_prompt(prompt: str, snapshot: Dict[str, Any]) -> str:
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        candidate = prefix + "\\nEvidence:\\n" + evidence_json
+        candidate = prefix + "\nEvidence:\n" + evidence_json
         if len(candidate) <= 24000:
             return candidate
 
