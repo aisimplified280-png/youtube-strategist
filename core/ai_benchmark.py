@@ -150,3 +150,282 @@ def score_human_review(scores: Mapping[str, Any], hard_failures: list[str] | Non
         "hard_failures": hard_failures,
         "passed": not hard_failures and all(score >= 3 for score in normalized.values()),
     }
+
+
+# The live benchmark is deliberately opt-in and executes exactly one request
+# for one synthetic fixture/model at a time. It never uses channel data.
+def load_synthetic_benchmark_cases() -> dict[str, Any]:
+    """Load the committed synthetic-only benchmark dataset used by CI and the UI."""
+    from pathlib import Path
+
+    fixture_path = (
+        Path(__file__).resolve().parents[1]
+        / "tests"
+        / "fixtures"
+        / "ai_quality_benchmark_v1.json"
+    )
+    with fixture_path.open("r", encoding="utf-8") as handle:
+        dataset = json.load(handle)
+    if dataset.get("privacy") != "synthetic_only" or not isinstance(dataset.get("cases"), list):
+        raise ValueError("Benchmark dataset must be explicitly marked synthetic_only.")
+    cases = []
+    for source in dataset["cases"]:
+        if not isinstance(source, dict):
+            continue
+        case = dict(source)
+        case["privacy"] = "synthetic_only"
+        cases.append(case)
+    if not cases:
+        raise ValueError("No synthetic benchmark cases are available.")
+    return {
+        "dataset_id": str(dataset.get("dataset_id") or "synthetic"),
+        "schema_version": int(dataset.get("schema_version") or 1),
+        "cases": cases,
+    }
+
+
+def _config_mapping(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _provider_api_key(config: Mapping[str, Any], provider: str) -> str:
+    root = _config_mapping(config)
+    section = _config_mapping(root.get(provider))
+    aliases = {
+        "gemini": ("GEMINI_API_KEY", "gemini_api_key"),
+        "groq": ("GROQ_API_KEY", "groq_api_key", "CHATGROQ_API_KEY"),
+        "openrouter": ("OPENROUTER_API_KEY",),
+    }
+    key = section.get("api_key") or next((root.get(name) for name in aliases[provider] if root.get(name)), "")
+    return str(key or "").strip()
+
+
+def _supabase_credentials(config: Mapping[str, Any]) -> tuple[str, str]:
+    root = _config_mapping(config)
+    section = _config_mapping(root.get("supabase"))
+    url = str(root.get("SUPABASE_URL") or section.get("url") or "").strip().rstrip("/")
+    service_key = str(
+        root.get("SUPABASE_SERVICE_ROLE_KEY")
+        or section.get("service_role_key")
+        or section.get("service_role")
+        or ""
+    ).strip()
+    return url, service_key
+
+
+def run_synthetic_benchmark(
+    config: Mapping[str, Any],
+    case: Mapping[str, Any],
+    provider: str,
+    model_id: str,
+    *,
+    max_output_tokens: int = 1200,
+) -> dict[str, Any]:
+    """Run one explicitly selected free model against one synthetic case, budgeted."""
+    import hashlib
+    import time
+    from datetime import datetime, timezone
+
+    from core.ai_model_registry import REGISTRY_VERSION, is_model_eligible
+    from core.ai_usage import AIUsageBudget, AIUsageBudgetError
+    from core.llm import (
+        LLMError,
+        _actual_token_count,
+        call_gemini_api,
+        call_groq_api,
+        call_openrouter_api,
+    )
+
+    provider_key = str(provider or "").strip().lower()
+    model_name = str(model_id or "").strip()
+    if provider_key not in {"gemini", "groq", "openrouter"}:
+        raise ValueError("Unsupported benchmark provider.")
+    task = str(case.get("task") or "").strip()
+    if case.get("privacy") != "synthetic_only":
+        raise ValueError("Only explicitly synthetic benchmark fixtures may be sent.")
+    if not is_model_eligible(provider_key, model_name, task, require_json=True):
+        raise ValueError("Selected model is not allowlisted for this task and JSON response format.")
+
+    prompt = build_benchmark_prompt(case)
+    if len(prompt) > 24_000:
+        raise ValueError("Synthetic benchmark prompt exceeds the safety limit.")
+    api_key = _provider_api_key(config, provider_key)
+    if not api_key:
+        raise ValueError(f"{provider_key.title()} API key is not configured in Streamlit Secrets.")
+
+    budget = AIUsageBudget(dict(config))
+    if not budget.enabled:
+        raise AIUsageBudgetError(
+            "The shared Supabase AI usage ledger is not enabled. Apply its migration and configure service credentials first."
+        )
+
+    reservation = budget.reserve(provider_key, api_key, prompt, max_output_tokens)
+    if reservation is None:
+        raise AIUsageBudgetError("The shared AI usage budget did not create a reservation.")
+    started = time.perf_counter()
+    try:
+        if provider_key == "gemini":
+            completion = call_gemini_api(
+                api_key,
+                model_name,
+                prompt,
+                thinking_level="MEDIUM" if task in {"channel_strategy", "retention"} else "LOW",
+                max_output_tokens=max_output_tokens,
+                temperature=0.15,
+                response_mime_type="application/json",
+            )
+        elif provider_key == "groq":
+            completion = call_groq_api(
+                api_key,
+                model_name,
+                prompt,
+                max_completion_tokens=max_output_tokens,
+                temperature=0.15,
+                reasoning_effort="medium" if task in {"channel_strategy", "retention"} else "low",
+                json_mode=True,
+            )
+        else:
+            # Synthetic-only benchmarking does not send private channel data.
+            # It therefore does not require the production OpenRouter private-data opt-in.
+            completion = call_openrouter_api(
+                api_key,
+                model_name,
+                prompt,
+                max_completion_tokens=max_output_tokens,
+                temperature=0.15,
+                json_mode=True,
+            )
+        usage = getattr(completion, "usage", {})
+        actual_tokens = _actual_token_count(usage)
+        budget.settle(reservation, actual_tokens)
+        reservation = None
+        latency_ms = round((time.perf_counter() - started) * 1000)
+        response_text = str(completion)
+        validation = validate_benchmark_response(response_text)
+        return {
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "registry_version": REGISTRY_VERSION,
+            "fixture_id": str(case.get("id") or ""),
+            "task": task,
+            "provider": provider_key,
+            "model_id": model_name,
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            "latency_ms": latency_ms,
+            "actual_tokens": actual_tokens,
+            "schema_pass": bool(validation["schema_pass"]),
+            "schema_errors": list(validation.get("errors") or []),
+            "response_text": response_text[:24000],
+            "human_scores": {},
+            "hard_failures": [],
+            "score_average": None,
+            "passed": None,
+        }
+    except Exception:
+        if reservation is not None:
+            budget.settle(reservation, None)
+        raise
+
+
+def benchmark_store_ready(config: Mapping[str, Any]) -> tuple[bool, str]:
+    """Check the private benchmark-history table without exposing Supabase errors."""
+    import requests
+
+    url, service_key = _supabase_credentials(config)
+    if not url or not service_key:
+        return False, "Supabase service-role credentials are not configured."
+    try:
+        response = requests.get(
+            f"{url}/rest/v1/ai_model_benchmark_results",
+            headers={
+                "apikey": service_key,
+                "Authorization": f"Bearer {service_key}",
+                "Accept": "application/json",
+            },
+            params={"select": "id", "limit": "1"},
+            timeout=10,
+        )
+        if response.status_code == 200:
+            return True, "Benchmark history is ready."
+        if response.status_code == 404:
+            return False, "Apply the AI model benchmark history migration in Supabase first."
+        return False, f"Benchmark history is unavailable (HTTP {response.status_code})."
+    except requests.RequestException:
+        return False, "Could not reach the benchmark history store."
+
+
+def save_benchmark_result(
+    config: Mapping[str, Any],
+    result: Mapping[str, Any],
+    score: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Persist synthetic benchmark output and owner scores using service-role access only."""
+    import requests
+
+    url, service_key = _supabase_credentials(config)
+    if not url or not service_key:
+        raise RuntimeError("Supabase service-role credentials are required to save benchmark results.")
+
+    payload = {
+        "registry_version": str(result.get("registry_version") or ""),
+        "fixture_id": str(result.get("fixture_id") or ""),
+        "task": str(result.get("task") or ""),
+        "provider": str(result.get("provider") or ""),
+        "model_id": str(result.get("model_id") or ""),
+        "prompt_sha256": str(result.get("prompt_sha256") or ""),
+        "latency_ms": int(result.get("latency_ms") or 0),
+        "actual_tokens": result.get("actual_tokens"),
+        "schema_pass": bool(result.get("schema_pass")),
+        "schema_errors": list(result.get("schema_errors") or []),
+        "response_text": str(result.get("response_text") or "")[:24000],
+        "human_scores": dict(score.get("scores") or {}),
+        "hard_failures": list(score.get("hard_failures") or []),
+        "score_average": float(score.get("average")),
+        "score_total": int(score.get("total")),
+        "passed": bool(score.get("passed")) and bool(result.get("schema_pass")),
+    }
+    response = requests.post(
+        f"{url}/rest/v1/ai_model_benchmark_results",
+        headers={
+            "apikey": service_key,
+            "Authorization": f"Bearer {service_key}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        },
+        json=payload,
+        timeout=15,
+    )
+    if response.status_code not in {200, 201}:
+        raise RuntimeError(f"Could not save benchmark result (HTTP {response.status_code}).")
+    rows = response.json()
+    return rows[0] if isinstance(rows, list) and rows else payload
+
+
+def list_recent_benchmark_results(
+    config: Mapping[str, Any], *, limit: int = 12
+) -> list[dict[str, Any]]:
+    """Read a small private history of manually scored synthetic benchmark runs."""
+    import requests
+
+    url, service_key = _supabase_credentials(config)
+    if not url or not service_key:
+        return []
+    try:
+        response = requests.get(
+            f"{url}/rest/v1/ai_model_benchmark_results",
+            headers={
+                "apikey": service_key,
+                "Authorization": f"Bearer {service_key}",
+                "Accept": "application/json",
+            },
+            params={
+                "select": "created_at,fixture_id,task,provider,model_id,latency_ms,actual_tokens,schema_pass,score_average,score_total,passed",
+                "order": "created_at.desc",
+                "limit": str(max(1, min(int(limit), 50))),
+            },
+            timeout=10,
+        )
+        response.raise_for_status()
+        rows = response.json()
+        return rows if isinstance(rows, list) else []
+    except (requests.RequestException, ValueError):
+        return []
