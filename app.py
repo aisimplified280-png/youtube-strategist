@@ -126,6 +126,25 @@ def render_app():
                 st.caption("Streamlit auth provider not configured in local environment.")
         return
 
+    # Drop every old chat-only browser-session value on every authenticated rerun.
+    # This is independent of Supabase availability; no chat UI exists in this workspace.
+    for legacy_key in (
+        "strategist_chat_history", "_copilot_conversation_id",
+        "_copilot_history_loaded", "_copilot_conversations_cache",
+        "_copilot_persistence_warning", "_copilot_active_job_id",
+        "strategist_target_reference", "strategist_chat_proposal",
+        "strategist_chat_digest", "strategist_chat_revision_pending",
+        "strategist_chat_revision_error", "copilot_proposal",
+        "copilot_approval_digest", "strategist_pending_instruction",
+        "copilot_initial_optimization", "copilot_channel_opportunities",
+        "batch_metadata_review", "batch_metadata_payload",
+        "batch_metadata_file_name", "batch_text_instructions_input",
+        "batch_text_input_area", "batch_metadata_uploader",
+        "batch_selected_video_ids", "batch_review_index",
+        "batch_flow_step", "show_batch_metadata", "copilot_chat_input",
+    ):
+        st.session_state.pop(legacy_key, None)
+
     # One-time owner-record migration; do not repeat database work on every Streamlit rerun.
     migration_key = f"_legacy_owner_claimed_{subject}"
     if authorized and subject and not st.session_state.get(migration_key):
@@ -220,22 +239,6 @@ def render_app():
         if not st.session_state.get(purge_key):
             try:
                 persistent_store.purge_copilot_history()
-                for legacy_key in (
-                    "strategist_chat_history", "_copilot_conversation_id",
-                    "_copilot_history_loaded", "_copilot_conversations_cache",
-                    "_copilot_persistence_warning", "_copilot_active_job_id",
-                    "strategist_target_reference", "strategist_chat_proposal",
-                    "strategist_chat_digest", "strategist_chat_revision_pending",
-                    "strategist_chat_revision_error", "copilot_proposal",
-                    "copilot_approval_digest", "strategist_pending_instruction",
-                    "copilot_initial_optimization", "copilot_channel_opportunities",
-                    "batch_metadata_review", "batch_metadata_payload",
-                    "batch_metadata_file_name", "batch_text_instructions_input",
-                    "batch_text_input_area", "batch_metadata_uploader",
-                    "batch_selected_video_ids", "batch_review_index",
-                    "batch_flow_step", "show_batch_metadata", "copilot_chat_input",
-                ):
-                    st.session_state.pop(legacy_key, None)
                 st.session_state[purge_key] = True
             except Exception as error:
                 st.warning(
