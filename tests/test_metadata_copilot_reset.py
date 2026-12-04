@@ -40,39 +40,23 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.session_state = {}
 
-    # Criterion 1: One registered chat page with the legacy pages/ directory hidden.
-    def test_01_single_chat_landing_hides_legacy_page_discovery(self):
-        """Only the Metadata Copilot page is registered and legacy routes are suppressed."""
+    # Criterion 1: the workspace opens directly in Metadata Editor without chat/history.
+    def test_01_metadata_editor_landing_has_no_chat_or_history(self):
         app_path = os.path.join(os.path.dirname(__file__), "..", "app.py")
-        with open(app_path, "r", encoding="utf-8") as f:
-            app_code = f.read()
+        with open(app_path, "r", encoding="utf-8") as handle:
+            app_code = handle.read()
 
         self.assertIn("st.navigation", app_code)
-        self.assertIn('position="hidden"', app_code)
-        self.assertIn('st.Page(render_app, title="Metadata Copilot"', app_code)
-        self.assertNotIn("page_today", app_code, "app.py must not define today page")
-        self.assertNotIn("page_workspace", app_code, "app.py must not define workspace page")
-        self.assertNotIn("page_ideas", app_code, "app.py must not define ideas page")
-        self.assertNotIn("page_memory", app_code, "app.py must not define memory page")
-        self.assertIn("render_copilot_chat", app_code, "app.py must render the copilot chat directly")
-        self.assertIn('"Overview"', app_code)
-        self.assertIn('options=workspace_options', app_code)
-        self.assertIn('render_creator_overview(persistent_store)', app_code)
-        self.assertIn('with st.sidebar:', app_code)
-        self.assertIn('st.radio(', app_code)
-        self.assertNotIn('active_workspace = st.segmented_control(', app_code)
-        self.assertIn("render_metadata_editor", app_code)
-        self.assertIn("render_comments_inbox", app_code)
-        self.assertIn('elif active_workspace == "Comments Inbox":', app_code)
-        self.assertIn('elif active_workspace == "Metadata Editor":', app_code)
-        self.assertIn('if active_workspace == "Metadata Copilot":', app_code)
-        self.assertIn('elif active_workspace == "Channel Strategist":', app_code)
-        self.assertIn('if active_workspace == "Metadata Copilot":\n        # Restore only populated conversations', app_code)
-        self.assertIn("st.selectbox(", app_code, "Conversation history should use one compact recent-chat selector.")
-        self.assertIn("_copilot_history_selector_{selected_id}", app_code)
-        self.assertIn("list_conversations(limit=15)", app_code, "Only the first recent-chat page should load.")
-        self.assertIn('"Load more chats"', app_code)
-        self.assertIn("load_messages(selected_id, limit=50)", app_code, "Only the newest message page should load.")
+        self.assertIn('st.Page(render_app, title="YouTube Strategist"', app_code)
+        self.assertIn('"Metadata Editor",\n        "Overview",\n        "Batch Metadata"', app_code)
+        self.assertIn('render_metadata_editor(youtube, persistent_store, subject, secrets=secrets)', app_code)
+        self.assertIn('render_batch_metadata(youtube, persistent_store, subject, secrets=secrets)', app_code)
+        self.assertIn("purge_copilot_history()", app_code)
+        self.assertNotIn("render_copilot_chat", app_code)
+        self.assertNotIn("st.chat_input", app_code)
+        self.assertNotIn("＋ New chat", app_code)
+        self.assertNotIn("Load more chats", app_code)
+        self.assertNotIn("list_conversations(limit=15)", app_code)
 
     def test_gemini_defaults_match_owner_api_key_benchmark(self):
         from strategist_chat import (
