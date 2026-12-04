@@ -18,7 +18,7 @@ Status: design baseline for the next AI-routing implementation. This document do
 |---|---|---|
 | Google Gemini Developer API | Existing provider; verify model-level free-tier eligibility | Use only models shown as free in the owner's AI Studio project; disclose free-tier data-use terms |
 | Groq | Existing provider; verify account quota | Respect live account limits and per-model TPM/RPM; do not assume public quota figures |
-| OpenRouter | Adapter implemented behind two explicit opt-ins; disabled by default | Only `baidu/ernie-5.5-flash-preview:free` is currently code-allowlisted; exact `:free` IDs only, no generic router, no paid model fallback. The owner must review OpenRouter and Baidu data terms and explicitly enable private-data use. App cap: 45 requests/day, below OpenRouter's published 50/day free cap |
+| OpenRouter | Adapter implemented behind two explicit opt-ins; disabled by default | The exact free model IDs in the dated registry are code-allowlisted; task and JSON capability checks apply. Exact `:free` IDs only, no generic router, no paid model fallback. The owner must review OpenRouter and model-provider data terms and explicitly enable private-data use. App cap: 45 requests/day, below OpenRouter's published 50/day free cap |
 | Cloudflare Workers AI | Candidate; not enabled by this baseline | Use only models covered by the Workers Free allocation; no paid-only model, paid billing, or overage |
 | Other providers | Not approved | Require official free API terms, no-card/no-trial verification, privacy review, and benchmark results before adding |
 
@@ -100,7 +100,7 @@ The verified free candidates in this snapshot are:
 - Lightweight structured tasks: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`
 - General and complex reasoning benchmark candidates: `gemini-2.5-flash`, `gemini-2.5-pro`
 
-Do not infer free-tier access from the `/models` API listing alone. That endpoint lists accessible model IDs, not necessarily free-tier eligibility. This registry excludes `gemini-3.1-pro-preview` and the Gemini 4 Argon family from free-only routing. Gemini free-tier prompts may be used by Google to improve products; private channel data therefore remains subject to owner privacy review and applicable opt-in policy.
+Do not infer free-tier access from the `/models` API listing alone. That endpoint lists accessible model IDs, not necessarily free-tier eligibility. This registry excludes `gemini-3.1-pro-preview` and the Gemini 4 family from free-only routing. Gemini free-tier prompts may be used by Google to improve products; private channel data therefore remains subject to owner privacy review and applicable opt-in policy.
 
 Source: https://ai.google.dev/gemini-api/docs/pricing
 
