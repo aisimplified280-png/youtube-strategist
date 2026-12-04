@@ -1553,7 +1553,7 @@ Evidence:
             attempt_started = time.monotonic()
             reservation = None
             try:
-                reservation = usage_budget.reserve("groq", groq_api_key, groq_prompt, 7500)
+                reservation = usage_budget.reserve("groq", groq_api_key, groq_prompt, 3500)
             except AIUsageBudgetError as budget_error:
                 groq_failures.append(f"Groq {candidate}: {budget_error}")
                 budget_by_provider["groq"] = True
