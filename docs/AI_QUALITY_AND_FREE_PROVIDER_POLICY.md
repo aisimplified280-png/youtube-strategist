@@ -18,7 +18,7 @@ Status: design baseline for the next AI-routing implementation. This document do
 |---|---|---|
 | Google Gemini Developer API | Existing provider; verify model-level free-tier eligibility | Use only models shown as free in the owner's AI Studio project; disclose free-tier data-use terms |
 | Groq | Existing provider; verify account quota | Respect live account limits and per-model TPM/RPM; do not assume public quota figures |
-| OpenRouter | Candidate; not enabled by this baseline | Exact model IDs must end in `:free`; verify no paid balance or billing setup is required; do not use generic auto-routing |
+| OpenRouter | Adapter implemented behind two explicit opt-ins; disabled by default | Only `baidu/ernie-5.5-flash-preview:free` is currently code-allowlisted; exact `:free` IDs only, no generic router, no paid model fallback. The owner must review OpenRouter and Baidu data terms and explicitly enable private-data use. App cap: 45 requests/day, below OpenRouter's published 50/day free cap |
 | Cloudflare Workers AI | Candidate; not enabled by this baseline | Use only models covered by the Workers Free allocation; no paid-only model, paid billing, or overage |
 | Other providers | Not approved | Require official free API terms, no-card/no-trial verification, privacy review, and benchmark results before adding |
 
@@ -81,8 +81,8 @@ Track hallucinations, schema failures, invalid IDs/timestamps, and policy violat
 1. Add synthetic benchmark fixtures and a repeatable scoring/report format.
 2. Implement an explicit free-only provider/model registry and fail-closed eligibility checks.
 3. Improve and unify Gemini/Groq routing without reducing task quality.
-4. Add OpenRouter free models behind an owner-controlled feature flag, after live free-tier and privacy verification.
+4. Validate the disabled-by-default OpenRouter adapter with synthetic fixtures; enable only after the owner reviews current OpenRouter/Baidu data terms and explicitly approves private-data use.
 5. Add Cloudflare Workers AI only after confirming the exact free allocation and model eligibility.
 6. Compare all supported modules before changing production defaults.
 
-No provider is activated by this document. Provider secrets are added by the owner only after the relevant adapter, tests, and privacy review are merged.
+No provider is activated by this document or by the OpenRouter adapter PR. OpenRouter requires an API key, enabled=true, allow_private_data=true, and cross-provider fallback permission. The selected model must remain on the exact code allowlist. Provider secrets are added by the owner only after the relevant adapter, tests, and privacy review are merged.
