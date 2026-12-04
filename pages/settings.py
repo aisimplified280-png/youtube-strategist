@@ -9,6 +9,7 @@ import streamlit as st
 
 from core.oauth import create_purpose_state, build_flow, YOUTUBE_SCOPES, MEMORY_SCOPES
 from core.llm import resolve_ai_profile
+from core.ai_model_registry import REGISTRY_VERIFIED_AT, get_task_model_candidates
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
@@ -217,7 +218,50 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-    # 5. Non-sensitive Diagnostics
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+
+    # 5. Curated free-model registry and task-aware benchmark shortlist
+    with st.container(border=True):
+        st.markdown("### 5. Free Model Registry & Benchmark Shortlist")
+        st.caption(
+            f"Exact model IDs checked against provider free-tier documentation and your API inventory on {REGISTRY_VERIFIED_AT}. "
+            "These are candidates for synthetic quality testing, not automatic production routing."
+        )
+        benchmark_tasks = [
+            ("Metadata", "metadata_editor"),
+            ("Batch metadata", "batch_metadata"),
+            ("Channel strategy", "channel_strategy"),
+            ("Playlist intelligence", "playlist"),
+            ("Retention intelligence", "retention"),
+            ("Comments", "comments"),
+        ]
+        rows = []
+        for label, task_name in benchmark_tasks:
+            rows.append({
+                "Task": label,
+                "Gemini candidates": " → ".join(get_task_model_candidates(task_name, "gemini")) or "—",
+                "Groq candidates": " → ".join(get_task_model_candidates(task_name, "groq")) or "—",
+                "OpenRouter candidates": " → ".join(get_task_model_candidates(task_name, "openrouter")) or "—",
+            })
+        st.table(rows)
+        st.caption(
+            "Candidate order is a benchmark hypothesis only. The live model defaults are unchanged. "
+            "A model must pass schema checks and human quality/safety scoring before any production promotion."
+        )
+        st.caption(
+            "Provider limits remain separate: Groq text models can be constrained by 8K TPM; "
+            "OpenRouter :free usage has a 50-request daily cap. Gemini free-tier data may be used by Google "
+            "to improve its products; review privacy before sending private channel data."
+        )
+        st.caption(
+            "Sources: [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) · "
+            "[Groq limits](https://console.groq.com/docs/rate-limits) · "
+            "[OpenRouter free models](https://openrouter.ai/collections/free-models/)"
+        )
+
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+
+    # 6. Non-sensitive Diagnostics
     with st.expander("System Diagnostics & Health Check"):
         st.markdown(
             f"""
