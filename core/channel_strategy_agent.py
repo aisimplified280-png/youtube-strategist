@@ -1179,7 +1179,7 @@ def _build_groq_fallback_prompt(prompt: str, snapshot: Dict[str, Any]) -> str:
             ),
         }
 
-    # Target <= 6,000 estimated input tokens (4 chars/token), leaving headroom
+    # Target <= 4,000 estimated input tokens (4 chars/token), leaving headroom
     # under the current 8,000 TPM Groq on-demand limit for request overhead.
     for opportunity_count, unscored_count, description_chars in (
         (8, 4, 450), (6, 3, 350), (4, 2, 250), (3, 1, 160), (2, 0, 100)
@@ -1190,13 +1190,13 @@ def _build_groq_fallback_prompt(prompt: str, snapshot: Dict[str, Any]) -> str:
             separators=(",", ":"),
         )
         candidate = prefix + "\nEvidence:\n" + evidence_json
-        if len(candidate) <= 24000:
+        if len(candidate) <= 16000:
             return candidate
 
     # The fixed strategy instructions themselves should fit; fail closed if a
     # future prompt expansion consumes the entire provider budget.
     raise RuntimeError(
-        "Groq fallback prompt exceeds the safe 6,000-token input budget even after evidence compaction."
+        "Groq fallback prompt exceeds the safe 4,000-token input budget even after evidence compaction."
     )
 
 
@@ -1553,7 +1553,7 @@ Evidence:
             attempt_started = time.monotonic()
             reservation = None
             try:
-                reservation = usage_budget.reserve("groq", groq_api_key, groq_prompt, 8000)
+                reservation = usage_budget.reserve("groq", groq_api_key, groq_prompt, 7500)
             except AIUsageBudgetError as budget_error:
                 groq_failures.append(f"Groq {candidate}: {budget_error}")
                 budget_by_provider["groq"] = True
@@ -1581,7 +1581,7 @@ Evidence:
                         "model": candidate,
                         "messages": [{"role": "user", "content": groq_prompt}],
                         "stream": True,
-                        "max_completion_tokens": 8000,
+                        "max_completion_tokens": 3500,
                         "reasoning_effort": "high" if cadence in {"weekly", "monthly"} else "medium",
                         "include_reasoning": False,
                         "stream_options": {"include_usage": True},
