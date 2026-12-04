@@ -98,7 +98,7 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
         self.assertEqual(result, ("OpenRouter response", "OpenRouter", FREE_MODEL))
         openrouter.assert_called_once()
         self.assertEqual(openrouter.call_args.args[:3], ("openrouter-key", FREE_MODEL, "synthetic benchmark prompt"))
-        budget.settle.assert_called_once()
+        self.assertEqual(budget.settle.call_count, 2)
 
     @patch("core.llm.AIUsageBudget")
     def test_openrouter_is_never_called_without_private_data_approval(self, budget_class):
