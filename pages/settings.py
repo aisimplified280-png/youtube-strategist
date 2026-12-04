@@ -140,17 +140,23 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
         try:
             ai_profile = resolve_ai_profile(secrets, task="metadata_editor")
             selected_provider = ai_profile["provider"]
-            selected_model = (
-                ai_profile["gemini_model"] if selected_provider == "gemini"
-                else ai_profile["groq_model"]
-            )
-            selected_key = (
-                ai_profile["gemini_key"] if selected_provider == "gemini"
-                else ai_profile["groq_key"]
-            )
+            selected_model = {
+                "gemini": ai_profile["gemini_model"],
+                "groq": ai_profile["groq_model"],
+                "openrouter": ai_profile["openrouter_model"],
+            }[selected_provider]
+            selected_key = {
+                "gemini": ai_profile["gemini_key"],
+                "groq": ai_profile["groq_key"],
+                "openrouter": ai_profile["openrouter_key"],
+            }[selected_provider]
             st.markdown(f"**Selected provider: {selected_provider.title()}**")
             st.markdown(f"Status: {'✅ Configured' if selected_key else '⚠️ Missing API key'}")
             st.caption(f"Model: `{selected_model}`")
+            if selected_provider == "openrouter":
+                st.caption("OpenRouter is restricted to the code-allowlisted :free model IDs. Paid model IDs and auto-routing are blocked.")
+            if ai_profile["openrouter_key"] and not ai_profile["openrouter_private_data_approved"]:
+                st.warning("OpenRouter key detected but private-data use is disabled. Review OpenRouter and model-provider data terms before enabling it.")
             st.caption(
                 "Model fallback: "
                 + ("enabled by owner policy" if ai_profile["allow_model_fallbacks"] else "disabled")
@@ -158,6 +164,10 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
             st.caption(
                 "Cross-provider fallback: "
                 + ("enabled by owner policy" if ai_profile["allow_cross_provider_fallback"] else "disabled")
+            )
+            st.caption(
+                "OpenRouter fallback: "
+                + ("available after the required privacy opt-in" if ai_profile["openrouter_available"] else "disabled until key, enable flag, and privacy approval are present")
             )
 
             st.markdown("**Shared daily AI budget**")
@@ -168,10 +178,11 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                     "credentials and apply the AI usage-budget migration to enable app-wide tracking."
                 )
             else:
-                budget_columns = st.columns(2)
+                budget_columns = st.columns(3)
                 provider_details = [
                     ("Gemini", "gemini", ai_profile["gemini_key"]),
                     ("Groq", "groq", ai_profile["groq_key"]),
+                    ("OpenRouter", "openrouter", ai_profile["openrouter_key"]),
                 ]
                 for column, (provider_label, provider_key, api_key) in zip(budget_columns, provider_details):
                     with column:
@@ -181,9 +192,14 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                             continue
                         usage = budget.get_usage(provider_key, api_key)
                         if usage is None:
+                            migration_name = (
+                                "20261204120000_add_openrouter_to_ai_usage_ledger.sql"
+                                if provider_key == "openrouter"
+                                else "20261203090000_ai_usage_budget_ledger.sql"
+                            )
                             st.caption(
-                                "Usage ledger not available yet. Apply migration "
-                                "`20261203090000_ai_usage_budget_ledger.sql` after merging the AI routing update."
+                                f"Usage ledger not available yet. Apply migration `{migration_name}` "
+                                "after merging the AI routing update."
                             )
                             continue
                         st.metric(
