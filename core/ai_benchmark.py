@@ -320,6 +320,13 @@ def run_synthetic_benchmark(
             "score_average": None,
             "passed": None,
         }
+    except LLMError as error:
+        if reservation is not None:
+            reported_usage = _actual_token_count(getattr(error, "usage", None))
+            if reported_usage is None and error.status_code in {400, 401, 403, 404, 413, 429}:
+                reported_usage = 0
+            budget.settle(reservation, reported_usage)
+        raise
     except Exception:
         if reservation is not None:
             budget.settle(reservation, None)
