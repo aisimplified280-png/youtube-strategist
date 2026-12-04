@@ -15,9 +15,10 @@ class SupabaseMigrationAutomationTests(unittest.TestCase):
         self.assertIn("reconcile_existing_history:", workflow)
         self.assertIn("secrets.SUPABASE_ACCESS_TOKEN", workflow)
         self.assertIn("secrets.SUPABASE_DB_PASSWORD", workflow)
+        self.assertIn("secrets.SUPABASE_DB_URL", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
-        self.assertIn("supabase db push --remote --dry-run", workflow)
-        self.assertIn("supabase db push --remote --yes", workflow)
+        self.assertIn('supabase db push --remote="${SUPABASE_DB_URL}" --dry-run', workflow)
+        self.assertIn('supabase db push --remote="${SUPABASE_DB_URL}" --yes', workflow)
         self.assertNotIn("db reset", workflow)
         self.assertNotIn("--include-seed", workflow)
 
@@ -27,8 +28,8 @@ class SupabaseMigrationAutomationTests(unittest.TestCase):
         self.assertIn('GITHUB_EVENT_NAME:-', content)
         self.assertIn('RECONCILE_EXISTING_HISTORY:-false', content)
         self.assertIn("EXPECTED_PROJECT_ID=", content)
-        self.assertIn("--status reverted --remote --yes", content)
-        self.assertIn("--status applied --remote --yes", content)
+        self.assertIn('--status reverted --remote="${SUPABASE_DB_URL}" --yes', content)
+        self.assertIn('--status applied --remote="${SUPABASE_DB_URL}" --yes', content)
         self.assertEqual(subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode, 0)
 
     def test_reconciliation_contains_expected_history_mapping(self):

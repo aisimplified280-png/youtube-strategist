@@ -18,6 +18,11 @@ if [[ "${SUPABASE_PROJECT_ID:-}" != "$EXPECTED_PROJECT_ID" ]]; then
   exit 1
 fi
 
+if [[ -z "${SUPABASE_DB_URL:-}" ]]; then
+  echo "Missing SUPABASE_DB_URL (IPv4 Session pooler connection string)." >&2
+  exit 1
+fi
+
 # These 14 database history versions refer to migrations whose SQL files were
 # later renamed with different timestamps. The live schema was verified first.
 legacy_versions=(
@@ -62,10 +67,12 @@ verified_existing_versions=(
   20261203090000
 )
 
+# Use the IPv4 Session pooler URL for PostgreSQL operations. GitHub-hosted
+# runners may not have IPv6 connectivity to Supabase's direct database host.
 echo "Removing only the 14 superseded migration-history version records..."
-supabase migration repair "${legacy_versions[@]}" --status reverted --remote --yes
+supabase migration repair "${legacy_versions[@]}" --status reverted --remote="${SUPABASE_DB_URL}" --yes
 
 echo "Registering 19 migrations already represented in the verified live schema..."
-supabase migration repair "${verified_existing_versions[@]}" --status applied --remote --yes
+supabase migration repair "${verified_existing_versions[@]}" --status applied --remote="${SUPABASE_DB_URL}" --yes
 
 echo "History reconciliation commands completed."

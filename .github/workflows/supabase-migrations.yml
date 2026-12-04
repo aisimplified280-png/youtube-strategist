@@ -29,6 +29,7 @@ jobs:
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       SUPABASE_PROJECT_ID: qvmilqrjgzfwxgzbwhgg
 
     steps:
@@ -59,6 +60,10 @@ jobs:
             echo "Missing GitHub repository secret: SUPABASE_DB_PASSWORD" >&2
             exit 1
           }
+          [[ -n "${SUPABASE_DB_URL}" ]] || {
+            echo "Missing GitHub repository secret: SUPABASE_DB_URL (Session pooler connection string)" >&2
+            exit 1
+          }
           [[ "${SUPABASE_PROJECT_ID}" == "qvmilqrjgzfwxgzbwhgg" ]] || {
             echo "Unexpected production Supabase project reference." >&2
             exit 1
@@ -80,14 +85,14 @@ jobs:
       - name: Require the reconciled production baseline
         run: supabase db query --remote --read-only --file scripts/supabase_migration_baseline_check.sql --output table
 
-      - name: Show migration status
-        run: supabase migration list --remote
+      - name: Show migration status (IPv4 Session pooler)
+        run: supabase migration list --remote="${SUPABASE_DB_URL}"
 
-      - name: Preview pending migrations
-        run: supabase db push --remote --dry-run
+      - name: Preview pending migrations (IPv4 Session pooler)
+        run: supabase db push --remote="${SUPABASE_DB_URL}" --dry-run
 
-      - name: Apply pending migrations
-        run: supabase db push --remote --yes
+      - name: Apply pending migrations (IPv4 Session pooler)
+        run: supabase db push --remote="${SUPABASE_DB_URL}" --yes
 
       - name: Verify deployed schema and history
         run: supabase db query --remote --read-only --file scripts/supabase_migration_postflight.sql --output table
