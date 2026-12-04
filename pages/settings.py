@@ -165,6 +165,10 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                 "Cross-provider fallback: "
                 + ("enabled by owner policy" if ai_profile["allow_cross_provider_fallback"] else "disabled")
             )
+            st.caption(
+                "OpenRouter fallback: "
+                + ("available after the required privacy opt-in" if ai_profile["openrouter_available"] else "disabled until key, enable flag, and privacy approval are present")
+            )
 
             st.markdown("**Shared daily AI budget**")
             budget = AIUsageBudget(secrets)
