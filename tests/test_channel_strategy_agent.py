@@ -418,7 +418,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
             "opportunities": opportunities,
             "top_videos_by_views": opportunities[:5],
             "top_videos_by_subscriber_conversion": opportunities[:5],
-            "unscored_short_duration_uploads": opportunities[5:],
+            "unscored_short_duration_uploads": [],
             "daily_trend": [{"day": f"2026-11-{index:02d}", "views": index} for index in range(1, 29)],
             "channel_metrics": {"views": 12000, "subscribersGained": 30},
             "previous_channel_metrics": {"views": 10000, "subscribersGained": 24},
@@ -445,9 +445,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         reserved_prompt = budget.reserve.call_args_list[1].args[2]
         self.assertEqual(groq_prompt, reserved_prompt)
         self.assertLessEqual(len(groq_prompt), 24000)
-        self.assertLess(len(groq_prompt), 0.5 * len(
-            strategy_agent.generate_strategy_report.__name__ + json.dumps(snapshot)
-        ) + 24000)
+        self.assertNotIn("Source description 0. " * 30, groq_prompt)
         self.assertIn('"video_id":"video_0"', groq_prompt)
         self.assertIn('"video_id":"video_7"', groq_prompt)
         self.assertNotIn('"video_id":"video_8"', groq_prompt)
