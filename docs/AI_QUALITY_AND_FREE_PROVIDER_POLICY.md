@@ -153,3 +153,33 @@ Candidate order is **not a measured quality ranking**. The production model defa
 `core/ai_benchmark.py` prepares a deterministic prompt from synthetic fixture cases, validates the shared JSON response contract, and calculates an eight-dimension human score. It does not call provider APIs or consume model tokens. The eight scores cover evidence grounding, task completion, actionability, reasoning quality, specificity, output validity, clarity, and safety/policy.
 
 A recorded hard failure blocks a pass regardless of the average. Schema success is not a quality score. Live API benchmarking must remain an explicit owner-controlled action with usage-budget reservations and privacy approval; it is not performed automatically by this helper.
+
+
+## Owner-controlled live synthetic benchmark
+
+The Settings & Connections page provides a live benchmark panel for one fixture, one provider and one exact model ID per click.
+
+- It loads only `tests/fixtures/ai_quality_benchmark_v1.json`, whose dataset is marked `synthetic_only`.
+- It sends exactly one request to the selected provider/model. It does not invoke `LLMRouter`, model fallback chains, retries, publishing workflows, comment replies, playlist writes, or scheduled strategy.
+- Every request reserves and settles against the existing shared Supabase AI usage ledger. If the ledger is unavailable, no provider request is sent.
+- Provider/model eligibility is checked against the exact free registry and task/JSON capability tags before the usage reservation or network call.
+- The OpenRouter benchmark path uses synthetic data only. It does not set the production `enabled` or `allow_private_data` flags and cannot make OpenRouter available to live channel data.
+- The app validates the common JSON response schema. The owner must inspect the full response and manually score all eight quality dimensions and any observed hard failures.
+- A hard failure or schema failure blocks the recorded pass, regardless of average score.
+- A private Supabase table stores the model ID, fixture/task identifiers, prompt hash, response, provider-reported usage, latency, schema result and manual score. The full prompt is not stored. RLS is enabled and table access is revoked from public, anon and authenticated roles; the app uses the server-side service-role key.
+
+### Required Supabase migrations
+
+Before running the first live benchmark, apply these migrations in order if they are not already present:
+
+1. `20261203090000_ai_usage_budget_ledger.sql`
+2. `20261204120000_add_openrouter_to_ai_usage_ledger.sql`
+3. `20261204150000_add_ai_model_benchmark_results.sql`
+
+The OpenRouter ledger migration is needed only for OpenRouter requests; the benchmark history migration is required to save and compare results. Never paste a service-role key or provider API key into chat or commit it to Git.
+
+### Quota behavior
+
+One button click consumes at most one model request; it does not automatically test every candidate. Failed or rate-limited provider requests may still consume the provider's request quota. The shared app ledger separately reserves tokens and accounts for reported usage. Choose candidates deliberately and stop when the provider's free quota is exhausted.
+
+No benchmark result changes production routing. Promotion requires an explicit later change after comparing task-specific scores and reviewing hard failures.
