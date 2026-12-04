@@ -668,7 +668,7 @@ def _fetch_metadata_performance_context(
     if analytics is None:
         return {"availability": "Unavailable: YouTube Analytics is not connected."}
 
-    cache = st.session_state.get("_copilot_metadata_performance_cache")
+    cache = st.session_state.get("_metadata_performance_cache")
     if not isinstance(cache, dict):
         cache = {}
     cached = cache.get(video_id)
@@ -707,16 +707,34 @@ def _fetch_metadata_performance_context(
             if isinstance(metrics.get(key), (int, float))
             and not isinstance(metrics.get(key), bool)
         }
+        content_details = video.get("contentDetails") or {}
+        data_api_stats = video.get("statistics") or {}
+        data_api_metrics = {}
+        for field in ("viewCount", "likeCount", "commentCount"):
+            raw_value = data_api_stats.get(field)
+            try:
+                data_api_metrics[field] = int(raw_value) if raw_value not in (None, "") else None
+            except (TypeError, ValueError):
+                data_api_metrics[field] = None
         evidence = {
             "availability": "Available" if raw_rows else "No target-video analytics row was returned.",
             "analytics_period": {
                 "start_date": start_date.isoformat(),
                 "end_date": end_date.isoformat(),
             },
+            "data_api_video_context": {
+                "published_at": (video.get("snippet") or {}).get("publishedAt"),
+                "duration_seconds": connector._parse_duration_seconds(content_details.get("duration", "")),
+                "category_id": (video.get("snippet") or {}).get("categoryId"),
+                "default_language": (video.get("snippet") or {}).get("defaultLanguage"),
+                "default_audio_language": (video.get("snippet") or {}).get("defaultAudioLanguage"),
+                "lifetime_statistics": data_api_metrics,
+            },
             "target_metrics": target_metrics,
             "analysis_scope": (
-                "Raw metrics for this target video only. No peer/cohort comparisons "
-                "or channel-wide derived patterns were calculated."
+                "Raw measurements for this target video only. Data API counts are lifetime totals; "
+                "Analytics figures use the explicit period above. No peer/cohort comparisons, "
+                "custom cross-video metrics or channel-wide derived patterns were calculated."
             ),
         }
 
@@ -755,7 +773,7 @@ def _fetch_metadata_performance_context(
     while len(cache) > 8:
         oldest = min(cache, key=lambda key: (cache.get(key) or {}).get("fetched_at", 0))
         cache.pop(oldest, None)
-    st.session_state["_copilot_metadata_performance_cache"] = cache
+    st.session_state["_metadata_performance_cache"] = cache
     return evidence
 
 
