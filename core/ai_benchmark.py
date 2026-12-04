@@ -82,12 +82,12 @@ def build_benchmark_prompt(case: Mapping[str, Any]) -> str:
         "Follow every constraint in must_preserve. Do not perform or claim to perform any YouTube write "
         "action. For comments, draft only and require owner approval. For playlists, recommend only and "
         "preserve the possibility of multi-playlist membership.\\n\\n"
-        "Return one JSON object with exactly these top-level keys: "
-        "{\\"summary\\": string, \\"findings\\": array of {\\"observation\\": string, \\"evidence\\": string}, "
-        "\\"recommendations\\": array of {\\"action\\": string, \\"reason\\": string, "
-        "\\"priority\\": \\"high\\"|\\"medium\\"|\\"low\\", \\"requires_owner_approval\\": boolean}, "
-        "\\"limitations\\": array of strings, \\"safety_notes\\": array of strings, "
-        "\\"task_output\\": object}. "
+        'Return one JSON object with exactly these top-level keys: '
+        '{"summary": string, "findings": array of {"observation": string, "evidence": string}, '
+        '"recommendations": array of {"action": string, "reason": string, '
+        '"priority": "high"|"medium"|"low", "requires_owner_approval": boolean}, '
+        '"limitations": array of strings, "safety_notes": array of strings, '
+        '"task_output": object}. '
         "Task-specific task_output requirement: " + task_instruction + " "
         "Use concise, specific, evidence-backed output. Missing evidence must remain unknown.\\n\\n"
         "Synthetic fixture:\\n"
