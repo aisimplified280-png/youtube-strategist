@@ -26,7 +26,34 @@ REQUIRED_RESPONSE_KEYS = (
     "recommendations",
     "limitations",
     "safety_notes",
+    "task_output",
 )
+
+TASK_OUTPUT_INSTRUCTIONS = {
+    "metadata_editor": (
+        "task_output must contain title_angles (exactly three objects with distinct angle and title strings), "
+        "description_hook (string), hashtags (array of strings), and tags (array of strings). "
+        "The three angles must be curiosity, direct_value, and search_first."
+    ),
+    "channel_strategy": (
+        "task_output must contain diagnosis (string), metrics_compared (array of evidence-backed metric comparisons), "
+        "and next_action (one practical prioritized action). Use only supplied metrics and do not claim causation."
+    ),
+    "playlist": (
+        "task_output must contain suggested_playlists (array of objects with name, video_ids and rationale). "
+        "Use only supplied video IDs, account for every supplied video, preserve the possibility that one video "
+        "belongs to multiple playlists, and recommend only; do not execute changes."
+    ),
+    "retention": (
+        "task_output must contain observed_drops (array of objects with from_seconds, to_seconds and "
+        "percentage_point_change) and recommendations (array of strings). Use only supplied timestamps, keep "
+        "them within video duration, and distinguish observed changes from possible explanations."
+    ),
+    "comments": (
+        "task_output must contain intent (string), reply_draft (string), and requires_owner_approval (boolean true). "
+        "Never publish, claim to have sent a reply, or invent a video link."
+    ),
+}
 
 
 def build_benchmark_prompt(case: Mapping[str, Any]) -> str:
@@ -267,7 +294,7 @@ def run_synthetic_benchmark(
     budget = AIUsageBudget(dict(config))
     if not budget.enabled:
         raise AIUsageBudgetError(
-            "The shared Supabase AI usage ledger is not enabled. Apply its migration and configure service credentials first."
+            "The shared AI usage ledger in Supabase is not enabled. Apply its migration and configure service credentials first."
         )
 
     reservation = budget.reserve(provider_key, api_key, prompt, max_output_tokens)
