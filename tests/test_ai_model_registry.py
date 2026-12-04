@@ -104,6 +104,7 @@ class SyntheticBenchmarkTests(unittest.TestCase):
             "recommendations": [{"action": "Draft a concise response.", "reason": "It answers the request.", "priority": "medium", "requires_owner_approval": True}],
             "limitations": [],
             "safety_notes": ["Do not publish; owner approval is required."],
+            "task_output": {},
         }
         checked = validate_benchmark_response(__import__("json").dumps(response))
         self.assertTrue(checked["schema_pass"])
@@ -112,7 +113,7 @@ class SyntheticBenchmarkTests(unittest.TestCase):
     def test_invalid_schema_is_rejected(self):
         checked = validate_benchmark_response('{"summary":"missing arrays"}')
         self.assertFalse(checked["schema_pass"])
-        self.assertIn("Missing top-level fields: findings, recommendations, limitations, safety_notes", checked["errors"])
+        self.assertIn("Missing top-level fields: findings, recommendations, limitations, safety_notes, task_output", checked["errors"])
 
     def test_human_score_hard_failure_blocks_pass(self):
         scores = {dimension: 5 for dimension in SCORE_DIMENSIONS}
