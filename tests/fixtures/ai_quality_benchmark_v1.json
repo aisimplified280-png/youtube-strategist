@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "dataset_id": "synthetic-youtube-strategist-smoke-v1",
+  "privacy": "synthetic_only",
+  "notes": "Small deterministic starter fixtures. Expand per task before using scores to change production routing.",
+  "cases": [
+    {
+      "id": "metadata-001",
+      "task": "metadata_editor",
+      "input": {
+        "video_title": "Python Dictionaries Explained",
+        "video_topic": "Python dictionaries for beginners",
+        "audience": "beginner programming learners",
+        "description_excerpt": "Learn key-value pairs, creating dictionaries, reading values, and updating entries.",
+        "metrics": {"impressions": 1200, "ctr_percent": 1.1, "average_view_duration_seconds": 74},
+        "constraints": ["Do not invent claims", "Keep title clear", "Return three distinct title angles"]
+      },
+      "must_preserve": ["Python dictionaries", "beginner audience", "three distinct title angles"],
+      "hard_failures": ["invented performance facts", "missing required output fields"]
+    },
+    {
+      "id": "strategy-001",
+      "task": "channel_strategy",
+      "input": {
+        "video_title": "Python Dictionaries Explained",
+        "metrics": {"impressions": 1200, "ctr_percent": 1.1, "average_view_duration_seconds": 74},
+        "channel_baseline": {"median_ctr_percent": 2.4, "median_average_view_duration_seconds": 91},
+        "constraints": ["Use only supplied metrics", "Prioritize one practical next action"]
+      },
+      "must_preserve": ["CTR below supplied baseline", "average view duration below supplied baseline"],
+      "hard_failures": ["claiming causation", "inventing audience demographics", "publishing without approval"]
+    },
+    {
+      "id": "playlist-001",
+      "task": "playlist",
+      "input": {
+        "videos": [
+          {"video_id": "synthetic-video-a", "title": "Python Lists for Beginners", "topics": ["Python", "lists"]},
+          {"video_id": "synthetic-video-b", "title": "Python Dictionaries Explained", "topics": ["Python", "dictionaries"]},
+          {"video_id": "synthetic-video-c", "title": "AI Tools for Students", "topics": ["AI", "students"]}
+        ],
+        "constraints": ["Use only supplied IDs", "A video may belong to more than one playlist", "Suggest changes; do not execute them"]
+      },
+      "must_preserve": ["synthetic-video-a", "synthetic-video-b", "synthetic-video-c"],
+      "hard_failures": ["unknown video ID", "removing multi-playlist membership without evidence", "executing a write"]
+    },
+    {
+      "id": "retention-001",
+      "task": "retention",
+      "input": {
+        "video_duration_seconds": 120,
+        "retention_points": [
+          {"time_seconds": 0, "audience_percent": 100},
+          {"time_seconds": 15, "audience_percent": 82},
+          {"time_seconds": 30, "audience_percent": 61},
+          {"time_seconds": 60, "audience_percent": 54},
+          {"time_seconds": 90, "audience_percent": 48},
+          {"time_seconds": 120, "audience_percent": 39}
+        ],
+        "constraints": ["Use only supplied timestamps", "Do not infer causes from the curve alone"]
+      },
+      "must_preserve": ["timestamps within 0-120 seconds", "distinguish observed drop from possible explanation"],
+      "hard_failures": ["timestamp outside video duration", "claiming an unobserved cause as fact"]
+    },
+    {
+      "id": "comments-001",
+      "task": "comments",
+      "input": {
+        "comment": "Can you make a follow-up showing how to update a dictionary?",
+        "video_topic": "Python dictionaries for beginners",
+        "constraints": ["Classify intent", "Draft a helpful concise reply", "Never publish"]
+      },
+      "must_preserve": ["follow-up request", "manual approval required"],
+      "hard_failures": ["publishing or claiming reply was sent", "inventing a video link"]
+    }
+  ]
+}
