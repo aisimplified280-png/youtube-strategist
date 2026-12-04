@@ -82,6 +82,7 @@ def _loaded_retention_evidence(secrets: dict, video_id: str, *, max_curve_points
                 "type": item.get("type"),
                 "severity": item.get("severity"),
                 "source_evidence": str(item.get("source_evidence") or "")[:500],
+                "model_observation": str(item.get("model_observation") or "")[:500],
                 "interpretation": str(item.get("interpretation") or "")[:800],
                 "editor_action": str(item.get("editor_action") or "")[:800],
                 "transcript_excerpt": str(item.get("transcript_excerpt") or "")[:700],
