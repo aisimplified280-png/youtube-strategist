@@ -36,6 +36,14 @@ class FreeModelRegistryTests(unittest.TestCase):
         )
         self.assertEqual(get_task_model_candidates("channel_strategy", "groq")[0], "openai/gpt-oss-120b")
 
+    def test_model_list_parser_preserves_tilde_prefixed_exact_ids(self):
+        from core.llm import _model_list
+
+        self.assertEqual(
+            _model_list(["~recursive/flint-latest:free"]),
+            ["~recursive/flint-latest:free"],
+        )
+
     def test_openrouter_ids_are_exact_free_variants_and_no_auto_router(self):
         ids = get_free_model_ids("openrouter")
         self.assertTrue(ids)
