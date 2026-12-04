@@ -396,6 +396,65 @@ class GeminiGroqFallbackTests(unittest.TestCase):
                 )
         post.assert_called_once()
 
+    def test_groq_fallback_uses_compacted_prompt_and_matching_budget_reservation(self):
+        from core.ai_usage import AIUsageBudgetError
+
+        opportunities = [
+            {
+                "video_id": f"video_{index}",
+                "title": f"AI tutorial {index}",
+                "views": 1000 - index,
+                "opportunity_score": 100 - index,
+                "current_metadata": {
+                    "title": f"AI tutorial {index}",
+                    "description": (f"Source description {index}. " * 180),
+                    "tags": [f"tag-{tag}" for tag in range(20)],
+                },
+            }
+            for index in range(25)
+        ]
+        snapshot = {
+            "cadence": "daily",
+            "opportunities": opportunities,
+            "top_videos_by_views": opportunities[:5],
+            "top_videos_by_subscriber_conversion": opportunities[:5],
+            "unscored_short_duration_uploads": opportunities[5:],
+            "daily_trend": [{"day": f"2026-11-{index:02d}", "views": index} for index in range(1, 29)],
+            "channel_metrics": {"views": 12000, "subscribersGained": 30},
+            "previous_channel_metrics": {"views": 10000, "subscribersGained": 24},
+            "period_deltas_percent": {"views": 20.0},
+            "channel_intelligence": {"timing_by_weekday": [{"weekday": "Monday"}] * 20},
+        }
+        budget = Mock()
+        budget.reserve.side_effect = [
+            AIUsageBudgetError("Gemini daily token budget reached"),
+            {"provider": "groq", "reserved_tokens": 8000},
+        ]
+        with (
+            patch.object(strategy_agent, "_strategy_usage_budget", return_value=budget),
+            patch.object(
+                strategy_agent.requests, "post",
+                return_value=self._groq_success(self.report),
+            ) as post,
+        ):
+            result, model_used = strategy_agent.generate_strategy_report(
+                snapshot, "gemini-key", groq_api_key="groq-key"
+            )
+
+        groq_prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+        reserved_prompt = budget.reserve.call_args_list[1].args[2]
+        self.assertEqual(groq_prompt, reserved_prompt)
+        self.assertLessEqual(len(groq_prompt), 24000)
+        self.assertLess(len(groq_prompt), 0.5 * len(
+            strategy_agent.generate_strategy_report.__name__ + json.dumps(snapshot)
+        ) + 24000)
+        self.assertIn('"video_id":"video_0"', groq_prompt)
+        self.assertIn('"video_id":"video_7"', groq_prompt)
+        self.assertNotIn('"video_id":"video_8"', groq_prompt)
+        self.assertIn("Source description 0.", groq_prompt)
+        self.assertEqual(model_used, f"groq:{DEFAULT_GROQ_STRATEGY_MODEL}")
+        self.assertEqual(result["executive_summary"], self.report["executive_summary"])
+
     def test_groq_120b_unavailable_advances_to_20b(self):
         responses = [
             self._gemini_http_error(404),
