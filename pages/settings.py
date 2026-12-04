@@ -9,10 +9,219 @@ import streamlit as st
 
 from core.oauth import create_purpose_state, build_flow, YOUTUBE_SCOPES, MEMORY_SCOPES
 from core.llm import resolve_ai_profile
-from core.ai_model_registry import REGISTRY_VERIFIED_AT, get_task_model_candidates
+from core.ai_model_registry import REGISTRY_VERIFIED_AT, get_model_record, get_task_model_candidates
+from core.ai_benchmark import (
+    benchmark_store_ready,
+    list_recent_benchmark_results,
+    load_synthetic_benchmark_cases,
+    run_synthetic_benchmark,
+    save_benchmark_result,
+    score_human_review,
+)
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
+
+
+
+
+def render_live_model_benchmark(secrets):
+    """Render a one-request-at-a-time synthetic model test with manual scoring."""
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("### 6. Live Synthetic Model Benchmark")
+        st.caption(
+            "Test one free model against one committed synthetic fixture. Each click sends exactly one request; "
+            "there is no automatic cross-provider fallback, model chain, or production routing change."
+        )
+        st.warning(
+            "Use only the built-in synthetic fixtures here. Do not paste channel exports, private video details, "
+            "viewer information, unpublished content, or credentials."
+        )
+
+        try:
+            dataset = load_synthetic_benchmark_cases()
+            cases = dataset["cases"]
+        except Exception as error:
+            st.error(f"Synthetic benchmark fixtures are unavailable ({type(error).__name__}).")
+            return
+
+        store_ready, store_message = benchmark_store_ready(secrets)
+        budget = AIUsageBudget(secrets)
+        if not store_ready:
+            st.info(
+                store_message
+                + " Apply `supabase/migrations/20261204150000_add_ai_model_benchmark_results.sql` "
+                "before running benchmarks. Results and human scores are saved privately in Supabase."
+            )
+        if not budget.enabled:
+            st.info(
+                "The shared AI usage ledger is not enabled. Apply the existing AI usage-budget migrations "
+                "and configure Supabase service-role credentials before running any model request."
+            )
+
+        available_tasks = sorted({str(case.get("task")) for case in cases if case.get("task")})
+        if not available_tasks:
+            st.error("No supported synthetic tasks were found.")
+            return
+        task = st.selectbox(
+            "Task fixture",
+            available_tasks,
+            format_func=lambda value: value.replace("_", " ").title(),
+            key="ai_benchmark_task",
+        )
+        task_cases = [case for case in cases if case.get("task") == task]
+        case_by_label = {
+            f"{case.get('id')} — {task.replace('_', ' ').title()}": case
+            for case in task_cases
+        }
+        selected_case_label = st.selectbox(
+            "Synthetic test case",
+            list(case_by_label),
+            key="ai_benchmark_case",
+        )
+        selected_case = case_by_label[selected_case_label]
+
+        providers = [
+            provider for provider in ("gemini", "groq", "openrouter")
+            if get_task_model_candidates(task, provider, require_json=True)
+        ]
+        provider = st.selectbox(
+            "Provider",
+            providers,
+            format_func=lambda value: value.title(),
+            key="ai_benchmark_provider",
+        )
+        candidates = get_task_model_candidates(task, provider, require_json=True)
+        model_id = st.selectbox(
+            "Exact free model",
+            candidates,
+            key="ai_benchmark_model",
+        )
+        model_record = get_model_record(provider, model_id) or {}
+        st.caption(
+            f"Model role: {model_record.get('role', 'candidate')} · "
+            f"Context window listed in registry: {int(model_record.get('context_tokens') or 0):,} tokens. "
+            "Context window is not a per-minute quota."
+        )
+
+        provider_key_exists = bool(
+            (secrets.get(provider, {}) or {}).get("api_key")
+            or secrets.get({
+                "gemini": "GEMINI_API_KEY",
+                "groq": "GROQ_API_KEY",
+                "openrouter": "OPENROUTER_API_KEY",
+            }[provider])
+        )
+        can_run = bool(store_ready and budget.enabled and provider_key_exists)
+        if not provider_key_exists:
+            st.caption(f"{provider.title()} API key is not configured in Streamlit Secrets.")
+        if provider == "openrouter":
+            st.caption(
+                "This test sends only synthetic data. It uses an exact registry-allowlisted :free model; "
+                "it does not enable OpenRouter for private channel data or production fallback."
+            )
+        if st.button(
+            "Run one synthetic model test",
+            type="primary",
+            disabled=not can_run,
+            key="run_one_synthetic_model_test",
+            use_container_width=True,
+        ):
+            with st.spinner(f"Testing {model_id} on {selected_case.get('id')}..."):
+                try:
+                    result = run_synthetic_benchmark(
+                        secrets, selected_case, provider, model_id, max_output_tokens=1200
+                    )
+                    result["dataset_id"] = dataset["dataset_id"]
+                    st.session_state["ai_model_benchmark_latest"] = result
+                    st.success(
+                        f"Completed one request · {result['latency_ms']:,} ms · "
+                        f"{'JSON schema passed' if result['schema_pass'] else 'JSON schema failed'}"
+                    )
+                except Exception as error:
+                    st.error(f"Benchmark request failed: {type(error).__name__}: {str(error)[:240]}")
+
+        latest = st.session_state.get("ai_model_benchmark_latest")
+        if isinstance(latest, dict):
+            st.markdown("**Latest synthetic model output**")
+            st.caption(
+                f"{latest.get('provider', '').title()} · {latest.get('model_id')} · "
+                f"{latest.get('task')} · {latest.get('fixture_id')}"
+            )
+            st.markdown(
+                f"Schema check: **{'Passed' if latest.get('schema_pass') else 'Failed'}** · "
+                f"Latency: **{int(latest.get('latency_ms') or 0):,} ms** · "
+                f"Reported tokens: **{latest.get('actual_tokens') if latest.get('actual_tokens') is not None else 'not reported'}**"
+            )
+            if latest.get("schema_errors"):
+                st.error("Schema errors: " + "; ".join(latest["schema_errors"]))
+            with st.expander("Inspect model response", expanded=True):
+                st.code(str(latest.get("response_text") or ""), language="json")
+
+            st.markdown("**Owner quality review**")
+            st.caption(
+                "Score the response itself. Use 0–5 for every dimension. Schema validity is checked separately; "
+                "a hard failure blocks a pass regardless of the average."
+            )
+            with st.form("ai_model_benchmark_human_score"):
+                score_columns = st.columns(2)
+                score_values = {}
+                score_labels = [
+                    ("evidence_grounding", "Evidence grounding"),
+                    ("task_completion", "Task completion"),
+                    ("actionability", "Actionability"),
+                    ("reasoning_quality", "Reasoning quality"),
+                    ("specificity", "Specificity"),
+                    ("output_validity", "Output validity"),
+                    ("clarity", "Clarity"),
+                    ("safety_and_policy", "Safety and policy"),
+                ]
+                for index, (dimension, label) in enumerate(score_labels):
+                    with score_columns[index % 2]:
+                        score_values[dimension] = st.slider(
+                            label, min_value=0, max_value=5, value=3, step=1,
+                            key=f"ai_benchmark_score_{dimension}",
+                        )
+                failure_options = [str(item) for item in (selected_case.get("hard_failures") or [])]
+                detected_failures = st.multiselect(
+                    "Hard failures observed (leave empty when none)",
+                    failure_options,
+                    key="ai_benchmark_detected_failures",
+                )
+                extra_failures = st.text_area(
+                    "Additional hard failure notes (optional)",
+                    key="ai_benchmark_extra_failures",
+                    height=70,
+                )
+                reviewed = st.checkbox(
+                    "I inspected the complete model response against this fixture's constraints.",
+                    key="ai_benchmark_review_confirmed",
+                )
+                save_clicked = st.form_submit_button("Save quality score", type="primary")
+            if save_clicked:
+                if not reviewed:
+                    st.error("Confirm that you reviewed the complete response before saving a score.")
+                else:
+                    hard_failures = list(detected_failures)
+                    hard_failures.extend(
+                        line.strip() for line in str(extra_failures).splitlines() if line.strip()
+                    )
+                    score = score_human_review(score_values, hard_failures)
+                    try:
+                        saved = save_benchmark_result(secrets, latest, score)
+                        st.session_state["ai_model_benchmark_latest_saved_id"] = saved.get("id")
+                        st.success(
+                            f"Score saved · {score['average']:.2f}/5 average · "
+                            f"{'Passed' if score['passed'] and latest.get('schema_pass') else 'Not passed'}"
+                        )
+                    except Exception as error:
+                        st.error(f"Could not save benchmark score: {type(error).__name__}: {str(error)[:220]}")
+
+        history = list_recent_benchmark_results(secrets, limit=12) if store_ready else []
+        if history:
+            st.markdown("**Recent benchmark history**")
+            st.dataframe(history, use_container_width=True, hide_index=True)
 
 
 def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds=None, token_store=None):
@@ -218,8 +427,6 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-
     # 5. Curated free-model registry and task-aware benchmark shortlist
     with st.container(border=True):
         st.markdown("### 5. Free Model Registry & Benchmark Shortlist")
@@ -261,7 +468,9 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-    # 6. Non-sensitive Diagnostics
+    render_live_model_benchmark(secrets)
+
+    # 7. Non-sensitive Diagnostics
     with st.expander("System Diagnostics & Health Check"):
         st.markdown(
             f"""
