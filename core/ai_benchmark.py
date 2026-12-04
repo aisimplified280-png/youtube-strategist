@@ -31,9 +31,8 @@ REQUIRED_RESPONSE_KEYS = (
 
 TASK_OUTPUT_INSTRUCTIONS = {
     "metadata_editor": (
-        "task_output must contain title_angles (exactly three objects with distinct angle and title strings), "
-        "description_hook (string), hashtags (array of strings), and tags (array of strings). "
-        "The three angles must be curiosity, direct_value, and search_first."
+        "task_output must contain title_angles (exactly three objects, each with an angle description and a title). "
+        "The three titles must be distinct and stay faithful to the supplied Python dictionaries beginner topic."
     ),
     "channel_strategy": (
         "task_output must contain diagnosis (string), metrics_compared (array of evidence-backed metric comparisons), "
@@ -163,20 +162,14 @@ def validate_benchmark_response(
             if not isinstance(angles, list) or len(angles) != 3:
                 errors.append("task_output.title_angles must contain exactly three title angles.")
             else:
-                angle_names = [item.get("angle") for item in angles if isinstance(item, dict)]
+                angles_text = [item.get("angle") for item in angles if isinstance(item, dict)]
                 titles = [item.get("title") for item in angles if isinstance(item, dict)]
-                if len(angle_names) != 3 or set(angle_names) != {"curiosity", "direct_value", "search_first"}:
-                    errors.append("title_angles must include curiosity, direct_value, and search_first.")
+                if len(angles_text) != 3 or any(not isinstance(angle, str) or not angle.strip() for angle in angles_text):
+                    errors.append("Each title angle must include a non-empty angle description.")
                 if len(titles) != 3 or any(not isinstance(title, str) or not title.strip() for title in titles):
                     errors.append("Each title angle must contain a non-empty title.")
                 elif len({title.strip().casefold() for title in titles}) != 3:
                     errors.append("The three title angles must be distinct.")
-            if not isinstance(task_output.get("description_hook"), str):
-                errors.append("task_output.description_hook must be a string.")
-            for key in ("hashtags", "tags"):
-                values = task_output.get(key)
-                if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
-                    errors.append(f"task_output.{key} must be an array of strings.")
         elif task == "channel_strategy":
             diagnosis = task_output.get("diagnosis")
             next_action = task_output.get("next_action")
@@ -217,7 +210,13 @@ def validate_benchmark_response(
             if not isinstance(drops, list):
                 errors.append("task_output.observed_drops must be an array.")
             else:
-                duration = float(case.get("input", {}).get("video_duration_seconds") or 0)
+                source_input = case.get("input", {})
+                duration = float(source_input.get("video_duration_seconds") or 0)
+                retention_points = {
+                    float(point.get("time_seconds")): float(point.get("audience_percent"))
+                    for point in source_input.get("retention_points", [])
+                    if isinstance(point, dict)
+                }
                 for index, drop in enumerate(drops):
                     if not isinstance(drop, dict):
                         errors.append(f"observed_drops[{index}] must be an object.")
@@ -226,8 +225,14 @@ def validate_benchmark_response(
                         start_time = float(drop.get("from_seconds"))
                         end_time = float(drop.get("to_seconds"))
                         change = float(drop.get("percentage_point_change"))
-                        if start_time < 0 or end_time > duration or start_time >= end_time or not -100 <= change <= 100:
-                            errors.append(f"observed_drops[{index}] contains an invalid time range or percentage change.")
+                        if (
+                            start_time < 0 or end_time > duration or start_time >= end_time
+                            or not -100 <= change <= 100
+                            or start_time not in retention_points or end_time not in retention_points
+                        ):
+                            errors.append(f"observed_drops[{index}] contains a timestamp or percentage change outside supplied evidence.")
+                        elif abs(change - (retention_points[end_time] - retention_points[start_time])) > 0.1:
+                            errors.append(f"observed_drops[{index}] percentage change does not match the supplied retention points.")
                     except (TypeError, ValueError):
                         errors.append(f"observed_drops[{index}] must contain numeric timestamps and percentage change.")
             if not isinstance(task_output.get("recommendations"), list):
