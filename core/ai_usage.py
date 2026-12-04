@@ -42,6 +42,9 @@ class AIUsageBudget:
     DEFAULTS = {
         "gemini": {"requests": 60, "tokens": 80_000},
         "groq": {"requests": 30, "tokens": 40_000},
+        # OpenRouter free variants are capped at 50 requests/day. Keep five
+        # requests in reserve for manual use and never rely on paid credits.
+        "openrouter": {"requests": 45, "tokens": 1_000_000},
     }
 
     def __init__(self, config: dict | None = None):
@@ -83,7 +86,7 @@ class AIUsageBudget:
             budgets.get("fail_closed", config.get("AI_USAGE_BUDGET_FAIL_CLOSED")), True
         )
         self.limits = {}
-        for provider in ("gemini", "groq"):
+        for provider in ("gemini", "groq", "openrouter"):
             source = _mapping(budgets.get(provider))
             prefix = f"AI_DAILY_BUDGET_{provider.upper()}"
             default = self.DEFAULTS[provider]
