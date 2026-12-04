@@ -104,7 +104,7 @@ def render_app():
             <div style="text-align: center; max-width: 650px; margin: 40px auto;">
                 <div style="display: inline-block; background: #FF1E44; color: white; width: 44px; height: 44px; border-radius: 12px; font-size: 22px; font-weight: 900; line-height: 44px; margin-bottom: 16px;">▶</div>
                 <h1 style="font-size: 2.2rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 8px;">AI Simplified Lab</h1>
-                <div style="font-size: 1.15rem; font-weight: 600; color: #E2E8F0; margin-bottom: 12px;">YouTube Metadata Copilot</div>
+                <div style="font-size: 1.15rem; font-weight: 600; color: #E2E8F0; margin-bottom: 12px;">YouTube Strategist</div>
                 <p style="color: #94A3B8; font-size: 1.05rem; line-height: 1.6; margin-bottom: 24px;">
                     An owner-only YouTube publishing and optimization workspace for the owner's existing YouTube videos and Shorts.
                     Paste any video or Short link to review content, formulate 3 distinct title angles, refine mobile descriptions, and apply approved metadata directly.
@@ -330,7 +330,7 @@ def render_app():
                 st.session_state["_youtube_api_client_cache"] = cache
 
             if (
-                active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence", "Retention Intelligence"}
+                active_workspace_hint in {"Metadata Editor", "Playlist Intelligence", "Retention Intelligence"}
                 and analytics is None
             ):
                 try:
