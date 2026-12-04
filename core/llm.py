@@ -526,6 +526,11 @@ class LLMRouter:
         self.openrouter_available = self.profile["openrouter_available"]
         self.generation = self.profile["generation"]
         self.usage_budget = AIUsageBudget(self.config)
+        if self.openrouter_available and not self.usage_budget.enabled:
+            raise ValueError(
+                "OpenRouter requires the shared Supabase AI usage ledger to enforce its free-tier request cap. "
+                "Apply the OpenRouter ledger migration and configure the existing Supabase service credentials first."
+            )
 
     def generate(self, prompt: str) -> Tuple[str, str, str]:
         """Use one primary route, then permitted fallbacks within configured daily budgets."""
