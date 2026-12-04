@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from core.ai_benchmark import (
     build_benchmark_prompt,
+    validate_benchmark_response,
     load_synthetic_benchmark_cases,
     run_synthetic_benchmark,
 )
@@ -22,6 +23,11 @@ def _valid_response():
         }],
         "limitations": ["The fixture cannot establish causation."],
         "safety_notes": ["No publishing action was taken."],
+        "task_output": {
+            "diagnosis": "CTR is below the supplied median baseline.",
+            "metrics_compared": [{"metric": "CTR", "observed": 1.1, "baseline": 2.4}],
+            "next_action": "Review the title and thumbnail promise.",
+        },
     })
 
 
@@ -47,6 +53,25 @@ class LiveSyntheticBenchmarkTests(unittest.TestCase):
         private_case = dict(self.case, privacy="private_channel_data")
         with self.assertRaisesRegex(ValueError, "synthetic-only"):
             build_benchmark_prompt(private_case)
+
+    def test_prompt_contains_the_selected_task_output_contract(self):
+        prompt = build_benchmark_prompt(self.case)
+        self.assertIn("diagnosis", prompt)
+        self.assertIn("metrics_compared", prompt)
+        self.assertIn("next_action", prompt)
+
+    def test_task_schema_rejects_generic_output_without_specific_next_action(self):
+        response = {
+            "summary": "A strategy observation.",
+            "findings": [],
+            "recommendations": [],
+            "limitations": [],
+            "safety_notes": [],
+            "task_output": {"diagnosis": "Below baseline.", "metrics_compared": []},
+        }
+        checked = validate_benchmark_response(json.dumps(response), case=self.case)
+        self.assertFalse(checked["schema_pass"])
+        self.assertTrue(any("next_action" in item for item in checked["errors"]))
 
     def test_modified_or_uncommitted_synthetic_fixture_is_rejected(self):
         modified_case = dict(self.case)
