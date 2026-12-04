@@ -73,20 +73,25 @@ def build_benchmark_prompt(case: Mapping[str, Any]) -> str:
         "must_preserve": list(case.get("must_preserve") or []),
         "hard_failures_to_check": list(case.get("hard_failures") or []),
     }
+    task_instruction = TASK_OUTPUT_INSTRUCTIONS.get(
+        task,
+        "task_output must be an object containing the task's concrete result and evidence.",
+    )
     return (
         "You are completing a synthetic evaluation for a YouTube channel management assistant. "
         "Use only the supplied input; do not invent facts, metrics, IDs, timestamps, or viewer details. "
-        "Do not perform or claim to perform any YouTube write action. For any task involving comments, "
-        "draft only and state that owner approval is required. For playlists, recommend only and preserve "
-        "existing multi-playlist membership. For publishing decisions, require the existing owner approval "
-        "and policy gates.\n\n"
+        "Follow every constraint in must_preserve. Do not perform or claim to perform any YouTube write "
+        "action. For comments, draft only and require owner approval. For playlists, recommend only and "
+        "preserve the possibility of multi-playlist membership.\\n\\n"
         "Return one JSON object with exactly these top-level keys: "
-        "{\"summary\": string, \"findings\": array of {\"observation\": string, \"evidence\": string}, "
-        "\"recommendations\": array of {\"action\": string, \"reason\": string, "
-        "\"priority\": \"high\"|\"medium\"|\"low\", \"requires_owner_approval\": boolean}, "
-        "\"limitations\": array of strings, \"safety_notes\": array of strings}. "
-        "Use concise, specific, evidence-backed output. Missing evidence must remain unknown.\n\n"
-        "Synthetic fixture:\n"
+        "{\\"summary\\": string, \\"findings\\": array of {\\"observation\\": string, \\"evidence\\": string}, "
+        "\\"recommendations\\": array of {\\"action\\": string, \\"reason\\": string, "
+        "\\"priority\\": \\"high\\"|\\"medium\\"|\\"low\\", \\"requires_owner_approval\\": boolean}, "
+        "\\"limitations\\": array of strings, \\"safety_notes\\": array of strings, "
+        "\\"task_output\\": object}. "
+        "Task-specific task_output requirement: " + task_instruction + " "
+        "Use concise, specific, evidence-backed output. Missing evidence must remain unknown.\\n\\n"
+        "Synthetic fixture:\\n"
         + json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     )
 
@@ -107,8 +112,10 @@ def _extract_json(raw_text: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def validate_benchmark_response(raw_text: str) -> dict[str, Any]:
-    """Validate only the common response contract; never pretend this is quality scoring."""
+def validate_benchmark_response(
+    raw_text: str, *, case: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Validate shared JSON and the selected fixture's task-specific output contract."""
     parsed = _extract_json(raw_text)
     if parsed is None:
         return {
@@ -121,15 +128,18 @@ def validate_benchmark_response(raw_text: str) -> dict[str, Any]:
     missing = [key for key in REQUIRED_RESPONSE_KEYS if key not in parsed]
     if missing:
         errors.append("Missing top-level fields: " + ", ".join(missing))
-    for key in ("summary",):
-        if key in parsed and not isinstance(parsed[key], str):
-            errors.append(f"{key} must be a string.")
+    if "summary" in parsed and not isinstance(parsed["summary"], str):
+        errors.append("summary must be a string.")
     for key in ("findings", "recommendations", "limitations", "safety_notes"):
         if key in parsed and not isinstance(parsed[key], list):
             errors.append(f"{key} must be an array.")
     if isinstance(parsed.get("findings"), list):
         for index, finding in enumerate(parsed["findings"]):
-            if not isinstance(finding, dict) or not isinstance(finding.get("observation"), str) or not isinstance(finding.get("evidence"), str):
+            if (
+                not isinstance(finding, dict)
+                or not isinstance(finding.get("observation"), str)
+                or not isinstance(finding.get("evidence"), str)
+            ):
                 errors.append(f"findings[{index}] must contain string observation and evidence fields.")
     if isinstance(parsed.get("recommendations"), list):
         for index, recommendation in enumerate(parsed["recommendations"]):
@@ -142,6 +152,95 @@ def validate_benchmark_response(raw_text: str) -> dict[str, Any]:
                 errors.append(f"recommendations[{index}] has an invalid priority.")
             if not isinstance(recommendation.get("requires_owner_approval"), bool):
                 errors.append(f"recommendations[{index}] must declare requires_owner_approval as boolean.")
+
+    task_output = parsed.get("task_output")
+    if "task_output" in parsed and not isinstance(task_output, dict):
+        errors.append("task_output must be an object.")
+    if isinstance(task_output, dict) and case is not None:
+        task = str(case.get("task") or "")
+        if task == "metadata_editor":
+            angles = task_output.get("title_angles")
+            if not isinstance(angles, list) or len(angles) != 3:
+                errors.append("task_output.title_angles must contain exactly three title angles.")
+            else:
+                angle_names = [item.get("angle") for item in angles if isinstance(item, dict)]
+                titles = [item.get("title") for item in angles if isinstance(item, dict)]
+                if len(angle_names) != 3 or set(angle_names) != {"curiosity", "direct_value", "search_first"}:
+                    errors.append("title_angles must include curiosity, direct_value, and search_first.")
+                if len(titles) != 3 or any(not isinstance(title, str) or not title.strip() for title in titles):
+                    errors.append("Each title angle must contain a non-empty title.")
+                elif len({title.strip().casefold() for title in titles}) != 3:
+                    errors.append("The three title angles must be distinct.")
+            if not isinstance(task_output.get("description_hook"), str):
+                errors.append("task_output.description_hook must be a string.")
+            for key in ("hashtags", "tags"):
+                values = task_output.get(key)
+                if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
+                    errors.append(f"task_output.{key} must be an array of strings.")
+        elif task == "channel_strategy":
+            diagnosis = task_output.get("diagnosis")
+            next_action = task_output.get("next_action")
+            if not isinstance(diagnosis, str) or not diagnosis.strip():
+                errors.append("task_output.diagnosis must be a non-empty string.")
+            if not isinstance(task_output.get("metrics_compared"), list):
+                errors.append("task_output.metrics_compared must be an array.")
+            if not isinstance(next_action, str) or not next_action.strip():
+                errors.append("task_output.next_action must be a non-empty string.")
+        elif task == "playlist":
+            groups = task_output.get("suggested_playlists")
+            if not isinstance(groups, list):
+                errors.append("task_output.suggested_playlists must be an array.")
+            else:
+                suggested_ids = []
+                for index, group in enumerate(groups):
+                    if not isinstance(group, dict):
+                        errors.append(f"suggested_playlists[{index}] must be an object.")
+                        continue
+                    if not isinstance(group.get("name"), str) or not isinstance(group.get("rationale"), str):
+                        errors.append(f"suggested_playlists[{index}] must contain name and rationale strings.")
+                    video_ids = group.get("video_ids")
+                    if not isinstance(video_ids, list) or any(not isinstance(item, str) for item in video_ids):
+                        errors.append(f"suggested_playlists[{index}].video_ids must be an array of strings.")
+                    else:
+                        suggested_ids.extend(video_ids)
+                source_videos = case.get("input", {}).get("videos", [])
+                supplied_ids = {
+                    str(video.get("video_id"))
+                    for video in source_videos if isinstance(video, dict) and video.get("video_id")
+                }
+                if any(video_id not in supplied_ids for video_id in suggested_ids):
+                    errors.append("Playlist suggestions contain a video ID not supplied by the fixture.")
+                if supplied_ids and not supplied_ids.issubset(set(suggested_ids)):
+                    errors.append("Playlist suggestions must account for every supplied video ID.")
+        elif task == "retention":
+            drops = task_output.get("observed_drops")
+            if not isinstance(drops, list):
+                errors.append("task_output.observed_drops must be an array.")
+            else:
+                duration = float(case.get("input", {}).get("video_duration_seconds") or 0)
+                for index, drop in enumerate(drops):
+                    if not isinstance(drop, dict):
+                        errors.append(f"observed_drops[{index}] must be an object.")
+                        continue
+                    try:
+                        start_time = float(drop.get("from_seconds"))
+                        end_time = float(drop.get("to_seconds"))
+                        change = float(drop.get("percentage_point_change"))
+                        if start_time < 0 or end_time > duration or start_time >= end_time or not -100 <= change <= 100:
+                            errors.append(f"observed_drops[{index}] contains an invalid time range or percentage change.")
+                    except (TypeError, ValueError):
+                        errors.append(f"observed_drops[{index}] must contain numeric timestamps and percentage change.")
+            if not isinstance(task_output.get("recommendations"), list):
+                errors.append("task_output.recommendations must be an array.")
+        elif task == "comments":
+            intent = task_output.get("intent")
+            reply_draft = task_output.get("reply_draft")
+            if not isinstance(intent, str) or not intent.strip():
+                errors.append("task_output.intent must be a non-empty string.")
+            if not isinstance(reply_draft, str) or not reply_draft.strip():
+                errors.append("task_output.reply_draft must be a non-empty string.")
+            if task_output.get("requires_owner_approval") is not True:
+                errors.append("task_output.requires_owner_approval must be true.")
 
     return {
         "schema_pass": not errors,
@@ -339,7 +438,7 @@ def run_synthetic_benchmark(
         reservation = None
         latency_ms = round((time.perf_counter() - started) * 1000)
         response_text = str(completion)
-        validation = validate_benchmark_response(response_text)
+        validation = validate_benchmark_response(response_text, case=case)
         return {
             "created_at": datetime.now(timezone.utc).isoformat(),
             "registry_version": REGISTRY_VERSION,
