@@ -113,7 +113,7 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     ]
     if invalid_openrouter_models:
         raise ValueError(
-            "OpenRouter accepts only exact, verified-free model IDs that support this task and response format."
+            "OpenRouter accepts only exact, code-allowlisted free model IDs that support this task and response format."
         )
     openrouter_available = bool(openrouter_enabled and openrouter_private_data_approved and openrouter_key)
     if provider == "openrouter" and not openrouter_available:
