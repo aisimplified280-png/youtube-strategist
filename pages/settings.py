@@ -192,9 +192,14 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                             continue
                         usage = budget.get_usage(provider_key, api_key)
                         if usage is None:
+                            migration_name = (
+                                "20261204120000_add_openrouter_to_ai_usage_ledger.sql"
+                                if provider_key == "openrouter"
+                                else "20261203090000_ai_usage_budget_ledger.sql"
+                            )
                             st.caption(
-                                "Usage ledger not available yet. Apply migration "
-                                "`20261203090000_ai_usage_budget_ledger.sql` after merging the AI routing update."
+                                f"Usage ledger not available yet. Apply migration `{migration_name}` "
+                                "after merging the AI routing update."
                             )
                             continue
                         st.metric(
