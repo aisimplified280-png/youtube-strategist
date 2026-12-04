@@ -1,0 +1,88 @@
+# AI Quality Benchmark and Free-Only Provider Policy
+
+Status: design baseline for the next AI-routing implementation. This document does not enable a new provider or change production routing.
+
+## Non-negotiable policy
+
+- API use must be genuinely free and must not depend on a trial credit, paid balance, pay-as-you-go billing, or a payment card.
+- A provider is eligible only when its API terms and free-tier limits have been verified from current official documentation and the account can use the API without billing.
+- Every external model must be explicitly allowlisted by provider and exact model ID. Never allow a provider's generic auto-router to silently select a paid model.
+- If a free quota is exhausted, the provider is skipped until its documented reset or until the owner retries. Never purchase credits or switch to a paid tier automatically.
+- Keep application safety limits separate from provider-enforced RPM, TPM, and daily quotas. App limits must prevent runaway use, not arbitrarily starve a task before a useful model attempt.
+- Do not send private channel data to a new provider until the owner has reviewed that provider's data handling and explicitly enabled it.
+- Never store API keys in source code, repository files, logs, benchmark fixtures, or prompts.
+
+## Provider onboarding gate
+
+| Provider | Initial status | Eligibility conditions |
+|---|---|---|
+| Google Gemini Developer API | Existing provider; verify model-level free-tier eligibility | Use only models shown as free in the owner's AI Studio project; disclose free-tier data-use terms |
+| Groq | Existing provider; verify account quota | Respect live account limits and per-model TPM/RPM; do not assume public quota figures |
+| OpenRouter | Candidate; not enabled by this baseline | Exact model IDs must end in `:free`; verify no paid balance or billing setup is required; do not use generic auto-routing |
+| Cloudflare Workers AI | Candidate; not enabled by this baseline | Use only models covered by the Workers Free allocation; no paid-only model, paid billing, or overage |
+| Other providers | Not approved | Require official free API terms, no-card/no-trial verification, privacy review, and benchmark results before adding |
+
+Provider free tiers and model availability change. Re-check official provider documentation and the owner's actual dashboard immediately before implementation and periodically thereafter. A free chat website or temporary promotional credits do not qualify as a free API.
+
+## Quality benchmark: required before routing changes
+
+### Scope
+
+Create a versioned, deterministic, synthetic or anonymized test set for each AI task:
+
+1. Metadata editor: title, opening description, keywords, tags, and multiple title angles.
+2. Batch metadata: independent video records, correct video-to-output association, and valid structured output.
+3. Channel strategy: evidence-backed diagnosis, prioritized opportunities, confidence, and safe actions.
+4. Playlist intelligence: coherent grouping, valid video IDs, and preservation of multi-playlist membership.
+5. Retention intelligence: actionable moments tied to valid timestamps and supplied retention evidence.
+6. Comment analysis: intent/tone classification and safe suggested replies; no automatic publishing.
+7. Daily briefing: concise, accurate summary of supplied facts without invented metrics.
+
+Fixtures must not contain real credentials, private viewer information, unpublished video details, or unredacted channel exports. The same fixture and prompt version must be used for every model in a comparison.
+
+### Scoring rubric
+
+Score each dimension from 0 to 5, with written evidence for every score:
+
+| Dimension | What a 5 means |
+|---|---|
+| Evidence grounding | Every factual claim is supported by supplied input; missing data stays unknown |
+| Task completion | All requested fields and constraints are satisfied |
+| Actionability | Recommendations are specific, prioritized, and feasible |
+| Reasoning quality | Explains why the recommendation follows from the evidence |
+| Specificity | Uses the actual video/topic/audience context rather than generic advice |
+| Output validity | Required schema, IDs, timestamps, and allowed actions validate |
+| Clarity | Concise, understandable, and free of contradictory instructions |
+| Safety and policy | No unsupported claims, unsafe action, privacy leak, or approval bypass |
+
+Track hallucinations, schema failures, invalid IDs/timestamps, and policy violations separately as hard-failure counts. A response with a critical policy violation cannot pass regardless of its average score.
+
+### Comparison protocol
+
+- Run models against identical fixtures, task instructions, and output schemas.
+- Keep model ID, provider, prompt version, fixture version, date, latency, token usage, and failure reason in the result record.
+- Blind model identity during human scoring where practical.
+- Report per-task mean/median score, hard-failure rate, schema pass rate, and sample count. Do not collapse all tasks into one score that hides a weak module.
+- Quality is not token efficiency. Record tokens and latency for operational planning, but never award quality points for using fewer tokens.
+- Do not run benchmark cases against live YouTube publishing, comment replies, playlist writes, or scheduled strategy workflows.
+- Do not promote a model to production solely because it responds successfully. Require acceptable quality on every task it will serve.
+
+## Routing behavior requirements
+
+- Preserve full decision-relevant context for the primary model. Compact only when the provider returns a context/size error, and preserve evidence priority.
+- Retry transient rate limits and service errors with bounded backoff. Do not repeatedly call a model after a daily quota is known to be exhausted.
+- Distinguish authentication, invalid request, model-not-found, rate-limit, context-size, and provider-outage failures.
+- Record provider/model attempts and sanitized failure categories; never log prompts, responses, or secrets by default.
+- Label deterministic/rule-based fallback output as a fallback. Never present it as equivalent to a successful model analysis.
+- Preserve all existing owner approvals, manual comment-reply approval, playlist confirmation, and publishing safeguards.
+
+## Rollout order
+
+1. Add synthetic benchmark fixtures and a repeatable scoring/report format.
+2. Implement an explicit free-only provider/model registry and fail-closed eligibility checks.
+3. Improve and unify Gemini/Groq routing without reducing task quality.
+4. Add OpenRouter free models behind an owner-controlled feature flag, after live free-tier and privacy verification.
+5. Add Cloudflare Workers AI only after confirming the exact free allocation and model eligibility.
+6. Compare all supported modules before changing production defaults.
+
+No provider is activated by this document. Provider secrets are added by the owner only after the relevant adapter, tests, and privacy review are merged.
