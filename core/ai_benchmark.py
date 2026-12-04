@@ -1,8 +1,8 @@
-"""Privacy-safe prompt preparation and scoring helpers for synthetic model benchmarks.
+"""Privacy-safe helpers and owner-triggered runner for synthetic model benchmarks.
 
-This module does not call external APIs. It prepares identical task fixtures and
-validates the response envelope; subjective quality and hard-failure review remain
-human-scored until the app has an owner-controlled live benchmark workflow.
+Prompt preparation, schema validation and scoring are offline. Provider requests
+occur only when the explicit live benchmark function is invoked with a committed
+synthetic fixture and an active shared usage ledger. Human quality review is required.
 """
 from __future__ import annotations
 
