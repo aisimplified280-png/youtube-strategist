@@ -361,20 +361,31 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
         try:
             ai_profile = resolve_ai_profile(secrets, task="metadata_editor")
-            selected_provider = ai_profile["provider"]
-            selected_model = {
-                "gemini": ai_profile["gemini_model"],
-                "groq": ai_profile["groq_model"],
-                "openrouter": ai_profile["openrouter_model"],
-            }[selected_provider]
-            selected_key = {
+            configured_provider = ai_profile["provider"]
+            provider_keys = {
                 "gemini": ai_profile["gemini_key"],
                 "groq": ai_profile["groq_key"],
                 "openrouter": ai_profile["openrouter_key"],
-            }[selected_provider]
-            st.markdown(f"**Selected provider: {selected_provider.title()}**")
-            st.markdown(f"Status: {'✅ Configured' if selected_key else '⚠️ Missing API key'}")
-            st.caption(f"Model: `{selected_model}`")
+            }
+            ranked_order = list(ai_profile.get("model_order") or [])
+            if ranked_order:
+                first_provider, first_model = ranked_order[0]
+            else:
+                first_provider = configured_provider
+                first_model = {
+                    "gemini": ai_profile["gemini_model"],
+                    "groq": ai_profile["groq_model"],
+                    "openrouter": ai_profile["openrouter_model"],
+                }[configured_provider]
+            selected_key = provider_keys.get(first_provider, "")
+            st.markdown("**Routing mode: task capability-ranked model order**")
+            st.markdown(f"**First eligible model: {first_provider.title()} · `{first_model}`**")
+            st.caption(f"Provider key: {'✅ Configured' if selected_key else '⚠️ Missing API key'}")
+            if ranked_order:
+                st.caption(
+                    "Next eligible candidates: "
+                    + " → ".join(f"{provider}:{model}" for provider, model in ranked_order[1:7])
+                )
             if selected_provider == "openrouter":
                 st.caption("OpenRouter is restricted to the code-allowlisted :free model IDs. Paid model IDs and auto-routing are blocked.")
             if ai_profile["openrouter_key"] and not ai_profile["openrouter_private_data_approved"]:
@@ -384,12 +395,12 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                 + ("enabled by owner policy" if ai_profile["allow_model_fallbacks"] else "disabled")
             )
             st.caption(
-                "Cross-provider fallback: "
-                + ("enabled by owner policy" if ai_profile["allow_cross_provider_fallback"] else "disabled")
+                "Cross-provider routing: "
+                + ("task-ranked across eligible providers" if ai_profile["allow_cross_provider_fallback"] else "restricted to configured provider")
             )
             st.caption(
                 "OpenRouter fallback: "
-                + ("available after the required privacy opt-in" if ai_profile["openrouter_available"] else "disabled until key, enable flag, and privacy approval are present")
+                + ("available after the required privacy opt-in" if ai_profile["openrouter_available"] else "excluded from the model order until key, enable flag, and privacy approval are present")
             )
 
             st.markdown("**Shared daily AI budget**")
@@ -420,8 +431,7 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                                 else "20261203090000_ai_usage_budget_ledger.sql"
                             )
                             st.caption(
-                                f"Usage ledger not available yet. Apply migration `{migration_name}` "
-                                "after merging the AI routing update."
+                                f"Usage ledger not available yet. Confirm migration `{migration_name}` has been applied."
                             )
                             continue
                         st.metric(
