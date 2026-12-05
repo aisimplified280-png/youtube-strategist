@@ -1332,6 +1332,10 @@ def generate_strategy_report(
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured for the channel strategist.")
     opportunities = snapshot.get("opportunities") or []
+    eligible_metadata_sources = [
+        *opportunities,
+        *(snapshot.get("unscored_short_duration_uploads") or []),
+    ]
     winners = snapshot.get("top_videos_by_subscriber_conversion") or []
     top_views = snapshot.get("top_videos_by_views") or []
     daily_trend = snapshot.get("daily_trend") or []
@@ -1518,7 +1522,7 @@ def generate_strategy_report(
             continue
 
         try:
-            report = _normalize_strategy_report(streamed_text, opportunities)
+            report = _normalize_strategy_report(streamed_text, eligible_metadata_sources)
             if progress_callback:
                 progress_callback({
                     "provider": "gemini",
@@ -1697,7 +1701,7 @@ def generate_strategy_report(
             continue
 
         try:
-            report = _normalize_strategy_report(streamed_text, opportunities)
+            report = _normalize_strategy_report(streamed_text, eligible_metadata_sources)
             if progress_callback:
                 progress_callback({
                     "provider": "groq",
