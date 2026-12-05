@@ -756,6 +756,7 @@ def _process_candidate(
                 and not str(model_name or "").lower().startswith("groq:")
             ),
             strategist_provider=str(model_name or "").split(":", 1)[0].lower() or "gemini",
+            allow_cross_provider_fallback=allow_cross_provider_fallback,
         )
         if gatekeeper_result.get("decision") == "PASS":
             candidate_decision["decision"] = "auto_publish"
