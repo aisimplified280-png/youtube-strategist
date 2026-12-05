@@ -67,7 +67,7 @@ TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
     "batch_parser": {
         "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
         "groq": ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
-        "openrouter": ("liquid/lfm-3-1.7b:free", "google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free"),
+        "openrouter": ("google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free", "liquid/lfm-3-1.7b:free"),
     },
     "metadata_editor": {
         "gemini": ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.5-flash"),
@@ -82,7 +82,7 @@ TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
     "comments": {
         "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
         "groq": ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
-        "openrouter": ("google/gemma-4-26b-a4b-it:free", "liquid/lfm-3-1.7b:free", "baidu/ernie-5.5-flash-preview:free"),
+        "openrouter": ("google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free", "liquid/lfm-3-1.7b:free"),
     },
     "daily_briefing": {
         "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"),
