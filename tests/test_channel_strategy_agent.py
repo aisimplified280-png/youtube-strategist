@@ -329,6 +329,75 @@ class GeminiGroqFallbackTests(unittest.TestCase):
             "metadata_candidates": [],
         }
 
+    def test_ranked_route_does_not_apply_the_legacy_groq_2500_token_prompt_cap(self):
+        videos = [
+            {
+                "video_id": f"video_{index}",
+                "title": f"AI tutorial {index}",
+                "views": 10000 - index * 100,
+                "average_view_percentage": 42.5,
+                "subscribers_gained": 12 - index,
+                "opportunity_score": 100 - index,
+                "reasons": ["CTR below same-format peers", "Subscriber conversion opportunity"],
+                "current_metadata": {
+                    "title": f"AI tutorial {index}",
+                    "description": f"Source description {index}. " * 160,
+                    "tags": [f"tag-{tag}" for tag in range(25)],
+                },
+            }
+            for index in range(25)
+        ]
+        snapshot = {
+            "cadence": "daily",
+            "benchmarks": {"median_ctr_percent": 4.0, "median_average_view_percentage": 40.0},
+            "metrics_period": {"current_start": "2026-10-01", "current_end": "2026-10-28"},
+            "catalogue": {"uploads_found": 311, "videos_with_analytics": 114},
+            "channel_metrics": {"views": 12000, "subscribersGained": 30},
+            "previous_channel_metrics": {"views": 10000, "subscribersGained": 24},
+            "period_deltas_percent": {"views": 20.0},
+            "traffic_sources": [{"source": "YT_SEARCH", "views": 200}] * 20,
+            "daily_trend": [{"day": f"day-{i}", "views": i} for i in range(90)],
+            "channel_intelligence": {
+                "timing_by_weekday": [{"weekday": "Monday", "views": i} for i in range(60)],
+                "title_features": {"long_values": ["data"] * 60},
+            },
+            "top_videos_by_views": videos[:10],
+            "top_videos_by_subscriber_conversion": videos[:10],
+            "opportunities": videos,
+            "unscored_short_duration_uploads": videos,
+        }
+        captured = {}
+
+        class FakeRankedRouter:
+            def __init__(self, config, task):
+                self.task = task
+
+            def generate(self, prompt, *, response_validator=None, progress_callback=None):
+                captured["prompt"] = prompt
+                raw_text = json.dumps(self_report)
+                if response_validator:
+                    response_validator(raw_text)
+                return raw_text, "Groq", DEFAULT_GROQ_STRATEGY_MODEL
+
+        self_report = self.report
+        with patch("core.llm.LLMRouter", FakeRankedRouter):
+            result, model_used = strategy_agent.generate_strategy_report(
+                snapshot,
+                "gemini-key",
+                groq_api_key="groq-key",
+                model_order=[
+                    ("groq", DEFAULT_GROQ_STRATEGY_MODEL),
+                    ("gemini", DEFAULT_STRATEGY_MODEL),
+                ],
+            )
+
+        prompt_tokens = strategy_agent._estimate_strategy_input_tokens(captured["prompt"])
+        self.assertGreater(prompt_tokens, 2500)
+        self.assertLessEqual(prompt_tokens, 5600)
+        self.assertIn("Return JSON with exactly these top-level keys", captured["prompt"])
+        self.assertEqual(model_used, f"groq:{DEFAULT_GROQ_STRATEGY_MODEL}")
+        self.assertEqual(result["executive_summary"], self.report["executive_summary"])
+
     def test_gemini_models_are_attempted_in_the_configured_order_before_groq(self):
         responses = [
             self._gemini_http_error(404),
