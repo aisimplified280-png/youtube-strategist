@@ -399,8 +399,20 @@ def generate_retention_insights(
         "RETENTION DATA:\n" + json.dumps(prompt_payload, ensure_ascii=False)
     )
     router = LLMRouter(secrets or {}, task="retention")
-    raw, provider, model = router.generate(prompt)
-    result = validate_retention_insights(_extract_json(raw), retention, transcript)
+    validated_result: dict[str, Any] = {}
+
+    def validate_retention_response(raw_text: str):
+        parsed_result = validate_retention_insights(
+            _extract_json(raw_text), retention, transcript
+        )
+        validated_result.clear()
+        validated_result.update(parsed_result)
+        return parsed_result
+
+    raw, provider, model = router.generate(
+        prompt, response_validator=validate_retention_response
+    )
+    result = validated_result or validate_retention_response(raw)
     result["provider"] = provider
     result["model"] = model
     return result
