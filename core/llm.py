@@ -760,21 +760,28 @@ class LLMRouter:
         )
 
     def generate_structured_proposal(self, prompt: str) -> Tuple[Dict[str, Any], str, str]:
-        """Generate metadata JSON and allow one budgeted repair attempt."""
-        raw_text, provider, model = self.generate(prompt)
-        parsed = parse_proposal_json(raw_text)
+        """Generate metadata JSON, advancing the model chain on invalid structure."""
+        validated_payload: Dict[str, Any] = {}
 
-        if not parsed:
-            repair_prompt = f"{prompt}\n\n{REPAIR_PROMPT}\nRaw output to repair:\n{raw_text[:2000]}"
-            raw_text, provider, model = self.generate(repair_prompt)
+        def validate_proposal_response(raw_text: str):
             parsed = parse_proposal_json(raw_text)
+            if not parsed:
+                raise ValueError("The response did not contain valid metadata fields and a non-empty title.")
+            validated_payload.clear()
+            validated_payload.update(parsed)
+            return parsed
 
+        raw_text, provider, model = self.generate(
+            prompt, response_validator=validate_proposal_response
+        )
+        parsed = validated_payload or parse_proposal_json(raw_text)
         if not parsed:
+            # Retain the final fail-closed check for compatibility with adapters/mocks
+            # that may not execute the response_validator callback.
             raise LLMError(
                 "AI returned unstructured output that could not be parsed into valid metadata fields. "
                 "Please refine your instruction in chat.",
                 provider=provider,
                 recoverable=True,
             )
-
         return parsed, provider, model
