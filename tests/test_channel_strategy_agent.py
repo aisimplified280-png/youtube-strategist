@@ -231,7 +231,7 @@ class GeminiStructuredResponseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "before a final STOP"):
             strategy_agent._consume_gemini_stream(response)
 
-    def test_strategy_generation_retries_read_timeouts_three_times(self):
+    def test_strategy_generation_retries_read_timeouts_once_to_limit_budget_waste(self):
         report = {
             "executive_summary": "ok",
             "patterns": [],
@@ -257,7 +257,6 @@ class GeminiStructuredResponseTests(unittest.TestCase):
                 strategy_agent.requests, "post",
                 side_effect=[
                     requests.ReadTimeout("first timeout"),
-                    requests.ReadTimeout("second timeout"),
                     response,
                 ],
             ) as post,
@@ -269,13 +268,17 @@ class GeminiStructuredResponseTests(unittest.TestCase):
 
         self.assertEqual(result["executive_summary"], "ok")
         self.assertEqual(used_model, "gemini-3.8-flash")
-        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_count, 2)
         self.assertEqual(
             [call.kwargs["timeout"] for call in post.call_args_list],
-            [(15, 150), (15, 150), (15, 150)],
+            [(15, 150), (15, 150)],
         )
         self.assertTrue(all(call.kwargs["stream"] for call in post.call_args_list))
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1])
+        self.assertEqual(
+            post.call_args_list[0].kwargs["json"]["generationConfig"]["maxOutputTokens"],
+            2200,
+        )
 
 
 class GeminiGroqFallbackTests(unittest.TestCase):
@@ -360,7 +363,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
 
         groq_payload = post.call_args_list[len(expected_gemini_order)].kwargs["json"]
         self.assertEqual(groq_payload["model"], DEFAULT_GROQ_STRATEGY_MODEL)
-        self.assertEqual(groq_payload["reasoning_effort"], "medium")
+        self.assertEqual(groq_payload["reasoning_effort"], "low")
         self.assertFalse(groq_payload["include_reasoning"])
         self.assertEqual(groq_payload["response_format"], {"type": "json_object"})
         self.assertTrue(groq_payload["stream"])
@@ -428,7 +431,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         budget = Mock()
         budget.reserve.side_effect = [
             AIUsageBudgetError("Gemini daily token budget reached"),
-            {"provider": "groq", "reserved_tokens": 8000},
+            {"provider": "groq", "reserved_tokens": 4500},
         ]
         with (
             patch.object(strategy_agent, "_strategy_usage_budget", return_value=budget),
@@ -444,9 +447,9 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         groq_prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
         reserved_prompt = budget.reserve.call_args_list[1].args[2]
         self.assertEqual(groq_prompt, reserved_prompt)
-        self.assertEqual(budget.reserve.call_args_list[1].args[3], 3500)
-        self.assertEqual(post.call_args.kwargs["json"]["max_completion_tokens"], 3500)
-        self.assertLessEqual(len(groq_prompt), 16000)
+        self.assertEqual(budget.reserve.call_args_list[1].args[3], 2000)
+        self.assertEqual(post.call_args.kwargs["json"]["max_completion_tokens"], 2000)
+        self.assertLessEqual(strategy_agent._estimate_strategy_input_tokens(groq_prompt), 2500)
         self.assertNotIn("Source description 0. " * 30, groq_prompt)
         self.assertIn('"video_id":"video_0"', groq_prompt)
         self.assertIn('"video_id":"video_3"', groq_prompt)
@@ -504,6 +507,69 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         self.assertEqual(text, '{"executive_summary":"ok"}')
         self.assertEqual(metadata["finish_reason"], "stop")
         self.assertTrue(all(event.get("provider") == "groq" for event in progress))
+
+
+    def test_gemini_and_groq_strategy_prompts_are_bounded_independently(self):
+        videos = [
+            {
+                "video_id": f"video_{index}",
+                "title": f"AI tutorial {index}",
+                "url": f"https://youtube.com/watch?v=video_{index}",
+                "views": 10000 - index * 100,
+                "average_view_percentage": 42.5,
+                "subscribers_gained": 12 - index,
+                "opportunity_score": 100 - index,
+                "reasons": ["CTR below same-format peers", "Subscriber conversion opportunity"],
+                "current_metadata": {
+                    "title": f"AI tutorial {index}",
+                    "description": f"Source description {index}. " * 160,
+                    "tags": [f"tag-{tag}" for tag in range(25)],
+                },
+            }
+            for index in range(25)
+        ]
+        snapshot = {
+            "cadence": "daily",
+            "benchmarks": {"median_ctr_percent": 4.0, "median_average_view_percentage": 40.0},
+            "metrics_period": {"current_start": "2026-10-01", "current_end": "2026-10-28"},
+            "catalogue": {"uploads_found": 311, "videos_with_analytics": 114},
+            "channel_metrics": {"views": 12000, "subscribersGained": 30},
+            "previous_channel_metrics": {"views": 10000, "subscribersGained": 24},
+            "period_deltas_percent": {"views": 20.0},
+            "traffic_sources": [{"source": "YT_SEARCH", "views": 200}] * 20,
+            "daily_trend": [{"day": f"day-{i}", "views": i} for i in range(90)],
+            "channel_intelligence": {
+                "timing_by_weekday": [{"weekday": "Monday", "views": i} for i in range(60)],
+                "title_features": {"long_values": ["data"] * 60},
+            },
+            "top_videos_by_views": videos[:10],
+            "top_videos_by_subscriber_conversion": videos[:10],
+            "opportunities": videos,
+            "unscored_short_duration_uploads": videos,
+        }
+
+        gemini_prompt = strategy_agent._build_compact_strategy_prompt(
+            snapshot,
+            cadence="daily",
+            learning_feedback="Large learning context " * 500,
+            min_confidence_auto_publish=0.75,
+            provider="gemini",
+        )
+        groq_prompt = strategy_agent._build_groq_fallback_prompt(
+            gemini_prompt,
+            snapshot,
+            min_confidence_auto_publish=0.75,
+            learning_feedback="Large learning context " * 500,
+        )
+
+        self.assertLessEqual(strategy_agent._estimate_strategy_input_tokens(gemini_prompt), 5600)
+        self.assertLessEqual(strategy_agent._estimate_strategy_input_tokens(groq_prompt), 2500)
+        self.assertLess(len(groq_prompt), len(gemini_prompt))
+        self.assertIn("factual_evidence", gemini_prompt)
+        self.assertIn("factual_evidence", groq_prompt)
+        self.assertIn("metadata-quality", gemini_prompt)
+        self.assertIn("video_0", groq_prompt)
+        self.assertIn("current_metadata", groq_prompt)
 
 
 
