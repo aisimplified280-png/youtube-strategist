@@ -89,7 +89,7 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
             }, task="metadata_editor")
 
     @patch("core.llm.AIUsageBudget")
-    def test_openrouter_is_used_only_after_existing_gemini_failure(self, budget_class):
+    def test_openrouter_precedes_gemini_when_its_task_rank_is_higher(self, budget_class):
         budget = budget_class.return_value
         budget.enabled = True
         budget.reserve.return_value = {"provider": "openrouter", "reserved_tokens": 100}
@@ -104,16 +104,16 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
             },
         }, task="metadata_editor")
 
-        with patch(
-            "core.llm.call_gemini_api",
-            side_effect=LLMError("Gemini quota exhausted", provider="gemini", status_code=429, recoverable=True),
-        ), patch("core.llm.call_openrouter_api", return_value="OpenRouter response") as openrouter:
+        with patch("core.llm.call_gemini_api") as gemini, patch(
+            "core.llm.call_openrouter_api", return_value="OpenRouter response"
+        ) as openrouter:
             result = router.generate("synthetic benchmark prompt")
 
         self.assertEqual(result, ("OpenRouter response", "OpenRouter", FREE_MODEL))
         openrouter.assert_called_once()
+        gemini.assert_not_called()
         self.assertEqual(openrouter.call_args.args[:3], ("openrouter-key", FREE_MODEL, "synthetic benchmark prompt"))
-        self.assertEqual(budget.settle.call_count, 2)
+        self.assertEqual(budget.settle.call_count, 1)
 
     @patch("core.llm.AIUsageBudget")
     def test_openrouter_is_never_called_without_private_data_approval(self, budget_class):
