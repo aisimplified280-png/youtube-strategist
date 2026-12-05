@@ -74,7 +74,7 @@ class CoreLLMRouterTests(unittest.TestCase):
         parsed_fenced = parse_proposal_json(fenced)
         self.assertEqual(parsed_fenced["title"], "New Title")
 
-    def test_router_prefers_gemini_when_groq_credentials_exist(self):
+    def test_router_uses_top_task_ranked_gemini_model_when_groq_is_also_configured(self):
         router = LLMRouter({
             "groq": {"api_key": "g-key", "model": "g-model"},
             "gemini": {"api_key": "gem-key", "model": "gemini-3.6-flash"},
@@ -83,7 +83,7 @@ class CoreLLMRouterTests(unittest.TestCase):
              patch("core.llm.call_gemini_api", return_value='{"title": "Gemini Title", "description": "Desc", "tags": []}') as mock_gemini:
             proposal, provider, model = router.generate_structured_proposal("Optimize title")
         self.assertEqual(provider, "Gemini")
-        self.assertEqual(model, "gemini-3.6-flash")
+        self.assertEqual(model, "gemini-3.8-flash")
         self.assertEqual(proposal["title"], "Gemini Title")
         mock_gemini.assert_called_once()
         mock_groq.assert_not_called()
