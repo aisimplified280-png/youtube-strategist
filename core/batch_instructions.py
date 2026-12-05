@@ -605,6 +605,13 @@ Parsing rules:
                 "model": (routing_profile or {}).get("groq_model") or groq_model or DEFAULT_GROQ_MODEL,
                 "fallback_models": (routing_profile or {}).get("groq_fallbacks") or [],
             },
+            "openrouter": {
+                "api_key": (routing_profile or {}).get("openrouter_key") or "",
+                "enabled": (routing_profile or {}).get("openrouter_enabled", False),
+                "allow_private_data": (routing_profile or {}).get("openrouter_private_data_approved", False),
+                "model": (routing_profile or {}).get("openrouter_model") or "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": (routing_profile or {}).get("openrouter_fallbacks") or [],
+            },
         }
     else:
         runtime_config = dict(runtime_config)
@@ -617,6 +624,7 @@ Parsing rules:
         }
         runtime_config.setdefault("gemini", {})
         runtime_config.setdefault("groq", {})
+        runtime_config.setdefault("openrouter", {})
         if routing_profile:
             runtime_config["gemini"] = {
                 **dict(runtime_config.get("gemini") or {}),
@@ -629,6 +637,14 @@ Parsing rules:
                 "api_key": routing_profile.get("groq_key") or groq_key or "",
                 "model": routing_profile.get("groq_model") or groq_model or DEFAULT_GROQ_MODEL,
                 "fallback_models": routing_profile.get("groq_fallbacks") or [],
+            }
+            runtime_config["openrouter"] = {
+                **dict(runtime_config.get("openrouter") or {}),
+                "api_key": routing_profile.get("openrouter_key") or "",
+                "enabled": routing_profile.get("openrouter_enabled", False),
+                "allow_private_data": routing_profile.get("openrouter_private_data_approved", False),
+                "model": routing_profile.get("openrouter_model") or "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": routing_profile.get("openrouter_fallbacks") or [],
             }
 
     try:
@@ -799,7 +815,7 @@ def parse_batch_instructions(
     except ValueError:
         routing_profile = None
 
-    # 2. Try only the selected provider unless explicit fallback policy enables another.
+    # 2. Use the task-ranked model sequence after exact free-model and key eligibility checks.
     ai_plan = None
     has_eligible_ranked_model = bool(
         routing_profile and routing_profile.get("model_order")
