@@ -32,10 +32,10 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as gemini, patch("core.llm.call_groq_api", return_value="Groq fallback") as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq fallback", "Groq", "openai/gpt-oss-20b"))
+        self.assertEqual(result, ("Groq fallback", "Groq", "qwen/qwen3.8-27b"))
         gemini.assert_called_once()
         groq.assert_called_once()
-        self.assertEqual(groq.call_args.args[:3], ("groq-key", "openai/gpt-oss-20b", "prompt"))
+        self.assertEqual(groq.call_args.args[:3], ("groq-key", "qwen/qwen3.8-27b", "prompt"))
 
     @patch("core.llm.AIUsageBudget")
     def test_cross_provider_chain_follows_interleaved_task_model_order(self, budget_class):
@@ -45,7 +45,12 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         budget.enabled = True
         budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
         router = LLMRouter({
-            "ai": {"provider": "gemini", "allow_model_fallbacks": True, "allow_cross_provider_fallback": True},
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+                "tasks": {"channel_strategy": {"generation": {"max_output_tokens": 2600}}},
+            },
             "gemini": {"api_key": "gemini-key"},
             "groq": {"api_key": "groq-key"},
             "openrouter": {
@@ -90,7 +95,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt", response_validator=validate)
 
-        self.assertEqual(result, ('{"valid":true}', "Groq", "openai/gpt-oss-20b"))
+        self.assertEqual(result, ('{"valid":true}', "Groq", "qwen/qwen3.8-27b"))
         gemini.assert_called_once()
         groq.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 2)
@@ -258,7 +263,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq under remaining budget", "Groq", "openai/gpt-oss-20b"))
+        self.assertEqual(result, ("Groq under remaining budget", "Groq", "qwen/qwen3.8-27b"))
         gemini.assert_not_called()
         groq.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 2)
