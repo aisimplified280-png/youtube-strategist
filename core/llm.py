@@ -412,7 +412,7 @@ def call_groq_api(
             pass
         raise LLMError("Groq returned an empty or invalid completion.", provider="groq", recoverable=True)
 
-    recoverable = response.status_code in {404, 408, 429, 500, 502, 503, 504}
+    recoverable = response.status_code in {404, 408, 413, 429, 500, 502, 503, 504}
     msg = f"Groq HTTP {response.status_code}: {response.text[:200]}"
     raise LLMError(msg, provider="groq", status_code=response.status_code, recoverable=recoverable)
 
