@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -233,15 +234,40 @@ CANDIDATE:
 
     try:
         router = LLMRouter(runtime_config, task="metadata_gatekeeper")
-        raw, provider, model_id = router.generate(prompt)
-        verdict = _json_object(raw)
+
+        validated_verdict = {}
+
+        def validate_critic_response(raw_text: str):
+            parsed = _json_object(raw_text)
+            decision_value = str(parsed.get("decision") or "").strip().upper()
+            if decision_value not in {"PASS", "HUMAN_REVIEW", "REJECT"}:
+                raise ValueError("Gatekeeper decision must be PASS, HUMAN_REVIEW, or REJECT.")
+            try:
+                score = float(parsed.get("confidence"))
+            except (TypeError, ValueError) as error:
+                raise ValueError("Gatekeeper confidence must be a number from 0 to 1.") from error
+            if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+                raise ValueError("Gatekeeper confidence must be a finite number from 0 to 1.")
+            if not isinstance(parsed.get("human_judgment_required"), bool):
+                raise ValueError("Gatekeeper human_judgment_required must be boolean.")
+            if not isinstance(parsed.get("factual_support"), bool):
+                raise ValueError("Gatekeeper factual_support must be boolean.")
+            reasons_value = parsed.get("reasons")
+            if not isinstance(reasons_value, list) or any(not isinstance(item, str) for item in reasons_value):
+                raise ValueError("Gatekeeper reasons must be an array of strings.")
+            validated_verdict.clear()
+            validated_verdict.update(parsed)
+            return parsed
+
+        raw, provider, model_id = router.generate(
+            prompt, response_validator=validate_critic_response
+        )
+        verdict = validated_verdict or validate_critic_response(raw)
         decision = str(verdict.get("decision") or "").strip().upper()
         confidence = float(verdict.get("confidence"))
         human_judgment = verdict.get("human_judgment_required")
         factual_support = verdict.get("factual_support")
         reasons = verdict.get("reasons") or []
-        if not isinstance(reasons, list):
-            raise ValueError("Gatekeeper reasons must be a list.")
         reason = "; ".join(str(item)[:240] for item in reasons[:4]) or "No explanation supplied."
         passed = (
             decision == "PASS"
