@@ -1,4 +1,4 @@
-"""Main application shell for AI Simplified Lab — YouTube Metadata Copilot.
+"""Main application shell for AI Simplified Lab — YouTube Strategist.
 
 Single chat assistant for optimizing existing YouTube videos and Shorts:
 1. Pastes YouTube link / ID -> automatically loads video details, real metrics, and transcript.
@@ -8,7 +8,6 @@ Single chat assistant for optimizing existing YouTube videos and Shorts:
 """
 
 import json
-import time
 import streamlit as st
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -20,9 +19,9 @@ from ui.theme import inject_theme
 import oauth_token_store
 import dashboard_security
 from core.persistent_store import SupabasePersistentStore
-from strategist_chat import render_copilot_chat
 from ui.strategy_activity import render_strategy_activity
 from ui.metadata_editor import render_metadata_editor
+from ui.batch_metadata import render_batch_metadata
 from ui.comments_inbox import render_comments_inbox
 from ui.creator_overview import render_creator_overview
 from ui.playlist_intelligence import render_playlist_intelligence
@@ -105,9 +104,9 @@ def render_app():
             <div style="text-align: center; max-width: 650px; margin: 40px auto;">
                 <div style="display: inline-block; background: #FF1E44; color: white; width: 44px; height: 44px; border-radius: 12px; font-size: 22px; font-weight: 900; line-height: 44px; margin-bottom: 16px;">▶</div>
                 <h1 style="font-size: 2.2rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 8px;">AI Simplified Lab</h1>
-                <div style="font-size: 1.15rem; font-weight: 600; color: #E2E8F0; margin-bottom: 12px;">YouTube Metadata Copilot</div>
+                <div style="font-size: 1.15rem; font-weight: 600; color: #E2E8F0; margin-bottom: 12px;">YouTube Strategist</div>
                 <p style="color: #94A3B8; font-size: 1.05rem; line-height: 1.6; margin-bottom: 24px;">
-                    A conversational YouTube metadata optimization assistant for the owner's existing YouTube videos and Shorts.
+                    An owner-only YouTube publishing and optimization workspace for the owner's existing YouTube videos and Shorts.
                     Paste any video or Short link to review content, formulate 3 distinct title angles, refine mobile descriptions, and apply approved metadata directly.
                 </p>
             </div>
@@ -117,7 +116,7 @@ def render_app():
 
         with st.container(border=True):
             st.markdown("### Channel Owner Sign-in")
-            st.caption("Sign in with your configured Google Account to access channel telemetry and metadata co-pilot.")
+            st.caption("Sign in with your configured Google Account to access your channel workspace.")
             if error_msg:
                 st.error(error_msg)
 
@@ -126,6 +125,25 @@ def render_app():
             except Exception:
                 st.caption("Streamlit auth provider not configured in local environment.")
         return
+
+    # Drop every old chat-only browser-session value on every authenticated rerun.
+    # This is independent of Supabase availability; no chat UI exists in this workspace.
+    for legacy_key in (
+        "strategist_chat_history", "_copilot_conversation_id",
+        "_copilot_history_loaded", "_copilot_conversations_cache",
+        "_copilot_persistence_warning", "_copilot_active_job_id",
+        "strategist_target_reference", "strategist_chat_proposal",
+        "strategist_chat_digest", "strategist_chat_revision_pending",
+        "strategist_chat_revision_error", "copilot_proposal",
+        "copilot_approval_digest", "strategist_pending_instruction",
+        "copilot_initial_optimization", "copilot_channel_opportunities",
+        "batch_metadata_review", "batch_metadata_payload",
+        "batch_metadata_file_name", "batch_text_instructions_input",
+        "batch_text_input_area", "batch_metadata_uploader",
+        "batch_selected_video_ids", "batch_review_index",
+        "batch_flow_step", "show_batch_metadata", "copilot_chat_input",
+    ):
+        st.session_state.pop(legacy_key, None)
 
     # One-time owner-record migration; do not repeat database work on every Streamlit rerun.
     migration_key = f"_legacy_owner_claimed_{subject}"
@@ -161,9 +179,9 @@ def render_app():
     # Workspace navigation is persistent and lives above recent conversations.
     # Render only the selected workspace so unrelated API calls and UI components stay idle.
     workspace_options = [
-        "Metadata Copilot",
-        "Overview",
         "Metadata Editor",
+        "Overview",
+        "Batch Metadata",
         "Comments Inbox",
         "Channel Strategist",
         "Playlist Intelligence",
@@ -172,6 +190,8 @@ def render_app():
     ]
     with st.sidebar:
         st.markdown("### Workspace")
+        if st.session_state.get("active_workspace") not in workspace_options:
+            st.session_state["active_workspace"] = workspace_options[0]
         active_workspace = st.radio(
             "Choose workspace",
             options=workspace_options,
@@ -212,6 +232,19 @@ def render_app():
         st.session_state.pop("_copilot_persistent_store", None)
         st.session_state.pop("_copilot_persistent_store_owner", None)
 
+    # Clear the previous persistent chat history once for this verified owner.
+    # Batch jobs and metadata approval/audit records are intentionally retained.
+    if persistent_store and subject:
+        purge_key = f"_legacy_copilot_history_purged_{subject}"
+        if not st.session_state.get(purge_key):
+            try:
+                persistent_store.purge_copilot_history()
+                st.session_state[purge_key] = True
+            except Exception as error:
+                st.warning(
+                    "The old chat history could not be cleared yet. Cleanup will retry; "
+                    f"{type(error).__name__}."
+                )
     if len(state_secret) >= 32:
         try:
             local_token_store = oauth_token_store.OAuthTokenStore(state_secret)
@@ -246,144 +279,6 @@ def render_app():
     if subject and token_store:
         _handle_oauth_callback(secrets, subject, token_store)
 
-    if active_workspace == "Metadata Copilot":
-        # Restore only populated conversations. Empty drafts remain active in the current
-        # session but are excluded from the persisted history list.
-        if persistent_store:
-            try:
-                now = time.monotonic()
-                cache = st.session_state.get("_copilot_conversations_cache") or {}
-                if now - float(cache.get("loaded_at", 0)) >= 45:
-                    conversations = persistent_store.list_conversations(limit=15)
-                    st.session_state["_copilot_conversations_cache"] = {
-                        "loaded_at": now,
-                        "items": conversations,
-                        "has_more": len(conversations) == 15,
-                        "next_cursor": conversations[-1].get("updated_at") if conversations else None,
-                    }
-                else:
-                    conversations = cache.get("items") or []
-    
-                previous_selected_id = st.session_state.get("_copilot_conversation_id")
-                selected_id = previous_selected_id
-                conversation_by_id = {
-                    str(item["id"]): item for item in conversations if item.get("id")
-                }
-    
-                selected_conversation = None
-                if selected_id and str(selected_id) not in conversation_by_id:
-                    selected_conversation = persistent_store.get_conversation(selected_id)
-                    if selected_conversation and not selected_conversation.get("archived_at"):
-                        # Retain the active empty chat in the selector, but never add
-                        # unrelated empty drafts to the recent-history list.
-                        if selected_conversation.get("last_message_at"):
-                            conversations = [selected_conversation, *conversations]
-                        conversation_by_id[str(selected_id)] = selected_conversation
-                    else:
-                        selected_id = None
-    
-                if not selected_id:
-                    if conversations:
-                        selected_id = str(conversations[0]["id"])
-                    else:
-                        created = persistent_store.create_conversation()
-                        selected_id = str(created["id"])
-                        selected_conversation = created
-                    st.session_state["_copilot_conversation_id"] = selected_id
-                    st.session_state["_copilot_history_loaded"] = False
-                    st.session_state["strategist_chat_history"] = []
-    
-                if str(previous_selected_id or "") != str(selected_id or ""):
-                    st.session_state["_copilot_history_loaded"] = False
-                    st.session_state["strategist_chat_history"] = []
-    
-                if selected_id and not st.session_state.get("_copilot_history_loaded"):
-                    messages = persistent_store.load_messages(selected_id, limit=50)
-                    st.session_state["strategist_chat_history"] = [
-                        {"role": row["role"], "content": row["content"]} for row in messages
-                    ]
-                    st.session_state["_copilot_history_loaded"] = True
-    
-                # Keep the current empty chat selectable without listing old empty drafts.
-                if selected_id and str(selected_id) not in conversation_by_id:
-                    selected_conversation = persistent_store.get_conversation(selected_id)
-                    if selected_conversation:
-                        conversation_by_id[str(selected_id)] = selected_conversation
-    
-                if conversation_by_id:
-                    with st.sidebar:
-                        st.markdown("### Conversations")
-                        st.caption("Recent chats · empty drafts are hidden")
-                        conversation_ids = list(conversation_by_id)
-                        selected_from_sidebar = st.selectbox(
-                            "Open conversation",
-                            options=conversation_ids,
-                            index=(
-                                conversation_ids.index(str(selected_id))
-                                if str(selected_id) in conversation_ids else 0
-                            ),
-                            format_func=lambda conversation_id: (
-                                (
-                                    "New chat"
-                                    if not conversation_by_id[conversation_id].get("last_message_at")
-                                    else str(conversation_by_id[conversation_id].get("title") or "Untitled chat")[:48]
-                                )
-                                + "  ·  "
-                                + str(
-                                    conversation_by_id[conversation_id].get("updated_at")
-                                    or conversation_by_id[conversation_id].get("created_at")
-                                    or ""
-                                )[:10]
-                            ),
-                            label_visibility="collapsed",
-                            key=f"_copilot_history_selector_{selected_id}",
-                        )
-                        if selected_from_sidebar and str(selected_from_sidebar) != str(selected_id):
-                            st.session_state["_copilot_conversation_id"] = selected_from_sidebar
-                            st.session_state["_copilot_history_loaded"] = False
-                            st.session_state["strategist_chat_history"] = []
-                            for key in (
-                                "strategist_target_reference", "strategist_chat_proposal",
-                                "strategist_chat_digest", "batch_metadata_review",
-                                "batch_metadata_payload", "batch_flow_step",
-                            ):
-                                st.session_state.pop(key, None)
-                            st.rerun()
-    
-                        current_cache = st.session_state.get("_copilot_conversations_cache") or {}
-                        if current_cache.get("has_more") and st.button(
-                            "Load more chats", key="copilot_load_more_chats", use_container_width=True
-                        ):
-                            cursor = current_cache.get("next_cursor") or (
-                                conversations[-1].get("updated_at") if conversations else None
-                            )
-                            if cursor:
-                                next_page = persistent_store.list_conversations(limit=15, before=cursor)
-                                existing = {
-                                    str(item.get("id")) for item in current_cache.get("items", [])
-                                }
-                                merged = list(current_cache.get("items", [])) + [
-                                    item for item in next_page
-                                    if str(item.get("id")) not in existing
-                                ]
-                                st.session_state["_copilot_conversations_cache"] = {
-                                    "loaded_at": time.monotonic(),
-                                    "items": merged,
-                                    "has_more": len(next_page) == 15,
-                                    "next_cursor": next_page[-1].get("updated_at") if next_page else None,
-                                }
-                                st.rerun()
-                        populated_count = len([
-                            item for item in conversation_by_id.values()
-                            if item.get("last_message_at")
-                        ])
-                        st.caption(f"Showing {populated_count} saved conversations")
-            except Exception as error:
-                st.session_state["_copilot_persistence_warning"] = (
-                    "Could not load saved chat history. Your current session remains available."
-                )
-    
-        
     # Hydrate stored credentials
     yt_creds = None
     memory_creds = None
@@ -433,7 +328,7 @@ def render_app():
                 youtube = cache["youtube"]
                 analytics = (
                     cache.get("analytics")
-                    if active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence", "Retention Intelligence"}
+                    if active_workspace_hint in {"Metadata Editor", "Playlist Intelligence", "Retention Intelligence"}
                     else None
                 )
             else:
@@ -448,7 +343,7 @@ def render_app():
                 st.session_state["_youtube_api_client_cache"] = cache
 
             if (
-                active_workspace_hint in {"Metadata Copilot", "Playlist Intelligence", "Retention Intelligence"}
+                active_workspace_hint in {"Metadata Editor", "Playlist Intelligence", "Retention Intelligence"}
                 and analytics is None
             ):
                 try:
@@ -473,8 +368,8 @@ def render_app():
             youtube = None
             analytics = None
 
-    # Persistent chat header: New chat + one direct YouTube connection control.
-    col_brand, col_new_chat, col_youtube = st.columns([3.8, 1.2, 1.7], vertical_alignment="center")
+    # Persistent application header with one direct YouTube connection control.
+    col_brand, col_youtube = st.columns([5.0, 1.7], vertical_alignment="center")
     with col_brand:
         st.markdown(
             """
@@ -490,30 +385,6 @@ def render_app():
             unsafe_allow_html=True,
         )
 
-    with col_new_chat:
-        if active_workspace == "Metadata Copilot":
-            if st.button("＋ New chat", key="btn_new_chat", use_container_width=True):
-                for key in (
-                    "strategist_chat_history", "strategist_target_reference", "strategist_chat_proposal",
-                    "strategist_chat_digest", "copilot_proposal", "copilot_approval_digest",
-                    "strategist_pending_instruction", "copilot_initial_optimization",
-                    "copilot_channel_opportunities", "batch_metadata_review", "batch_metadata_payload",
-                    "batch_metadata_file_name", "batch_text_instructions_input", "batch_text_input_area",
-                    "batch_metadata_uploader", "batch_selected_video_ids", "batch_review_index",
-                    "batch_flow_step", "show_batch_metadata",
-                ):
-                    st.session_state.pop(key, None)
-                if persistent_store:
-                    try:
-                        created = persistent_store.create_conversation()
-                        st.session_state["_copilot_conversation_id"] = created["id"]
-                        st.session_state["_copilot_history_loaded"] = True
-                        st.session_state["strategist_chat_history"] = []
-                        st.session_state.pop("_copilot_conversations_cache", None)
-                    except Exception as error:
-                        st.warning(f"Could not create a saved conversation: {error}")
-                st.rerun()
-    
     with col_youtube:
         if yt_creds:
             st.button("✓ YouTube Connected", key="youtube_connected_button", disabled=True, use_container_width=True)
@@ -531,16 +402,8 @@ def render_app():
     # Workspace selection is rendered in the sidebar before client initialization.
     if active_workspace == "Overview":
         render_creator_overview(persistent_store)
-    elif active_workspace == "Metadata Copilot":
-        render_copilot_chat(
-            youtube=youtube,
-            secrets=secrets,
-            credentials=yt_creds,
-            memory_credentials=memory_creds,
-            analytics=analytics,
-            reporting=reporting,
-            subject=subject,
-        )
+    elif active_workspace == "Batch Metadata":
+        render_batch_metadata(youtube, persistent_store, subject, secrets=secrets)
     elif active_workspace == "Metadata Editor":
         render_metadata_editor(youtube, persistent_store, subject, secrets=secrets)
     elif active_workspace == "Comments Inbox":
@@ -564,13 +427,13 @@ def render_app():
 def main():
     """Run one explicitly registered page and suppress Streamlit's legacy pages/ discovery."""
     st.set_page_config(
-        page_title="AI Simplified Lab — YouTube Metadata Copilot",
+        page_title="AI Simplified Lab — YouTube Strategist",
         page_icon="▶",
         layout="wide",
         initial_sidebar_state="expanded",
     )
     page = st.navigation(
-        [st.Page(render_app, title="Metadata Copilot", icon="▶", default=True)],
+        [st.Page(render_app, title="YouTube Strategist", icon="▶", default=True)],
         position="hidden",
     )
     page.run()

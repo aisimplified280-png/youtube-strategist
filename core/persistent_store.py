@@ -86,6 +86,38 @@ class SupabasePersistentStore:
             )
         return int(total)
 
+    def purge_copilot_history(self) -> bool:
+        """Delete only this verified owner's legacy chat messages and conversations.
+
+        Background batch jobs are retained; their nullable conversation_id is set
+        to NULL by the database foreign-key rule when a conversation is deleted.
+        """
+        owner_filter = {"owner_key": f"eq.{self.owner_key}"}
+        self._request(
+            "DELETE",
+            "copilot_messages",
+            params=owner_filter,
+            prefer="return=minimal",
+        )
+        self._request(
+            "DELETE",
+            "copilot_conversations",
+            params=owner_filter,
+            prefer="return=minimal",
+        )
+        remaining = self._request(
+            "GET",
+            "copilot_conversations",
+            params={
+                "owner_key": f"eq.{self.owner_key}",
+                "select": "id",
+                "limit": "1",
+            },
+        )
+        if remaining:
+            raise PersistentStoreError("Legacy chat history could not be fully cleared.")
+        return True
+
     def create_conversation(self, title: str = "New chat") -> Dict[str, Any]:
         rows = self._request("POST", "copilot_conversations",
             payload={"owner_key": self.owner_key, "title": (title or "New chat")[:160]},

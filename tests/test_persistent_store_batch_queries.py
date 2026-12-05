@@ -80,6 +80,25 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
             self.store.list_jobs(limit=3, before="2026-11-18T10:00:00Z")
         self.assertEqual(request.call_args.kwargs["params"]["created_at"], "lt.2026-11-18T10:00:00Z")
 
+    def test_purge_copilot_history_deletes_only_verified_owner_rows(self):
+        with patch.object(self.store, "_request", side_effect=[[], [], []]) as request:
+            self.assertTrue(self.store.purge_copilot_history())
+
+        self.assertEqual(request.call_count, 3)
+        first, second, verify = request.call_args_list
+        self.assertEqual(first.args[0:2], ("DELETE", "copilot_messages"))
+        self.assertEqual(second.args[0:2], ("DELETE", "copilot_conversations"))
+        self.assertEqual(verify.args[0:2], ("GET", "copilot_conversations"))
+        for call in (first, second):
+            self.assertEqual(call.kwargs["params"]["owner_key"], f"eq.{self.store.owner_key}")
+            self.assertEqual(call.kwargs["prefer"], "return=minimal")
+        self.assertEqual(verify.kwargs["params"]["owner_key"], f"eq.{self.store.owner_key}")
+
+    def test_purge_copilot_history_fails_if_owner_conversations_remain(self):
+        with patch.object(self.store, "_request", side_effect=[[], [], [{"id": "still-there"}]]):
+            with self.assertRaisesRegex(PersistentStoreError, "could not be fully cleared"):
+                self.store.purge_copilot_history()
+
     def test_conversation_list_uses_recent_page_and_cursor(self):
         with patch(
             "core.persistent_store.requests.Session.request",

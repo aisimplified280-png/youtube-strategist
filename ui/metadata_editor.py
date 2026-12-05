@@ -558,26 +558,19 @@ def render_metadata_editor(youtube, persistent_store, owner_subject: str, secret
                 except Exception as error:
                     st.error(f"Could not stage this optimization: {error}")
 
-    section = st.segmented_control(
-        "Metadata section",
-        options=SECTIONS,
-        default="Core",
-        key="metadata_editor_section",
-        label_visibility="collapsed",
-        width="stretch",
-    ) or "Core"
     audit_id = st.session_state.get("_metadata_editor_audit_id")
-    st.caption("Review the metadata health notes, then edit and stage any changes you want to review.")
+    st.caption("All metadata sections remain available below. Stage edits for review; publishing still happens in the central approval queue.")
 
-    if section == "Core":
+    core_tab, localization_tab, status_tab, recording_tab, advanced_tab = st.tabs(SECTIONS)
+    with core_tab:
         _render_core_form(video_id, before, draft, persistent_store, audit_id)
-    elif section == "Localization":
+    with localization_tab:
         _render_localization_form(video_id, before, draft, persistent_store, audit_id)
-    elif section == "Status":
+    with status_tab:
         _render_status_form(video_id, before, draft, persistent_store, audit_id)
-    elif section == "Recording":
+    with recording_tab:
         _render_recording_form(video_id, before, draft, persistent_store, audit_id)
-    elif section == "Advanced":
+    with advanced_tab:
         _render_advanced_form(video_id, before, draft, persistent_store, audit_id)
 
     audit_id = st.session_state.get("_metadata_editor_audit_id")
@@ -598,8 +591,8 @@ def render_metadata_editor(youtube, persistent_store, owner_subject: str, secret
         st.rerun()
 
     if st.button("Show recent metadata activity", key=f"metadata_editor_history_{video_id}"):
-        st.session_state["_metadata_editor_show_history"] = True
-    if st.session_state.get("_metadata_editor_show_history"):
+        st.session_state["_metadata_editor_show_history_video_id"] = video_id
+    if st.session_state.get("_metadata_editor_show_history_video_id") == video_id:
         history = persistent_store.list_metadata_editor_audits(video_id=video_id, limit=10)
         if history:
             st.dataframe(history, use_container_width=True, hide_index=True)
