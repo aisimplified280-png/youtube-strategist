@@ -105,9 +105,9 @@ def evaluate_metadata_gatekeeper(
 ) -> dict:
     """Return PASS only after deterministic prechecks and an independent model critic.
 
-    Gemini is the primary critic. Groq may be used only as a distinct-provider
-    fallback when the strategist itself ran on Gemini. Every alternate-provider
-    result is still subjected to the same strict PASS conditions; all failures HOLD.
+    The model is selected from the task-ranked list after excluding the strategist's
+    provider whenever another approved provider is available. Every critic result
+    is still subjected to the same strict PASS conditions; all failures HOLD.
     """
     try:
         eligible, precheck_reason = _deterministic_precheck(
