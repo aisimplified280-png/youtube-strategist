@@ -612,6 +612,9 @@ class LLMRouter:
                 + str(self.allow_cross_provider_fallback)
             )
 
+        timeout_seconds = max(
+            5, min(int(self.generation.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)), 300)
+        )
         errors: list[str] = []
         exhausted_providers: set[str] = set()
         for provider_id, model in model_order:
@@ -646,6 +649,7 @@ class LLMRouter:
                 if provider_id == "gemini":
                     completion = call_gemini_api(
                         api_key, model, prompt,
+                        timeout=timeout_seconds,
                         thinking_level=str(self.generation.get("thinking_level", "LOW")),
                         max_output_tokens=int(self.generation.get("max_output_tokens", 2048)),
                         temperature=float(self.generation.get("temperature", 0.2)),
@@ -654,6 +658,7 @@ class LLMRouter:
                 elif provider_id == "groq":
                     completion = call_groq_api(
                         api_key, model, prompt,
+                        timeout=timeout_seconds,
                         max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
                         temperature=float(self.generation.get("temperature", 0.2)),
                         reasoning_effort=str(self.generation.get("reasoning_effort", "low")),
