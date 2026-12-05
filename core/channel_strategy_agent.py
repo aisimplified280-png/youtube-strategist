@@ -1400,6 +1400,7 @@ def generate_strategy_report(
                         "generation": {
                             "max_output_tokens": output_tokens,
                             "thinking_level": thinking_level,
+                            "timeout_seconds": max(30, min(int(timeout_seconds), 180)),
                             "reasoning_effort": "medium" if thinking_level == "MEDIUM" else "low",
                             "temperature": 0.2,
                             "response_mime_type": "application/json",
