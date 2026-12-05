@@ -222,7 +222,16 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
             item for item in ranked_model_order if item[0] == provider
         ]
     if not allow_model_fallbacks:
-        ranked_model_order = ranked_model_order[:1]
+        # Disable same-provider model alternatives without disabling the
+        # independently configured cross-provider fallback route.
+        first_by_provider = {}
+        for candidate_provider, candidate_model in ranked_model_order:
+            first_by_provider.setdefault(candidate_provider, (candidate_provider, candidate_model))
+        ranked_model_order = [
+            first_by_provider[candidate_provider]
+            for candidate_provider in ("gemini", "groq", "openrouter")
+            if candidate_provider in first_by_provider
+        ]
 
     options = dict(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]))
     options.update(_mapping(ai.get("defaults")))
