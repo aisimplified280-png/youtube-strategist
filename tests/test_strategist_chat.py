@@ -210,7 +210,7 @@ class StrategistChatTests(unittest.TestCase):
         state = {}
         with patch("strategist_chat.st.session_state", state), patch(
             "strategist_chat.connector._resolve_video",
-            return_value={"snippet": {"publishedAt": "2026-11-01T00:00:00Z"}},
+            return_value={"snippet": {"publishedAt": "2026-11-01T00:00:00Z"}, "statistics": {"viewCount": "1200"}},
         ), patch(
             "strategist_chat.connector._analytics_window",
             return_value=(date(2026, 11, 1), date(2026, 11, 28)),
