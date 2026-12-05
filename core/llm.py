@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 import requests
 
 from core.ai_usage import AIUsageBudget, AIUsageBudgetError
-from core.ai_model_registry import get_free_model_ids, get_task_ranked_model_candidates, is_model_eligible
+from core.ai_model_registry import get_free_model_ids, get_model_record, get_task_ranked_model_candidates, is_model_eligible
 from core.prompts import REPAIR_PROMPT
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -43,6 +43,14 @@ logger = logging.getLogger("youtube-strategist.ai")
 
 def _mapping(value: Any) -> Mapping:
     return value if isinstance(value, Mapping) else {}
+
+
+def _estimate_conservative_tokens(text: str) -> int:
+    """Match the usage ledger's conservative character-based prompt estimate."""
+    value = str(text or "")
+    ascii_chars = sum(1 for char in value if ord(char) < 128)
+    non_ascii_chars = len(value) - ascii_chars
+    return max(1, math.ceil(ascii_chars / 3.0 + non_ascii_chars / 1.5))
 
 
 def _enabled(value: Any, default: bool = False) -> bool:
@@ -622,6 +630,20 @@ class LLMRouter:
                 continue
             provider_name, api_key, ledger_provider = providers[provider_id]
             if not api_key:
+                continue
+
+            model_record = get_model_record(provider_id, model) or {}
+            provider_limits = model_record.get("limits") or {}
+            tokens_per_minute = int(provider_limits.get("tpm") or 0)
+            requested_output = int(self.generation.get("max_output_tokens", 2048))
+            estimated_request_tokens = _estimate_conservative_tokens(prompt) + requested_output
+            if tokens_per_minute and estimated_request_tokens > tokens_per_minute:
+                errors.append(
+                    provider_name + " (" + model + "): skipped before request because the "
+                    + "estimated prompt plus output (" + f"{estimated_request_tokens:,}"
+                    + " tokens) exceeds the model's listed per-minute ceiling ("
+                    + f"{tokens_per_minute:,}" + " tokens)."
+                )
                 continue
 
             started = time.monotonic()
