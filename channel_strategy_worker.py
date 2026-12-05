@@ -755,6 +755,7 @@ def _process_candidate(
                 allow_cross_provider_fallback
                 and not str(model_name or "").lower().startswith("groq:")
             ),
+            strategist_provider=str(model_name or "").split(":", 1)[0].lower() or "gemini",
         )
         if gatekeeper_result.get("decision") == "PASS":
             candidate_decision["decision"] = "auto_publish"
@@ -1350,7 +1351,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     "errors": ["No generated proposal row was returned."],
                 }
                 metadata_model = (
-                    model_used if str(model_used).startswith(("gemini:", "groq:"))
+                    model_used if str(model_used).startswith(("gemini:", "groq:", "openrouter:"))
                     else f"gemini:{model_used}" if model_used else "gemini"
                 )
                 candidate_settings = settings
