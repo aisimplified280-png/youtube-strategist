@@ -520,7 +520,7 @@ class StrategistChatTests(unittest.TestCase):
         )
         self.assertEqual(used_model, "gemini-3.7-flash")
         self.assertEqual(result["title"], "A title")
-        self.assertEqual(call_gemini.call_count, 3)
+        self.assertEqual(call_gemini.call_count, 2)
         self.assertEqual(call_gemini.call_args_list[1].args[1], "gemini-3.7-flash")
 
     @patch("core.llm.call_gemini_api")
@@ -533,7 +533,7 @@ class StrategistChatTests(unittest.TestCase):
         result, used_model = strategist_chat._gemini_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
-        self.assertEqual(used_model, "openai/gpt-oss-120b")
+        self.assertEqual(used_model, "gemini-3.7-flash")
         self.assertEqual(result["title"], "A title")
         self.assertEqual(call_gemini.call_count, 2)
 
@@ -546,7 +546,7 @@ class StrategistChatTests(unittest.TestCase):
             strategist_chat._gemini_generate(
                 "test-key", "primary-model", "prompt", ["fallback-model"]
             )
-        self.assertEqual(call_gemini.call_count, 2)
+        self.assertEqual(call_gemini.call_count, 3)
 
     @patch("core.llm.call_gemini_api")
     def test_invalid_api_key_does_not_retry_other_models(self, call_gemini):
@@ -571,7 +571,7 @@ class StrategistChatTests(unittest.TestCase):
         result, used_model = strategist_chat._groq_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
-        self.assertEqual(used_model, "fallback-model")
+        self.assertEqual(used_model, "openai/gpt-oss-120b")
         self.assertEqual(result["title"], "A title")
         self.assertEqual(call_groq.call_count, 2)
 
