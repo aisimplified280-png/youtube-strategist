@@ -1,6 +1,6 @@
 # AI Quality Benchmark and Free-Only Provider Policy
 
-Status: design baseline for the next AI-routing implementation. This document does not enable a new provider or change production routing.
+Status: free-only model registry, synthetic benchmark workflow, and capability-ranked cross-provider routing are implemented. Provider activation remains explicitly opt-in.
 
 ## Non-negotiable policy
 
@@ -80,10 +80,10 @@ Track hallucinations, schema failures, invalid IDs/timestamps, and policy violat
 
 1. Add synthetic benchmark fixtures and a repeatable scoring/report format.
 2. Implement an explicit free-only provider/model registry and fail-closed eligibility checks.
-3. Improve and unify Gemini/Groq routing without reducing task quality.
-4. Validate the disabled-by-default OpenRouter adapter with synthetic fixtures; enable only after the owner reviews current OpenRouter/Baidu data terms and explicitly approves private-data use.
+3. Complete capability-ranked routing across Gemini, Groq, and OpenRouter models for every supported task; retain free-only and privacy gates.
+4. Validate candidate order with the owner-controlled synthetic benchmark before claiming measured quality superiority.
 5. Add Cloudflare Workers AI only after confirming the exact free allocation and model eligibility.
-6. Compare all supported modules before changing production defaults.
+6. Compare task-specific benchmark results and revise the model order deliberately.
 
 No provider is activated by this document or by the OpenRouter adapter PR. OpenRouter requires an API key, enabled=true, allow_private_data=true, and cross-provider fallback permission. The selected model must remain on the exact code allowlist. Provider secrets are added by the owner only after the relevant adapter, tests, and privacy review are merged.
 
@@ -142,11 +142,13 @@ Sources:
 - https://openrouter.ai/collections/free-models/
 - https://openrouter.ai/pricing
 
-### Task-aware candidate ordering
+### Task-aware cross-provider model ordering
 
-The registry ranks candidates by task fit hypothesis for Metadata, Batch Metadata, Channel Strategy, Playlist, Retention, Comments and Daily Briefing. Candidates are filtered by exact provider/model ID, task support and JSON capability where required.
+`TASK_MODEL_ROUTING_ORDER` ranks exact model IDs across providers for Metadata Editor, Batch Metadata, Batch Parser, Metadata Gatekeeper, Comments, Daily Briefing, Channel Strategy, Retention, Playlist and the default task. The order is model-first: a Gemini model, Groq model, or OpenRouter model can appear at any position depending on the task's capability needs. It is not a Gemini → Groq → OpenRouter chain.
 
-Candidate order is **not a measured quality ranking**. The production model defaults and provider order are unchanged by this registry. New models must pass a controlled synthetic benchmark and human review before production promotion.
+At runtime, candidates are filtered by configured API keys, exact free-model allowlist, task support, structured-output compatibility, model-fallback policy, cross-provider policy, and OpenRouter's explicit private-data opt-in. The shared `LLMRouter` applies that same sequence across the application; Channel Strategist now uses the shared router too. The independent metadata gatekeeper excludes the provider that generated the proposal whenever another approved provider is available.
+
+These initial ranks are **capability-fit hypotheses, not measured quality winners**. The Supabase benchmark table exists, but it currently has no saved human-reviewed rows. Use the synthetic benchmark to collect task-specific quality evidence before treating any candidate as a proven winner or revising rankings.
 
 ### Synthetic benchmark helpers
 
@@ -182,4 +184,4 @@ The OpenRouter ledger migration is needed only for OpenRouter requests; the benc
 
 One button click consumes at most one model request; it does not automatically test every candidate. Failed or rate-limited provider requests may still consume the provider's request quota. The shared app ledger separately reserves tokens and accounts for reported usage. Choose candidates deliberately and stop when the provider's free quota is exhausted.
 
-No benchmark result changes production routing. Promotion requires an explicit later change after comparing task-specific scores and reviewing hard failures.
+Benchmark runs do not silently rewrite production routing. Scores are stored for owner review; changing the task rankings remains an explicit, auditable code change after comparing task-specific results and hard failures.
