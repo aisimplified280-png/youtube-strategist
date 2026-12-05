@@ -501,8 +501,18 @@ def generate_playlist_recommendations(snapshot: dict[str, Any], secrets: dict[st
         + "\n\nOWNER UPLOADS:\n" + json.dumps(video_rows, ensure_ascii=False)
     )
     router = LLMRouter(secrets or {}, task="playlist")
-    raw, provider, model = router.generate(prompt)
-    plan = validate_recommendation_plan(_extract_json(raw), snapshot)
+    validated_plan: dict[str, Any] = {}
+
+    def validate_playlist_response(raw_text: str):
+        parsed_plan = validate_recommendation_plan(_extract_json(raw_text), snapshot)
+        validated_plan.clear()
+        validated_plan.update(parsed_plan)
+        return parsed_plan
+
+    raw, provider, model = router.generate(
+        prompt, response_validator=validate_playlist_response
+    )
+    plan = validated_plan or validate_playlist_response(raw)
     plan["provider"] = provider
     plan["model"] = model
     return plan
