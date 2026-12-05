@@ -179,13 +179,13 @@ TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
         ("groq", "openai/gpt-oss-20b"),
     ),
     "batch_parser": (
-        ("openrouter", "liquid/lfm-3-1.7b:free"),
         ("gemini", "gemini-3.1-flash-lite"),
-        ("groq", "openai/gpt-oss-20b"),
         ("openrouter", "google/gemma-4-26b-a4b-it:free"),
-        ("groq", "qwen/qwen3.8-27b"),
+        ("groq", "openai/gpt-oss-20b"),
         ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
         ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
     ),
     "metadata_gatekeeper": (
         ("gemini", "gemini-3.8-flash"),
@@ -197,12 +197,12 @@ TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "comments": (
         ("gemini", "gemini-3.1-flash-lite"),
-        ("openrouter", "liquid/lfm-3-1.7b:free"),
-        ("groq", "openai/gpt-oss-20b"),
         ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("groq", "openai/gpt-oss-20b"),
         ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
         ("groq", "qwen/qwen3.8-27b"),
         ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
     ),
     "daily_briefing": (
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
