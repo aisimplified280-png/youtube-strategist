@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 import requests
 
 from core.ai_usage import AIUsageBudget, AIUsageBudgetError
-from core.ai_model_registry import get_free_model_ids, is_model_eligible
+from core.ai_model_registry import get_free_model_ids, get_model_record, get_task_ranked_model_candidates, is_model_eligible
 from core.prompts import REPAIR_PROMPT
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -43,6 +43,14 @@ logger = logging.getLogger("youtube-strategist.ai")
 
 def _mapping(value: Any) -> Mapping:
     return value if isinstance(value, Mapping) else {}
+
+
+def _estimate_conservative_tokens(text: str) -> int:
+    """Match the usage ledger's conservative character-based prompt estimate."""
+    value = str(text or "")
+    ascii_chars = sum(1 for char in value if ord(char) < 128)
+    non_ascii_chars = len(value) - ascii_chars
+    return max(1, math.ceil(ascii_chars / 3.0 + non_ascii_chars / 1.5))
 
 
 def _enabled(value: Any, default: bool = False) -> bool:
@@ -107,9 +115,6 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         model for model in configured_openrouter_models
         if not model.endswith(":free")
         or model not in OPENROUTER_FREE_MODEL_ALLOWLIST
-        or not is_model_eligible(
-            "openrouter", model, task, require_json=require_openrouter_json
-        )
     ]
     if invalid_openrouter_models:
         raise ValueError(
@@ -173,12 +178,62 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         task_cfg.get("allow_model_fallbacks", ai.get("allow_model_fallbacks")),
         default=_enabled(config.get("AI_ALLOW_MODEL_FALLBACKS"), True),
     )
-    cross_default = bool(gemini_key and groq_key) or bool(openrouter_available and (gemini_key or groq_key))
-    cross_default = cross_default and task not in {"metadata_gatekeeper"}
+    available_provider_count = sum(bool(value) for value in (gemini_key, groq_key, openrouter_available))
+    cross_default = available_provider_count > 1
     allow_cross_provider_fallback = _enabled(
         task_cfg.get("allow_cross_provider_fallback", ai.get("allow_cross_provider_fallback")),
         default=_enabled(config.get("AI_ALLOW_CROSS_PROVIDER_FALLBACK"), cross_default),
     )
+
+
+    # Build one model-first sequence across providers. Provider identity is
+    # metadata for selecting the adapter and usage ledger, never the priority.
+    require_json = bool(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]).get("json_mode", False))
+    ranked_model_order = get_task_ranked_model_candidates(task, require_json=require_json)
+    configured_order = task_cfg.get("model_order")
+    if isinstance(configured_order, (list, tuple)) and configured_order:
+        parsed_order = []
+        for item in configured_order:
+            if isinstance(item, Mapping):
+                candidate_provider = str(item.get("provider") or "").strip().lower()
+                candidate_model = str(item.get("model") or item.get("model_id") or "").strip()
+            elif isinstance(item, str) and ":" in item:
+                candidate_provider, candidate_model = item.split(":", 1)
+                candidate_provider = candidate_provider.strip().lower()
+                candidate_model = candidate_model.strip()
+            else:
+                continue
+            if candidate_provider not in {"gemini", "groq", "openrouter"}:
+                continue
+            if is_model_eligible(candidate_provider, candidate_model, task, require_json=require_json):
+                pair = (candidate_provider, candidate_model)
+                if pair not in parsed_order:
+                    parsed_order.append(pair)
+        if parsed_order:
+            ranked_model_order = parsed_order
+
+    configured_keys = {
+        "gemini": bool(gemini_key),
+        "groq": bool(groq_key),
+        "openrouter": bool(openrouter_available),
+    }
+    ranked_model_order = [
+        (candidate_provider, candidate_model)
+        for candidate_provider, candidate_model in ranked_model_order
+        if configured_keys.get(candidate_provider, False)
+    ]
+    if not allow_cross_provider_fallback:
+        ranked_model_order = [
+            item for item in ranked_model_order if item[0] == provider
+        ]
+    if not allow_model_fallbacks:
+        # Keep only each provider's best-ranked candidate, preserving the
+        # global model capability order across providers.
+        seen_providers = set()
+        ranked_model_order = [
+            item for item in ranked_model_order
+            if not (item[0] in seen_providers or seen_providers.add(item[0]))
+        ]
 
     options = dict(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]))
     options.update(_mapping(ai.get("defaults")))
@@ -205,6 +260,8 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         "openrouter_available": openrouter_available,
         "openrouter_model": openrouter_model,
         "openrouter_fallbacks": openrouter_fallbacks if allow_model_fallbacks else [],
+        "model_order": ranked_model_order,
+        "routing_mode": "capability_ranked",
         "generation": options,
     }
 
@@ -355,7 +412,7 @@ def call_groq_api(
             pass
         raise LLMError("Groq returned an empty or invalid completion.", provider="groq", recoverable=True)
 
-    recoverable = response.status_code in {404, 408, 429, 500, 502, 503, 504}
+    recoverable = response.status_code in {404, 408, 413, 429, 500, 502, 503, 504}
     msg = f"Groq HTTP {response.status_code}: {response.text[:200]}"
     raise LLMError(msg, provider="groq", status_code=response.status_code, recoverable=recoverable)
 
@@ -512,7 +569,7 @@ def call_openrouter_api(
 
 
 class LLMRouter:
-    """Task-aware Gemini-first gateway with budget-aware model and provider fallbacks."""
+    """Task-aware, capability-ranked free-model gateway with budget-aware fallbacks."""
 
     def __init__(self, secrets: Dict[str, Any], task: str = "default"):
         self.config = dict(secrets or {})
@@ -538,142 +595,215 @@ class LLMRouter:
                 "Apply the OpenRouter ledger migration and configure the existing Supabase service credentials first."
             )
 
-    def generate(self, prompt: str) -> Tuple[str, str, str]:
-        """Use one primary route, then permitted fallbacks within configured daily budgets."""
+    def generate(
+        self,
+        prompt: str,
+        *,
+        response_validator: Optional[Callable[[str], Any]] = None,
+        progress_callback: Optional[Callable[[dict], None]] = None,
+    ) -> Tuple[str, str, str]:
+        """Try task-ranked free models across providers, enforcing budgets per model.
+
+        The ordered list is capability/task-fit based. Provider names only select
+        the correct API adapter and usage ledger; they do not define fallback order.
+        """
         providers = {
-            "groq": ("Groq", self.groq_key, self.groq_model, self.groq_fallbacks, "groq"),
-            "gemini": ("Gemini", self.gemini_key, self.gemini_model, self.gemini_fallbacks, "gemini"),
-            "openrouter": (
-                "OpenRouter", self.openrouter_key, self.openrouter_model,
-                self.openrouter_fallbacks, "openrouter",
-            ),
+            "gemini": ("Gemini", self.gemini_key, "gemini"),
+            "groq": ("Groq", self.groq_key, "groq"),
+            "openrouter": ("OpenRouter", self.openrouter_key, "openrouter"),
         }
-        order = [self.primary_provider]
-        if self.allow_cross_provider_fallback:
-            if self.primary_provider == "gemini":
-                order.extend(["groq", "openrouter"])
-            elif self.primary_provider == "groq":
-                order.extend(["gemini", "openrouter"])
-            else:
-                order.extend(["gemini", "groq"])
-        order = [
-            provider for provider in dict.fromkeys(order)
-            if provider != "openrouter" or self.openrouter_available
-        ]
+        model_order = list(self.profile.get("model_order") or [])
+        if not model_order:
+            raise LLMError(
+                "No configured free model in the task capability ranking has an available provider key. "
+                + "task=" + self.task + ", cross_provider_fallback="
+                + str(self.allow_cross_provider_fallback)
+            )
 
-        errors = []
-        for provider_key in order:
-            provider_name, api_key, primary_model, fallbacks, provider_id = providers[provider_key]
-            if not api_key:
-                errors.append(f"{provider_name}: No API key configured.")
+        timeout_seconds = max(
+            5, min(int(self.generation.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)), 300)
+        )
+        errors: list[str] = []
+        exhausted_providers: set[str] = set()
+        for provider_id, model in model_order:
+            if provider_id in exhausted_providers:
                 continue
-            model_chain = [primary_model, *[item for item in fallbacks if item != primary_model]]
-            provider_budget_exhausted = False
+            provider_name, api_key, ledger_provider = providers[provider_id]
+            if not api_key:
+                continue
 
-            for model in model_chain:
-                started = time.monotonic()
+            model_record = get_model_record(provider_id, model) or {}
+            provider_limits = model_record.get("limits") or {}
+            tokens_per_minute = int(provider_limits.get("tpm") or 0)
+            requested_output = int(self.generation.get("max_output_tokens", 2048))
+            estimated_request_tokens = _estimate_conservative_tokens(prompt) + requested_output
+            if tokens_per_minute and estimated_request_tokens > tokens_per_minute:
+                errors.append(
+                    provider_name + " (" + model + "): skipped before request because the "
+                    + "estimated prompt plus output (" + f"{estimated_request_tokens:,}"
+                    + " tokens) exceeds the model's listed per-minute ceiling ("
+                    + f"{tokens_per_minute:,}" + " tokens)."
+                )
+                continue
+
+            started = time.monotonic()
+            reservation = None
+            if progress_callback:
+                try:
+                    progress_callback({
+                        "provider": provider_id, "phase": "connecting", "model": model,
+                        "attempt": 1, "max_attempts": 1, "preview": "",
+                        "chars_received": 0, "elapsed_seconds": 0,
+                    })
+                except Exception:
+                    pass
+            try:
+                reservation = self.usage_budget.reserve(
+                    ledger_provider, api_key, prompt,
+                    int(self.generation.get("max_output_tokens", 2048)),
+                )
+            except AIUsageBudgetError as error:
+                errors.append(provider_name + " (" + model + "): " + str(error))
+                exhausted_providers.add(provider_id)
+                continue
+
+            try:
+                if provider_id == "gemini":
+                    completion = call_gemini_api(
+                        api_key, model, prompt,
+                        timeout=timeout_seconds,
+                        thinking_level=str(self.generation.get("thinking_level", "LOW")),
+                        max_output_tokens=int(self.generation.get("max_output_tokens", 2048)),
+                        temperature=float(self.generation.get("temperature", 0.2)),
+                        response_mime_type=str(self.generation.get("response_mime_type", "")),
+                    )
+                elif provider_id == "groq":
+                    completion = call_groq_api(
+                        api_key, model, prompt,
+                        timeout=timeout_seconds,
+                        max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
+                        temperature=float(self.generation.get("temperature", 0.2)),
+                        reasoning_effort=str(self.generation.get("reasoning_effort", "low")),
+                        json_mode=bool(self.generation.get("json_mode", False)),
+                    )
+                else:
+                    completion = call_openrouter_api(
+                        api_key, model, prompt,
+                        timeout=timeout_seconds,
+                        max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
+                        temperature=float(self.generation.get("temperature", 0.2)),
+                        json_mode=bool(self.generation.get("json_mode", False)),
+                    )
+
+                raw_text = str(completion)
+                actual_tokens = _actual_token_count(getattr(completion, "usage", None))
+                if response_validator is not None:
+                    try:
+                        response_validator(raw_text)
+                    except (ValueError, KeyError, IndexError, TypeError) as validation_error:
+                        self.usage_budget.settle(reservation, actual_tokens)
+                        reservation = None
+                        _record_ai_usage(
+                            self.task, provider_name, model, "invalid_response", started,
+                            actual_tokens=actual_tokens,
+                        )
+                        errors.append(
+                            provider_name + " (" + model + "): invalid structured response "
+                            + "(" + type(validation_error).__name__ + ": "
+                            + str(validation_error)[:220] + ")"
+                        )
+                        if progress_callback:
+                            try:
+                                progress_callback({
+                                    "provider": provider_id, "phase": "invalid_response",
+                                    "model": model, "preview": raw_text[-1200:],
+                                    "chars_received": len(raw_text),
+                                    "elapsed_seconds": round(time.monotonic() - started, 2),
+                                })
+                            except Exception:
+                                pass
+                        continue
+
+                # Missing usage metadata is charged at the full reservation; do
+                # not infer refunds from visible text because reasoning may be hidden.
+                self.usage_budget.settle(reservation, actual_tokens)
                 reservation = None
-                try:
-                    reservation = self.usage_budget.reserve(
-                        provider_id, api_key, prompt,
-                        int(self.generation.get("max_output_tokens", 2048)),
-                    )
-                except AIUsageBudgetError as error:
-                    errors.append(f"{provider_name} ({model}): {error}")
-                    provider_budget_exhausted = True
-                    break
+                _record_ai_usage(
+                    self.task, provider_name, model, "success", started,
+                    actual_tokens=actual_tokens,
+                )
+                if progress_callback:
+                    try:
+                        progress_callback({
+                            "provider": provider_id, "phase": "validated",
+                            "model": model, "preview": raw_text[-2400:],
+                            "chars_received": len(raw_text),
+                            "elapsed_seconds": round(time.monotonic() - started, 2),
+                        })
+                    except Exception:
+                        pass
+                return raw_text, provider_name, model
 
-                try:
-                    if provider_id == "gemini":
-                        completion = call_gemini_api(
-                            api_key, model, prompt,
-                            thinking_level=str(self.generation.get("thinking_level", "LOW")),
-                            max_output_tokens=int(self.generation.get("max_output_tokens", 2048)),
-                            temperature=float(self.generation.get("temperature", 0.2)),
-                            response_mime_type=str(self.generation.get("response_mime_type", "")),
-                        )
-                    elif provider_id == "groq":
-                        completion = call_groq_api(
-                            api_key, model, prompt,
-                            max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
-                            temperature=float(self.generation.get("temperature", 0.2)),
-                            reasoning_effort=str(self.generation.get("reasoning_effort", "low")),
-                            json_mode=bool(self.generation.get("json_mode", False)),
-                        )
-                    else:
-                        completion = call_openrouter_api(
-                            api_key, model, prompt,
-                            max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
-                            temperature=float(self.generation.get("temperature", 0.2)),
-                            json_mode=bool(self.generation.get("json_mode", False)),
-                        )
-                    # When usage metadata is missing, settle(None) charges the
-                    # full reservation. Never infer a refund from visible text,
-                    # because hidden reasoning tokens may not be present there.
-                    actual_tokens = _actual_token_count(getattr(completion, "usage", None))
-                    self.usage_budget.settle(reservation, actual_tokens)
-                    _record_ai_usage(
-                        self.task, provider_name, model, "success", started,
-                        actual_tokens=actual_tokens,
-                    )
-                    return str(completion), provider_name, model
-                except LLMError as error:
-                    reported_error_usage = _actual_token_count(getattr(error, "usage", None))
-                    if reported_error_usage is None and error.status_code in {400, 401, 403, 404, 429}:
-                        # Rejected/unauthorized/unavailable/rate-limited requests do
-                        # not return a generated completion; release their reservation.
-                        reported_error_usage = 0
-                    # Timeouts and 5xx responses remain unknown and are charged
-                    # at the full reservation to protect the daily cap.
-                    self.usage_budget.settle(reservation, reported_error_usage)
-                    _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
-                    errors.append(f"{provider_name} ({model}): {error}")
-                    if not error.recoverable:
-                        # Authentication, permission and malformed-request errors are
-                        # configuration problems, not quota/transient failures.
-                        raise LLMError(
-                            f"{provider_name} failed non-recoverably for task '{self.task}': {error}",
-                            provider=provider_id, status_code=error.status_code, recoverable=False,
-                        ) from error
-                except Exception as error:
-                    self.usage_budget.settle(reservation, None)
-                    _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
-                    errors.append(f"{provider_name} ({model}): {type(error).__name__}: {str(error)[:180]}")
-                    # Unexpected adapter errors are not safe reasons to spend a second provider's quota.
+            except LLMError as error:
+                reported_error_usage = _actual_token_count(getattr(error, "usage", None))
+                if reported_error_usage is None and error.status_code in {400, 401, 403, 404, 429}:
+                    reported_error_usage = 0
+                self.usage_budget.settle(reservation, reported_error_usage)
+                reservation = None
+                _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
+                errors.append(provider_name + " (" + model + "): " + str(error))
+                if not error.recoverable:
                     raise LLMError(
-                        f"{provider_name} adapter failed unexpectedly for task '{self.task}'.",
-                        provider=provider_id, recoverable=False,
+                        "Provider failed non-recoverably for task '" + self.task + "': " + str(error),
+                        provider=provider_id, status_code=error.status_code, recoverable=False,
                     ) from error
-
-            if provider_budget_exhausted:
-                logger.warning("AI daily budget exhausted for %s; considering configured alternate provider.", provider_name)
+            except Exception as error:
+                if reservation is not None:
+                    self.usage_budget.settle(reservation, None)
+                    reservation = None
+                _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
+                errors.append(
+                    provider_name + " (" + model + "): "
+                    + type(error).__name__ + ": " + str(error)[:180]
+                )
+                raise LLMError(
+                    "Provider adapter failed unexpectedly for task '" + self.task + "'.",
+                    provider=provider_id, recoverable=False,
+                ) from error
 
         policy = (
-            f"provider={self.primary_provider}, "
-            f"cross_provider_fallback={self.allow_cross_provider_fallback}, "
-            f"model_fallbacks={self.profile['allow_model_fallbacks']}"
+            "routing_mode=capability_ranked, task=" + self.task
+            + ", cross_provider_fallback=" + str(self.allow_cross_provider_fallback)
+            + ", model_fallbacks=" + str(self.profile["allow_model_fallbacks"])
         )
         raise LLMError(
-            f"AI request failed under budget-aware routing policy ({policy}). "
-            + ("; ".join(errors) if errors else "No API key configured for the selected provider.")
+            "AI request failed under budget-aware model routing policy (" + policy + "). "
+            + ("; ".join(errors) if errors else "No configured model key was available.")
         )
 
     def generate_structured_proposal(self, prompt: str) -> Tuple[Dict[str, Any], str, str]:
-        """Generate metadata JSON and allow one budgeted repair attempt."""
-        raw_text, provider, model = self.generate(prompt)
-        parsed = parse_proposal_json(raw_text)
+        """Generate metadata JSON, advancing the model chain on invalid structure."""
+        validated_payload: Dict[str, Any] = {}
 
-        if not parsed:
-            repair_prompt = f"{prompt}\n\n{REPAIR_PROMPT}\nRaw output to repair:\n{raw_text[:2000]}"
-            raw_text, provider, model = self.generate(repair_prompt)
+        def validate_proposal_response(raw_text: str):
             parsed = parse_proposal_json(raw_text)
+            if not parsed:
+                raise ValueError("The response did not contain valid metadata fields and a non-empty title.")
+            validated_payload.clear()
+            validated_payload.update(parsed)
+            return parsed
 
+        raw_text, provider, model = self.generate(
+            prompt, response_validator=validate_proposal_response
+        )
+        parsed = validated_payload or parse_proposal_json(raw_text)
         if not parsed:
+            # Retain the final fail-closed check for compatibility with adapters/mocks
+            # that may not execute the response_validator callback.
             raise LLMError(
                 "AI returned unstructured output that could not be parsed into valid metadata fields. "
                 "Please refine your instruction in chat.",
                 provider=provider,
                 recoverable=True,
             )
-
         return parsed, provider, model

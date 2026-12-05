@@ -41,6 +41,9 @@ jobs:
           YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_ENABLED: ${{ secrets.OPENROUTER_ENABLED }}
+          OPENROUTER_ALLOW_PRIVATE_DATA: ${{ secrets.OPENROUTER_ALLOW_PRIVATE_DATA }}
           AI_PROVIDER: "gemini"
           AI_ALLOW_MODEL_FALLBACKS: "true"
           AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"

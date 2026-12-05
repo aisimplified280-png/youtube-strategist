@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-04.1"
+REGISTRY_VERSION = "2026-12-05.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -19,7 +19,9 @@ REGISTRY_SOURCES = {
     "openrouter_pricing": "https://openrouter.ai/pricing",
 }
 
-# task tags are benchmark suitability suggestions, not measured quality claims.
+# Task tags express eligibility and task-fit capability hypotheses, not measured
+# human-reviewed quality. Production ranking is intentionally cross-provider;
+# benchmark scores can later validate or revise these initial rankings.
 # supports_json is based on the provider/model interface capability snapshot.
 MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
     "gemini": [
@@ -54,8 +56,8 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
-# Candidate ordering is an initial task-fit hypothesis for the synthetic benchmark.
-# It is not promoted into production defaults; scores must be collected first.
+# Within-provider benchmark shortlists. Cross-provider production routing uses
+# TASK_MODEL_ROUTING_ORDER below; both are filtered through exact eligibility.
 TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
     "batch_metadata": {
         "gemini": ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"),
@@ -65,7 +67,7 @@ TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
     "batch_parser": {
         "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
         "groq": ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
-        "openrouter": ("liquid/lfm-3-1.7b:free", "google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free"),
+        "openrouter": ("google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free", "liquid/lfm-3-1.7b:free"),
     },
     "metadata_editor": {
         "gemini": ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.5-flash"),
@@ -80,7 +82,7 @@ TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
     "comments": {
         "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
         "groq": ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
-        "openrouter": ("google/gemma-4-26b-a4b-it:free", "liquid/lfm-3-1.7b:free", "baidu/ernie-5.5-flash-preview:free"),
+        "openrouter": ("google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free", "liquid/lfm-3-1.7b:free"),
     },
     "daily_briefing": {
         "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"),
@@ -146,6 +148,138 @@ def is_model_eligible(
     if require_json and not record.get("supports_json", False):
         return False
     return True
+
+
+
+# Production candidate order is capability/task-fit based, not provider based.
+# These are provisional task rankings until synthetic benchmarks have enough
+# owner-reviewed scores to support empirical ranking. Each entry is
+# (provider, exact_model_id); unsupported JSON/task combinations are filtered.
+TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
+    "metadata_editor": (
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("gemini", "gemini-3.7-flash"),
+        ("gemini", "gemini-3.6-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "batch_metadata": (
+        ("gemini", "gemini-3.8-flash"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+    "batch_parser": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+    ),
+    "metadata_gatekeeper": (
+        ("gemini", "gemini-3.8-flash"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.7-flash"),
+    ),
+    "comments": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+    ),
+    "daily_briefing": (
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "nvidia/nemotron-3.5-lightning:free"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.8-flash"),
+    ),
+    "channel_strategy": (
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("gemini", "gemini-2.5-pro"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+    ),
+    "retention": (
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.8-flash"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("gemini", "gemini-2.5-pro"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+    "playlist": (
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.7-flash"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "default": (
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("gemini", "gemini-3.7-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+}
+
+
+def get_task_ranked_model_candidates(
+    task: str,
+    *,
+    require_json: bool = True,
+) -> list[tuple[str, str]]:
+    """Return one capability-ranked sequence interleaving providers for a task."""
+    task_key = str(task or "default").strip().lower()
+    if task_key not in TASK_MODEL_ROUTING_ORDER:
+        task_key = "default"
+    preferred = TASK_MODEL_ROUTING_ORDER[task_key]
+    result: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for provider, model_id in preferred:
+        candidate = (provider, model_id)
+        if candidate in seen:
+            continue
+        if is_model_eligible(
+            provider, model_id, task_key, require_json=require_json
+        ):
+            result.append(candidate)
+            seen.add(candidate)
+    return result
 
 
 def get_task_model_candidates(

@@ -499,7 +499,7 @@ def _call_groq_json(api_key: str, model: str, prompt: str) -> Dict[str, Any]:
         },
         "groq": {"api_key": api_key, "model": model or DEFAULT_GROQ_MODEL},
     }, task="batch_parser")
-    raw, _provider, _model = router.generate(prompt)
+    raw, _provider, _model = router.generate(prompt, response_validator=validate_batch_response)
     return _decode_batch_provider_json(raw)
 
 
@@ -605,6 +605,13 @@ Parsing rules:
                 "model": (routing_profile or {}).get("groq_model") or groq_model or DEFAULT_GROQ_MODEL,
                 "fallback_models": (routing_profile or {}).get("groq_fallbacks") or [],
             },
+            "openrouter": {
+                "api_key": (routing_profile or {}).get("openrouter_key") or "",
+                "enabled": (routing_profile or {}).get("openrouter_enabled", False),
+                "allow_private_data": (routing_profile or {}).get("openrouter_private_data_approved", False),
+                "model": (routing_profile or {}).get("openrouter_model") or "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": (routing_profile or {}).get("openrouter_fallbacks") or [],
+            },
         }
     else:
         runtime_config = dict(runtime_config)
@@ -617,6 +624,7 @@ Parsing rules:
         }
         runtime_config.setdefault("gemini", {})
         runtime_config.setdefault("groq", {})
+        runtime_config.setdefault("openrouter", {})
         if routing_profile:
             runtime_config["gemini"] = {
                 **dict(runtime_config.get("gemini") or {}),
@@ -630,12 +638,40 @@ Parsing rules:
                 "model": routing_profile.get("groq_model") or groq_model or DEFAULT_GROQ_MODEL,
                 "fallback_models": routing_profile.get("groq_fallbacks") or [],
             }
+            runtime_config["openrouter"] = {
+                **dict(runtime_config.get("openrouter") or {}),
+                "api_key": routing_profile.get("openrouter_key") or "",
+                "enabled": routing_profile.get("openrouter_enabled", False),
+                "allow_private_data": routing_profile.get("openrouter_private_data_approved", False),
+                "model": routing_profile.get("openrouter_model") or "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": routing_profile.get("openrouter_fallbacks") or [],
+            }
 
     try:
         router = LLMRouter(runtime_config, task="batch_parser")
     except Exception as error:
         log.warning("Could not initialize shared AI router for batch parsing: %s", type(error).__name__)
         return None
+
+    def validate_batch_response(raw_text: str):
+        cleaned = str(raw_text or "").strip()
+        fence = chr(96) * 3
+        if cleaned.startswith(fence):
+            cleaned = cleaned[len(fence):].strip()
+            if cleaned.lower().startswith("json"):
+                cleaned = cleaned[4:].strip()
+        if cleaned.endswith(fence):
+            cleaned = cleaned[:-len(fence)].strip()
+        first, last = cleaned.find("{"), cleaned.rfind("}")
+        if first < 0 or last <= first:
+            raise ValueError("No JSON object found in the batch parser response.")
+        parsed = json.loads(cleaned[first:last + 1])
+        valid, errors = validate_batch_instructions_schema(parsed)
+        if not valid:
+            raise ValueError("; ".join(errors[:6]))
+        if not parsed.get("videos"):
+            raise ValueError("Batch parser did not return any video instructions.")
+        return parsed
 
     # The router accounts for token usage, applies model/provider fallbacks and
     # never retries a non-recoverable authentication or request-shape error.
@@ -771,13 +807,17 @@ def parse_batch_instructions(
         "ai": dict(secrets.get("ai") or {}) if isinstance(secrets, Mapping) else {},
         "gemini": dict((secrets.get("gemini") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("gemini"), Mapping) else {}),
         "groq": dict((secrets.get("groq") or secrets.get("chatgroq") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("groq") or secrets.get("chatgroq") or {}, Mapping) else {}),
+        "openrouter": dict((secrets.get("openrouter") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("openrouter"), Mapping) else {}),
         "supabase": dict((secrets.get("supabase") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("supabase"), Mapping) else {}),
     }
     if isinstance(secrets, Mapping):
         for secret_key in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "AI_USAGE_BUDGET_ENABLED",
                            "AI_USAGE_BUDGET_FAIL_CLOSED", "AI_DAILY_BUDGET_GEMINI_REQUESTS",
                            "AI_DAILY_BUDGET_GEMINI_TOKENS", "AI_DAILY_BUDGET_GROQ_REQUESTS",
-                           "AI_DAILY_BUDGET_GROQ_TOKENS", "AI_USAGE_BUDGET_TIMEZONE"):
+                           "AI_DAILY_BUDGET_GROQ_TOKENS", "AI_DAILY_BUDGET_OPENROUTER_REQUESTS",
+                           "AI_DAILY_BUDGET_OPENROUTER_TOKENS", "AI_USAGE_BUDGET_TIMEZONE",
+                           "OPENROUTER_API_KEY", "OPENROUTER_ENABLED",
+                           "OPENROUTER_ALLOW_PRIVATE_DATA"):
             if secrets.get(secret_key) is not None:
                 route_config[secret_key] = secrets.get(secret_key)
     if gemini_key:
@@ -795,17 +835,12 @@ def parse_batch_instructions(
     except ValueError:
         routing_profile = None
 
-    # 2. Try only the selected provider unless explicit fallback policy enables another.
+    # 2. Use the task-ranked model sequence after exact free-model and key eligibility checks.
     ai_plan = None
-    selected_key = (
-        routing_profile.get("gemini_key") if routing_profile and routing_profile["provider"] == "gemini"
-        else routing_profile.get("groq_key") if routing_profile else None
+    has_eligible_ranked_model = bool(
+        routing_profile and routing_profile.get("model_order")
     )
-    fallback_key = (
-        routing_profile.get("groq_key") if routing_profile and routing_profile["provider"] == "gemini"
-        else routing_profile.get("gemini_key") if routing_profile else None
-    )
-    if selected_key or (routing_profile and routing_profile.get("allow_cross_provider_fallback") and fallback_key):
+    if has_eligible_ranked_model:
         candidate_plan = _interpret_batch_instructions_with_ai(
             text,
             groq_key=groq_key,

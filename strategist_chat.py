@@ -404,8 +404,8 @@ def _generate_with_fallbacks(
     groq_key, groq_model, groq_fallbacks,
     gemini_key, gemini_model, gemini_fallbacks, prompt,
     validator=None, primary_provider="gemini",
-    allow_model_fallbacks=False,
-    allow_cross_provider_fallback=False,
+    allow_model_fallbacks=True,
+    allow_cross_provider_fallback=True,
     runtime_config=None,
     task="metadata_editor",
 ):
@@ -449,31 +449,20 @@ def _generate_with_fallbacks(
     except Exception as error:
         raise RuntimeError(f"Could not initialize the shared batch AI router: {type(error).__name__}.") from error
 
-    try:
-        raw, provider, model = router.generate(prompt)
-        result = _extract_json(raw)
+    def validate_raw_response(raw_text):
+        result = _extract_json(raw_text)
+        if not isinstance(result, dict):
+            raise ValueError("The model response was not a JSON object.")
         if validator:
             is_valid, reason = validator(result)
             if not is_valid:
                 raise ValueError(str(reason or "Structured proposal did not pass semantic validation."))
-        return result, provider, model
-    except (ValueError, TypeError, KeyError) as first_error:
-        repair_prompt = (
-            prompt
-            + "\n\nThe previous response did not pass JSON or semantic validation. "
-            + "Repair it while preserving the user's exact intent and all unchanged fields. "
-            + "Return JSON only. Validation issue: "
-            + str(first_error)[:700]
-        )
-        raw, provider, model = router.generate(repair_prompt)
-        result = _extract_json(raw)
-        if validator:
-            is_valid, reason = validator(result)
-            if not is_valid:
-                raise RuntimeError(f"Shared AI repair failed semantic validation: {reason}")
-        return result, provider, model
-    except LLMError:
-        raise
+        return result
+
+    raw, provider, model = router.generate(
+        prompt, response_validator=validate_raw_response
+    )
+    return _extract_json(raw), provider, model
 
 
 def _instruction_preserves_title(instruction: str) -> bool:

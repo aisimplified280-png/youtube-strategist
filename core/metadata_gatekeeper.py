@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -12,6 +13,7 @@ from typing import Any
 import requests
 
 from core.llm import LLMError, LLMRouter, _clean_json_text
+from core.ai_model_registry import get_task_ranked_model_candidates
 
 log = logging.getLogger(__name__)
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -100,12 +102,14 @@ def evaluate_metadata_gatekeeper(
     critic_min_confidence: float = 0.85,
     timeout_seconds: int = 45,
     allow_groq_fallback: bool = True,
+    strategist_provider: str | None = None,
+    allow_cross_provider_fallback: bool = True,
 ) -> dict:
     """Return PASS only after deterministic prechecks and an independent model critic.
 
-    Gemini is the primary critic. Groq may be used only as a distinct-provider
-    fallback when the strategist itself ran on Gemini. Every alternate-provider
-    result is still subjected to the same strict PASS conditions; all failures HOLD.
+    The model is selected from the task-ranked list after excluding the strategist's
+    provider whenever another approved provider is available. Every critic result
+    is still subjected to the same strict PASS conditions; all failures HOLD.
     """
     try:
         eligible, precheck_reason = _deterministic_precheck(
@@ -124,10 +128,13 @@ def evaluate_metadata_gatekeeper(
 
     gemini_key = str(api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     alternate_groq_key = str(groq_api_key or os.getenv("GROQ_API_KEY", "")).strip()
-    if not gemini_key:
+    openrouter_api_key = str(os.getenv("OPENROUTER_API_KEY", "")).strip()
+    openrouter_enabled = os.getenv("OPENROUTER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on", "enabled"}
+    openrouter_private_data_approved = os.getenv("OPENROUTER_ALLOW_PRIVATE_DATA", "false").strip().lower() in {"1", "true", "yes", "on", "enabled"}
+    if not gemini_key and not alternate_groq_key and not (openrouter_enabled and openrouter_private_data_approved and openrouter_api_key):
         return {
             "decision": "HOLD", "confidence": 0.0,
-            "reason": "Gemini API key unavailable; independent gatekeeper failed closed.",
+            "reason": "No approved AI provider is available; independent gatekeeper failed closed.",
             "precheck": True,
         }
 
@@ -167,17 +174,34 @@ CANDIDATE:
 }, ensure_ascii=False)}
 """
 
+    # The gatekeeper must run on a different provider from the strategist
+    # whenever another approved provider is available. Within that constraint,
+    # choose the next model by task capability rather than provider order.
+    excluded_provider = str(strategist_provider or "").strip().lower()
+    ranked_critics = [
+        (provider_id, model_id)
+        for provider_id, model_id in get_task_ranked_model_candidates(
+            "metadata_gatekeeper", require_json=True
+        )
+        if allow_cross_provider_fallback and provider_id != excluded_provider
+    ]
+    if not ranked_critics:
+        return {
+            "decision": "HOLD", "confidence": 0.0,
+            "reason": "No independent-provider model is eligible for gatekeeper review.",
+            "precheck": True,
+        }
+    openrouter_models = [model_id for provider_id, model_id in ranked_critics if provider_id == "openrouter"]
     runtime_config = {
         "ai": {
-            "provider": "gemini",
+            "provider": ranked_critics[0][0],
             "allow_model_fallbacks": True,
-            "allow_cross_provider_fallback": bool(alternate_groq_key and allow_groq_fallback),
+            "allow_cross_provider_fallback": bool(allow_cross_provider_fallback),
             "tasks": {
                 "metadata_gatekeeper": {
-                    "gemini_model": model or os.getenv("GEMINI_GATEKEEPER_MODEL", "gemini-3.8-flash"),
-                    "gemini_fallback_models": ["gemini-3.7-flash"],
-                    "groq_model": os.getenv("GROQ_GATEKEEPER_MODEL", "openai/gpt-oss-20b"),
-                    "groq_fallback_models": [],
+                    "model_order": [provider_id + ":" + model_id for provider_id, model_id in ranked_critics],
+                    "allow_model_fallbacks": True,
+                    "allow_cross_provider_fallback": bool(allow_cross_provider_fallback),
                     "generation": {
                         "max_output_tokens": 1200,
                         "thinking_level": "MEDIUM",
@@ -187,28 +211,63 @@ CANDIDATE:
             },
         },
         "gemini": {"api_key": gemini_key},
-        "groq": {"api_key": alternate_groq_key},
+        "groq": {"api_key": alternate_groq_key if allow_groq_fallback else ""},
+        "openrouter": {
+            "api_key": openrouter_api_key,
+            "enabled": openrouter_enabled,
+            "allow_private_data": openrouter_private_data_approved,
+            "model": openrouter_models[0] if openrouter_models else "baidu/ernie-5.5-flash-preview:free",
+            "fallback_models": openrouter_models[1:],
+        },
     }
     for env_key in (
-        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "AI_USAGE_BUDGET_ENABLED",
-        "AI_USAGE_BUDGET_FAIL_CLOSED", "AI_USAGE_BUDGET_TIMEZONE",
+        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY",
+        "AI_USAGE_BUDGET_ENABLED", "AI_USAGE_BUDGET_FAIL_CLOSED",
+        "AI_USAGE_BUDGET_TIMEZONE",
         "AI_DAILY_BUDGET_GEMINI_REQUESTS", "AI_DAILY_BUDGET_GEMINI_TOKENS",
         "AI_DAILY_BUDGET_GROQ_REQUESTS", "AI_DAILY_BUDGET_GROQ_TOKENS",
+        "AI_DAILY_BUDGET_OPENROUTER_REQUESTS", "AI_DAILY_BUDGET_OPENROUTER_TOKENS",
     ):
         if os.getenv(env_key) is not None:
             runtime_config[env_key] = os.getenv(env_key)
 
+
     try:
         router = LLMRouter(runtime_config, task="metadata_gatekeeper")
-        raw, provider, model_id = router.generate(prompt)
-        verdict = _json_object(raw)
+
+        validated_verdict = {}
+
+        def validate_critic_response(raw_text: str):
+            parsed = _json_object(raw_text)
+            decision_value = str(parsed.get("decision") or "").strip().upper()
+            if decision_value not in {"PASS", "HUMAN_REVIEW", "REJECT"}:
+                raise ValueError("Gatekeeper decision must be PASS, HUMAN_REVIEW, or REJECT.")
+            try:
+                score = float(parsed.get("confidence"))
+            except (TypeError, ValueError) as error:
+                raise ValueError("Gatekeeper confidence must be a number from 0 to 1.") from error
+            if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+                raise ValueError("Gatekeeper confidence must be a finite number from 0 to 1.")
+            if not isinstance(parsed.get("human_judgment_required"), bool):
+                raise ValueError("Gatekeeper human_judgment_required must be boolean.")
+            if not isinstance(parsed.get("factual_support"), bool):
+                raise ValueError("Gatekeeper factual_support must be boolean.")
+            reasons_value = parsed.get("reasons")
+            if not isinstance(reasons_value, list) or any(not isinstance(item, str) for item in reasons_value):
+                raise ValueError("Gatekeeper reasons must be an array of strings.")
+            validated_verdict.clear()
+            validated_verdict.update(parsed)
+            return parsed
+
+        raw, provider, model_id = router.generate(
+            prompt, response_validator=validate_critic_response
+        )
+        verdict = validated_verdict or validate_critic_response(raw)
         decision = str(verdict.get("decision") or "").strip().upper()
         confidence = float(verdict.get("confidence"))
         human_judgment = verdict.get("human_judgment_required")
         factual_support = verdict.get("factual_support")
         reasons = verdict.get("reasons") or []
-        if not isinstance(reasons, list):
-            raise ValueError("Gatekeeper reasons must be a list.")
         reason = "; ".join(str(item)[:240] for item in reasons[:4]) or "No explanation supplied."
         passed = (
             decision == "PASS"

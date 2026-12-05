@@ -755,6 +755,8 @@ def _process_candidate(
                 allow_cross_provider_fallback
                 and not str(model_name or "").lower().startswith("groq:")
             ),
+            strategist_provider=str(model_name or "").split(":", 1)[0].lower() or "gemini",
+            allow_cross_provider_fallback=allow_cross_provider_fallback,
         )
         if gatekeeper_result.get("decision") == "PASS":
             candidate_decision["decision"] = "auto_publish"
@@ -1172,16 +1174,31 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             snapshot = _inject_targeted_video_evidence(
                 snapshot, youtube, OWNER_CHANNEL_ID, target_video_id
             )
+        groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+        openrouter_api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        openrouter_enabled = (
+            os.getenv("OPENROUTER_ENABLED", "false").strip().lower()
+            in {"1", "true", "yes", "on", "enabled"}
+        )
+        openrouter_private_data_approved = (
+            os.getenv("OPENROUTER_ALLOW_PRIVATE_DATA", "false").strip().lower()
+            in {"1", "true", "yes", "on", "enabled"}
+        )
         ai_policy = {
             "provider": os.getenv("AI_PROVIDER", "gemini"),
             "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "true"),
-            # Groq failover is explicitly implemented only in this strategy pipeline.
-            "allow_cross_provider_fallback": "false",
+            "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "true"),
         }
         route_profile = resolve_ai_profile(
             {
                 "ai": ai_policy,
                 "gemini": {"api_key": gemini_key},
+                "groq": {"api_key": groq_api_key},
+                "openrouter": {
+                    "api_key": openrouter_api_key,
+                    "enabled": openrouter_enabled,
+                    "allow_private_data": openrouter_private_data_approved,
+                },
                 "GEMINI_MODEL": os.getenv("GEMINI_MODEL", DEFAULT_STRATEGY_MODEL),
                 "GEMINI_FALLBACK_MODELS": os.getenv(
                     "GEMINI_FALLBACK_MODELS", ",".join(DEFAULT_STRATEGY_FALLBACKS)
@@ -1189,18 +1206,9 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             },
             task="channel_strategy",
         )
-        if route_profile["provider"] != "gemini":
-            raise RuntimeError("The channel strategist primary provider must remain Gemini.")
         model = route_profile["gemini_model"]
         fallback_models = route_profile["gemini_fallbacks"] or list(DEFAULT_STRATEGY_FALLBACKS)
-        allow_cross_provider_fallback = (
-            os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "true").strip().lower()
-            in {"1", "true", "yes", "on", "enabled"}
-        )
-        groq_api_key = (
-            os.getenv("GROQ_API_KEY", "").strip()
-            if allow_cross_provider_fallback else ""
-        )
+        allow_cross_provider_fallback = route_profile["allow_cross_provider_fallback"]
         groq_model = os.getenv("GROQ_STRATEGY_MODEL", DEFAULT_GROQ_STRATEGY_MODEL).strip()
         groq_fallback_models = [
             item.strip()
@@ -1240,7 +1248,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     return
                 if phase == "connecting" and not progress_state["started_at"]:
                     progress_state["started_at"] = _utc_now()
-                if provider not in {"gemini", "groq"}:
+                if provider not in {"gemini", "groq", "openrouter"}:
                     provider = "gemini"
                 safe_progress = {
                     "started_at": progress_state["started_at"],
@@ -1283,11 +1291,15 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 groq_api_key=groq_api_key,
                 groq_model=groq_model,
                 groq_fallback_models=groq_fallback_models,
+                openrouter_api_key=openrouter_api_key,
+                openrouter_enabled=openrouter_enabled,
+                openrouter_private_data_approved=openrouter_private_data_approved,
+                model_order=route_profile.get("model_order") or [],
             )
         except Exception as error:
             analysis_error = f"{type(error).__name__}: {str(error)[:1200]}"
             strategy_report = {
-                "executive_summary": "The configured Gemini and Groq strategy providers were unavailable. Deterministic channel evidence and opportunities were saved; no model-generated content strategy was assumed.",
+                "executive_summary": "The configured capability-ranked free AI models were unavailable. Deterministic channel evidence and opportunities were saved; no model-generated content strategy was assumed.",
                 "patterns": [],
                 "growth_actions": [],
                 "content_ideas": [],
@@ -1340,7 +1352,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     "errors": ["No generated proposal row was returned."],
                 }
                 metadata_model = (
-                    model_used if str(model_used).startswith(("gemini:", "groq:"))
+                    model_used if str(model_used).startswith(("gemini:", "groq:", "openrouter:"))
                     else f"gemini:{model_used}" if model_used else "gemini"
                 )
                 candidate_settings = settings
@@ -1371,7 +1383,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             "strategy_report": strategy_report,
             "model_name": (
                 "deterministic" if model_used == "deterministic"
-                else model_used if str(model_used).startswith(("gemini:", "groq:"))
+                else model_used if str(model_used).startswith(("gemini:", "groq:", "openrouter:"))
                 else f"gemini:{model_used}"
             ),
             "error": analysis_error,

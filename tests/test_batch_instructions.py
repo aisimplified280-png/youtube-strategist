@@ -2086,8 +2086,8 @@ class GeminiBatchInstructionFallbackTests(unittest.TestCase):
         )
         self.assertEqual(result["videos"], [])
         self.assertEqual(call_gemini.call_count, 2)
-        self.assertEqual(call_gemini.call_args_list[0].args[1], "gemini-primary")
-        self.assertEqual(call_gemini.call_args_list[1].args[1], "gemini-fallback")
+        self.assertEqual(call_gemini.call_args_list[0].args[1], "gemini-3.1-flash-lite")
+        self.assertEqual(call_gemini.call_args_list[1].args[1], "gemini-3.5-flash-lite")
 
     @patch("core.llm.call_gemini_api")
     def test_batch_parser_does_not_retry_gemini_models_on_invalid_key(self, call_gemini):

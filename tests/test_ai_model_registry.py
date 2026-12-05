@@ -5,6 +5,7 @@ from core.ai_model_registry import (
     get_free_model_ids,
     get_model_registry_snapshot,
     get_task_model_candidates,
+    get_task_ranked_model_candidates,
     is_model_eligible,
 )
 from core.ai_benchmark import (
@@ -57,6 +58,30 @@ class FreeModelRegistryTests(unittest.TestCase):
         self.assertIn("nvidia/nemotron-3.5-super-vl:free", strategy)
         self.assertNotIn("nvidia/nemotron-3-ultra-550b-a55b:free", strategy)
         self.assertIn("nvidia/nemotron-3-ultra-550b-a55b:free", briefing)
+
+    def test_task_model_order_interleaves_providers_by_capability(self):
+        order = get_task_ranked_model_candidates("channel_strategy", require_json=True)
+        self.assertEqual(
+            order[:3],
+            [
+                ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+                ("groq", "openai/gpt-oss-120b"),
+                ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+            ],
+        )
+
+    def test_task_model_order_excludes_models_that_cannot_return_required_json(self):
+        order = get_task_ranked_model_candidates("channel_strategy", require_json=True)
+        self.assertNotIn(("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), order)
+
+    def test_batch_parser_and_comment_orders_do_not_lead_with_tiny_fallback_model(self):
+        parser = get_task_ranked_model_candidates("batch_parser", require_json=True)
+        comments = get_task_ranked_model_candidates("comments", require_json=True)
+        self.assertEqual(parser[0], ("gemini", "gemini-3.1-flash-lite"))
+        self.assertEqual(parser[1], ("openrouter", "google/gemma-4-26b-a4b-it:free"))
+        self.assertEqual(comments[1], ("openrouter", "google/gemma-4-26b-a4b-it:free"))
+        self.assertGreater(parser.index(("openrouter", "liquid/lfm-3-1.7b:free")), 3)
+        self.assertGreater(comments.index(("openrouter", "liquid/lfm-3-1.7b:free")), 3)
 
     def test_openrouter_task_filter_rejects_text_only_models_for_json_tasks(self):
         self.assertFalse(
