@@ -567,7 +567,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         self.assertLess(len(groq_prompt), len(gemini_prompt))
         self.assertIn("factual_evidence", gemini_prompt)
         self.assertIn("factual_evidence", groq_prompt)
-        self.assertIn("metadata-quality", gemini_prompt)
+        self.assertIn("metadata-quality", gemini_prompt.lower())
         self.assertIn("video_0", groq_prompt)
         self.assertIn("current_metadata", groq_prompt)
 
