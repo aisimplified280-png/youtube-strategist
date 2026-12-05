@@ -265,9 +265,9 @@ def get_task_ranked_model_candidates(
 ) -> list[tuple[str, str]]:
     """Return one capability-ranked sequence interleaving providers for a task."""
     task_key = str(task or "default").strip().lower()
-    preferred = TASK_MODEL_ROUTING_ORDER.get(
-        task_key, TASK_MODEL_ROUTING_ORDER["default"]
-    )
+    if task_key not in TASK_MODEL_ROUTING_ORDER:
+        task_key = "default"
+    preferred = TASK_MODEL_ROUTING_ORDER[task_key]
     result: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for provider, model_id in preferred:
