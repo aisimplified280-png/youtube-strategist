@@ -225,9 +225,15 @@ def render_live_model_benchmark(secrets):
                         st.error(f"Could not save benchmark score: {type(error).__name__}: {str(error)[:220]}")
 
         history = list_recent_benchmark_results(secrets, limit=12) if store_ready else []
+        st.markdown("**Recent benchmark history**")
         if history:
-            st.markdown("**Recent benchmark history**")
             st.dataframe(history, use_container_width=True, hide_index=True)
+        elif store_ready:
+            st.info(
+                "The Supabase benchmark table is ready, but no model evaluations have been saved yet. "
+                "Run the same synthetic task fixture against candidates from each provider, inspect the outputs, "
+                "and save the eight-dimension human score to start building a trustworthy comparison."
+            )
 
 
 def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds=None, token_store=None):
