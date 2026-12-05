@@ -1244,7 +1244,7 @@ Safety and evidence rules:
 8. factual_evidence must be an exact contiguous excerpt from one source field (title, description, or one tag) of the same video's current_metadata. No paraphrasing. Without proof, choose no_change.
 9. fields_to_modify must list only fields actually proposed. Do not add factual claims, unrequested fields, or unsupported facts.
 10. The configured autonomous-publish confidence threshold is {threshold:.2f}. Decision values: auto_publish (confidence >= {threshold:.2f}), review, no_change.
-11. auto_publish requires a clear, grounded packaging issue and confidence >= {threshold:.2f}. Review requires >=0.65 or a concrete creator decision. Otherwise choose no_change. Never inflate confidence; the independent gatekeeper and owner policy remain authoritative.
+11. auto_publish requires a clear, grounded packaging issue and confidence >= {threshold:.2f}. Review requires >=0.65 or a concrete creator decision. Otherwise choose no_change. Do not inflate confidence; the independent gatekeeper and owner policy remain authoritative.
 
 Return JSON with exactly these top-level keys:
 - executive_summary: string
