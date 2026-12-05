@@ -771,13 +771,17 @@ def parse_batch_instructions(
         "ai": dict(secrets.get("ai") or {}) if isinstance(secrets, Mapping) else {},
         "gemini": dict((secrets.get("gemini") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("gemini"), Mapping) else {}),
         "groq": dict((secrets.get("groq") or secrets.get("chatgroq") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("groq") or secrets.get("chatgroq") or {}, Mapping) else {}),
+        "openrouter": dict((secrets.get("openrouter") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("openrouter"), Mapping) else {}),
         "supabase": dict((secrets.get("supabase") or {}) if isinstance(secrets, Mapping) and isinstance(secrets.get("supabase"), Mapping) else {}),
     }
     if isinstance(secrets, Mapping):
         for secret_key in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "AI_USAGE_BUDGET_ENABLED",
                            "AI_USAGE_BUDGET_FAIL_CLOSED", "AI_DAILY_BUDGET_GEMINI_REQUESTS",
                            "AI_DAILY_BUDGET_GEMINI_TOKENS", "AI_DAILY_BUDGET_GROQ_REQUESTS",
-                           "AI_DAILY_BUDGET_GROQ_TOKENS", "AI_USAGE_BUDGET_TIMEZONE"):
+                           "AI_DAILY_BUDGET_GROQ_TOKENS", "AI_DAILY_BUDGET_OPENROUTER_REQUESTS",
+                           "AI_DAILY_BUDGET_OPENROUTER_TOKENS", "AI_USAGE_BUDGET_TIMEZONE",
+                           "OPENROUTER_API_KEY", "OPENROUTER_ENABLED",
+                           "OPENROUTER_ALLOW_PRIVATE_DATA"):
             if secrets.get(secret_key) is not None:
                 route_config[secret_key] = secrets.get(secret_key)
     if gemini_key:
@@ -797,15 +801,10 @@ def parse_batch_instructions(
 
     # 2. Try only the selected provider unless explicit fallback policy enables another.
     ai_plan = None
-    selected_key = (
-        routing_profile.get("gemini_key") if routing_profile and routing_profile["provider"] == "gemini"
-        else routing_profile.get("groq_key") if routing_profile else None
+    has_eligible_ranked_model = bool(
+        routing_profile and routing_profile.get("model_order")
     )
-    fallback_key = (
-        routing_profile.get("groq_key") if routing_profile and routing_profile["provider"] == "gemini"
-        else routing_profile.get("gemini_key") if routing_profile else None
-    )
-    if selected_key or (routing_profile and routing_profile.get("allow_cross_provider_fallback") and fallback_key):
+    if has_eligible_ranked_model:
         candidate_plan = _interpret_batch_instructions_with_ai(
             text,
             groq_key=groq_key,
