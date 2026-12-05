@@ -68,6 +68,54 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         gemini.assert_not_called()
         self.assertEqual(budget.reserve.call_count, 2)
 
+    @patch("core.llm.AIUsageBudget")
+    def test_invalid_structured_response_advances_to_next_ranked_provider(self, budget_class):
+        budget = budget_class.return_value
+        budget.enabled = True
+        budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
+        router = LLMRouter({
+            "ai": {"allow_model_fallbacks": True, "allow_cross_provider_fallback": True},
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+        }, task="default")
+
+        def validate(raw):
+            if raw != '{"valid":true}':
+                raise ValueError("invalid JSON schema")
+
+        with patch(
+            "core.llm.call_gemini_api", return_value="not-json"
+        ) as gemini, patch(
+            "core.llm.call_groq_api", return_value='{"valid":true}'
+        ) as groq:
+            result = router.generate("prompt", response_validator=validate)
+
+        self.assertEqual(result, ('{"valid":true}', "Groq", "openai/gpt-oss-20b"))
+        gemini.assert_called_once()
+        groq.assert_called_once()
+        self.assertEqual(budget.reserve.call_count, 2)
+        self.assertEqual(budget.settle.call_count, 2)
+
+    @patch("core.llm.AIUsageBudget")
+    def test_groq_model_is_skipped_before_request_when_estimated_tpm_would_be_exceeded(self, budget_class):
+        budget = budget_class.return_value
+        budget.enabled = True
+        router = LLMRouter({
+            "ai": {
+                "provider": "groq",
+                "allow_model_fallbacks": False,
+                "allow_cross_provider_fallback": False,
+            },
+            "groq": {"api_key": "groq-key"},
+        }, task="metadata_editor")
+
+        with patch("core.llm.call_groq_api") as groq:
+            with self.assertRaisesRegex(LLMError, "exceeds the model's listed per-minute ceiling"):
+                router.generate("a" * 12000)
+
+        groq.assert_not_called()
+        budget.reserve.assert_not_called()
+
     def test_cross_provider_fallback_can_be_disabled_by_owner_policy(self):
         router = LLMRouter({
             "ai": {"provider": "gemini", "allow_model_fallbacks": False, "allow_cross_provider_fallback": False},
