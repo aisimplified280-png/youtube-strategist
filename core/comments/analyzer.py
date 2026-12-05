@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 from core.llm import (
     LLMError,
@@ -116,12 +116,18 @@ def _parse_analysis(raw: str) -> dict | None:
     }
 
 
-def _generate_groq_first(secrets: dict, prompt: str) -> tuple[str, str, str]:
-    """Compatibility wrapper around the task-aware Gemini-first, Groq-budgeted gateway."""
+def _generate_groq_first(
+    secrets: dict,
+    prompt: str,
+    response_validator: Callable[[str], Any] | None = None,
+) -> tuple[str, str, str]:
+    """Compatibility wrapper around the comments task's capability-ranked model gateway."""
 
     try:
         router = LLMRouter(secrets or {}, task="comments")
-        return router.generate(prompt)
+        if response_validator is None:
+            return router.generate(prompt)
+        return router.generate(prompt, response_validator=response_validator)
     except LLMError as error:
         raise CommentAnalysisError(str(error)) from error
 
@@ -170,28 +176,43 @@ Rules:
 Thread:
 {json.dumps(context, ensure_ascii=False)}
 """
+    validated_analysis: dict[str, Any] = {}
+
+    def validate_comment_response(raw_text: str):
+        parsed_value = _parse_analysis(raw_text)
+        if not parsed_value:
+            raise ValueError("Comment analysis did not satisfy the required classification and reply schema.")
+        validated_analysis.clear()
+        validated_analysis.update(parsed_value)
+        return parsed_value
+
     try:
-        raw, provider, model = _generate_groq_first(secrets, prompt)
+        raw, provider, model = _generate_groq_first(
+            secrets, prompt, response_validator=validate_comment_response
+        )
     except CommentAnalysisError:
         fallback = _fallback_comment_analysis(text)
         fallback["provider"] = "rule-based fallback"
         fallback["model"] = "safe-clarification"
         return fallback
-    parsed = _parse_analysis(raw)
+    parsed = validated_analysis or _parse_analysis(raw)
     if not parsed:
         repair = (
             prompt
             + "\nReturn valid JSON only. Repair this response without adding facts:\n"
             + str(raw)[:2000]
         )
+        validated_analysis.clear()
         try:
-            raw, provider, model = _generate_groq_first(secrets, repair)
+            raw, provider, model = _generate_groq_first(
+                secrets, repair, response_validator=validate_comment_response
+            )
         except CommentAnalysisError:
             fallback = _fallback_comment_analysis(text)
             fallback["provider"] = "rule-based fallback"
             fallback["model"] = "safe-clarification"
             return fallback
-        parsed = _parse_analysis(raw)
+        parsed = validated_analysis or _parse_analysis(raw)
     if not parsed:
         raise CommentAnalysisError(
             "The AI provider returned invalid comment-analysis JSON after one repair attempt. "
