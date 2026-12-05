@@ -386,7 +386,7 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
                     "Next eligible candidates: "
                     + " → ".join(f"{provider}:{model}" for provider, model in ranked_order[1:7])
                 )
-            if selected_provider == "openrouter":
+            if first_provider == "openrouter":
                 st.caption("OpenRouter is restricted to the code-allowlisted :free model IDs. Paid model IDs and auto-routing are blocked.")
             if ai_profile["openrouter_key"] and not ai_profile["openrouter_private_data_approved"]:
                 st.warning("OpenRouter key detected but private-data use is disabled. Review OpenRouter and model-provider data terms before enabling it.")
