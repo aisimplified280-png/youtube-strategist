@@ -1336,6 +1336,11 @@ def generate_strategy_report(
     top_views = snapshot.get("top_videos_by_views") or []
     daily_trend = snapshot.get("daily_trend") or []
     benchmarks = snapshot.get("benchmarks") or {}
+    try:
+        configured_auto_threshold = float(min_confidence_auto_publish)
+    except (TypeError, ValueError):
+        configured_auto_threshold = 0.85
+    configured_auto_threshold = max(0.50, min(configured_auto_threshold, 1.00))
 
     prompt = _build_compact_strategy_prompt(
         snapshot,
