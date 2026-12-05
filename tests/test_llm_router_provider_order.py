@@ -15,7 +15,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Gemini response", "Gemini", "gemini-primary"))
+        self.assertEqual(result, ("Gemini response", "Gemini", "gemini-3.8-flash"))
         gemini.assert_called_once()
         self.assertEqual(gemini.call_args.args[:3], ("gemini-key", "gemini-3.8-flash", "prompt"))
         groq.assert_not_called()
@@ -36,6 +36,37 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         gemini.assert_called_once()
         groq.assert_called_once()
         self.assertEqual(groq.call_args.args[:3], ("groq-key", "qwen/qwen3.8-27b", "prompt"))
+
+    @patch("core.llm.AIUsageBudget")
+    def test_cross_provider_chain_follows_interleaved_task_model_order(self, budget_class):
+        from core.ai_usage import AIUsageBudgetError
+
+        budget = budget_class.return_value
+        budget.enabled = True
+        budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
+        router = LLMRouter({
+            "ai": {"provider": "gemini", "allow_model_fallbacks": True, "allow_cross_provider_fallback": True},
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": True,
+                "allow_private_data": True,
+            },
+        }, task="channel_strategy")
+        with patch(
+            "core.llm.call_openrouter_api",
+            side_effect=LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
+        ) as openrouter, patch(
+            "core.llm.call_groq_api", return_value="Groq model won"
+        ) as groq, patch("core.llm.call_gemini_api") as gemini:
+            result = router.generate("prompt")
+
+        self.assertEqual(result, ("Groq model won", "Groq", "openai/gpt-oss-120b"))
+        self.assertEqual(openrouter.call_args.args[1], "nvidia/nemotron-3.5-super-vl:free")
+        self.assertEqual(groq.call_args.args[1], "openai/gpt-oss-120b")
+        gemini.assert_not_called()
+        self.assertEqual(budget.reserve.call_count, 2)
 
     def test_cross_provider_fallback_can_be_disabled_by_owner_policy(self):
         router = LLMRouter({
@@ -101,7 +132,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
         })
         with patch("core.llm.call_groq_api", return_value="Groq response") as groq, patch(
-            "core.llm.call_gemini_api"
+            "core.llm.call_gemini_api", return_value="Gemini response"
         ) as gemini:
             result = router.generate("prompt")
         self.assertEqual(result, ("Gemini response", "Gemini", "gemini-3.8-flash"))
