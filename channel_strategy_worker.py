@@ -1382,7 +1382,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             "strategy_report": strategy_report,
             "model_name": (
                 "deterministic" if model_used == "deterministic"
-                else model_used if str(model_used).startswith(("gemini:", "groq:"))
+                else model_used if str(model_used).startswith(("gemini:", "groq:", "openrouter:"))
                 else f"gemini:{model_used}"
             ),
             "error": analysis_error,
