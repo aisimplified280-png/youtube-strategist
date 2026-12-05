@@ -4,11 +4,11 @@ from unittest.mock import patch
 from core.llm import LLMError, LLMRouter, resolve_ai_profile
 
 
-class LLMRouterProviderOrderTests(unittest.TestCase):
-    def test_gemini_is_primary_even_when_groq_credentials_exist(self):
+class LLMRouterCapabilityOrderTests(unittest.TestCase):
+    def test_best_task_model_is_first_even_when_multiple_provider_keys_exist(self):
         router = LLMRouter({
-            "groq": {"api_key": "groq-key", "model": "groq-primary"},
-            "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
+            "groq": {"api_key": "groq-key"},
+            "gemini": {"api_key": "gemini-key"},
         })
         with patch("core.llm.call_gemini_api", return_value="Gemini response") as gemini, patch(
             "core.llm.call_groq_api"
@@ -17,7 +17,7 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
 
         self.assertEqual(result, ("Gemini response", "Gemini", "gemini-primary"))
         gemini.assert_called_once()
-        self.assertEqual(gemini.call_args.args[:3], ("gemini-key", "gemini-primary", "prompt"))
+        self.assertEqual(gemini.call_args.args[:3], ("gemini-key", "gemini-3.8-flash", "prompt"))
         groq.assert_not_called()
 
     def test_gemini_failure_uses_groq_when_both_keys_are_available(self):
@@ -32,10 +32,10 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
         ) as gemini, patch("core.llm.call_groq_api", return_value="Groq fallback") as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq fallback", "Groq", "groq-primary"))
+        self.assertEqual(result, ("Groq fallback", "Groq", "qwen/qwen3.8-27b"))
         gemini.assert_called_once()
         groq.assert_called_once()
-        self.assertEqual(groq.call_args.args[:3], ("groq-key", "groq-primary", "prompt"))
+        self.assertEqual(groq.call_args.args[:3], ("groq-key", "qwen/qwen3.8-27b", "prompt"))
 
     def test_cross_provider_fallback_can_be_disabled_by_owner_policy(self):
         router = LLMRouter({
@@ -67,11 +67,8 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
 
     def test_model_fallback_chain_is_enabled_by_default_for_configured_models(self):
         router = LLMRouter({
-            "gemini": {
-                "api_key": "gemini-key",
-                "model": "gemini-primary",
-                "fallback_models": ["gemini-fallback"],
-            }
+            "ai": {"allow_cross_provider_fallback": False},
+            "gemini": {"api_key": "gemini-key"},
         })
         with patch(
             "core.llm.call_gemini_api",
@@ -81,17 +78,13 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
             ],
         ) as gemini:
             result = router.generate("prompt")
-        self.assertEqual(result, ("Fallback response", "Gemini", "gemini-fallback"))
+        self.assertEqual(result, ("Fallback response", "Gemini", "gemini-3.7-flash"))
         self.assertEqual(gemini.call_count, 2)
 
     def test_model_fallbacks_can_be_disabled_explicitly(self):
         router = LLMRouter({
-            "ai": {"allow_model_fallbacks": False},
-            "gemini": {
-                "api_key": "gemini-key",
-                "model": "gemini-primary",
-                "fallback_models": ["gemini-fallback"],
-            }
+            "ai": {"allow_model_fallbacks": False, "allow_cross_provider_fallback": False},
+            "gemini": {"api_key": "gemini-key"}
         })
         with patch(
             "core.llm.call_gemini_api",
@@ -101,7 +94,7 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
                 router.generate("prompt")
         gemini.assert_called_once()
 
-    def test_groq_is_used_when_explicitly_selected(self):
+    def test_explicit_provider_selection_does_not_override_task_model_ranking(self):
         router = LLMRouter({
             "ai": {"provider": "groq"},
             "groq": {"api_key": "groq-key", "model": "groq-primary"},
@@ -111,9 +104,9 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
             "core.llm.call_gemini_api"
         ) as gemini:
             result = router.generate("prompt")
-        self.assertEqual(result, ("Groq response", "Groq", "groq-primary"))
-        groq.assert_called_once()
-        gemini.assert_not_called()
+        self.assertEqual(result, ("Gemini response", "Gemini", "gemini-3.8-flash"))
+        gemini.assert_called_once()
+        groq.assert_not_called()
 
     def test_routine_tasks_get_the_cost_efficient_flash_lite_profile(self):
         profile = resolve_ai_profile({
@@ -186,7 +179,7 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq under remaining budget", "Groq", "groq-primary"))
+        self.assertEqual(result, ("Groq under remaining budget", "Groq", "qwen/qwen3.8-27b"))
         gemini.assert_not_called()
         groq.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 2)
@@ -218,7 +211,7 @@ class LLMRouterProviderOrderTests(unittest.TestCase):
     def test_no_selected_or_fallback_provider_key_fails_closed(self):
         router = LLMRouter({"gemini": {}, "groq": {}})
         with patch("core.llm.call_groq_api") as groq, patch("core.llm.call_gemini_api") as gemini:
-            with self.assertRaisesRegex(LLMError, "No API key configured"):
+            with self.assertRaisesRegex(LLMError, "No configured free model"):
                 router.generate("prompt")
         groq.assert_not_called()
         gemini.assert_not_called()
