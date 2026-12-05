@@ -499,7 +499,7 @@ def _call_groq_json(api_key: str, model: str, prompt: str) -> Dict[str, Any]:
         },
         "groq": {"api_key": api_key, "model": model or DEFAULT_GROQ_MODEL},
     }, task="batch_parser")
-    raw, _provider, _model = router.generate(prompt)
+    raw, _provider, _model = router.generate(prompt, response_validator=validate_batch_response)
     return _decode_batch_provider_json(raw)
 
 
@@ -652,6 +652,26 @@ Parsing rules:
     except Exception as error:
         log.warning("Could not initialize shared AI router for batch parsing: %s", type(error).__name__)
         return None
+
+    def validate_batch_response(raw_text: str):
+        cleaned = str(raw_text or "").strip()
+        fence = chr(96) * 3
+        if cleaned.startswith(fence):
+            cleaned = cleaned[len(fence):].strip()
+            if cleaned.lower().startswith("json"):
+                cleaned = cleaned[4:].strip()
+        if cleaned.endswith(fence):
+            cleaned = cleaned[:-len(fence)].strip()
+        first, last = cleaned.find("{"), cleaned.rfind("}")
+        if first < 0 or last <= first:
+            raise ValueError("No JSON object found in the batch parser response.")
+        parsed = json.loads(cleaned[first:last + 1])
+        valid, errors = validate_batch_instructions_schema(parsed)
+        if not valid:
+            raise ValueError("; ".join(errors[:6]))
+        if not parsed.get("videos"):
+            raise ValueError("Batch parser did not return any video instructions.")
+        return parsed
 
     # The router accounts for token usage, applies model/provider fallbacks and
     # never retries a non-recoverable authentication or request-shape error.
