@@ -151,11 +151,12 @@ redirect_uri = "https://<app-name>.streamlit.app/~/+/"
 [security]
 state_secret = "REPLACE_WITH_ANOTHER_RANDOM_STRING_AT_LEAST_32_CHARS"
 
-# Shared app-wide AI routing policy. The dedicated GitHub Actions Channel Strategist has its own explicit fallback chain.
+# Shared app-wide task-ranked model routing. Model capability, not provider name,
+# determines the order whenever cross-provider routing is enabled.
 [ai]
 provider = "gemini"
-allow_model_fallbacks = false
-allow_cross_provider_fallback = false
+allow_model_fallbacks = true
+allow_cross_provider_fallback = true
 
 # Primary reasoning model. API billing is separate from any consumer Gemini subscription.
 [gemini]
@@ -166,8 +167,7 @@ fallback_models = []
 batch_model = "gemini-3.5-flash-lite"
 batch_fallback_models = []
 
-# The scheduled Channel Strategist reads its Groq failover key from GitHub Actions GROQ_API_KEY.
-# This Streamlit secret is for other app tasks only when you explicitly enable Groq in [ai].
+# Groq is another candidate in the shared task-ranked model order when configured and enabled.
 # [groq]
 # api_key = "gsk_YOUR_GROQ_API_KEY"
 # model = "openai/gpt-oss-120b"
