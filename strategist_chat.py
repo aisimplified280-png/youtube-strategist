@@ -658,15 +658,14 @@ def _fetch_metadata_performance_context(
     is_owner: bool,
     cache_ttl_seconds: int = 900,
 ) -> Dict[str, Any]:
-    """Return cached raw target-video analytics and available thumbnail reach data.
+    """Return cached raw target-video Analytics, Data API and optional reach evidence.
 
-    This workflow deliberately avoids channel peer/cohort calculations while the
-    owner's additional YouTube-derived-metrics use case remains unapproved.
+    Every measurement stays scoped to this owner-verified target video. Analytics
+    and Data API lifetime figures are labelled separately; no peer/cohort data is
+    calculated here.
     """
     if not is_owner:
         return {"availability": "Unavailable: target ownership is not verified."}
-    if analytics is None:
-        return {"availability": "Unavailable: YouTube Analytics is not connected."}
 
     cache = st.session_state.get("_metadata_performance_cache")
     if not isinstance(cache, dict):
@@ -682,19 +681,28 @@ def _fetch_metadata_performance_context(
         return deepcopy(cached["evidence"])
 
     try:
+        # Data API context and Reporting reach can still be useful when the
+        # Analytics client is not available. Do not return early in that case.
         video = connector._resolve_video(youtube, video_id)
         start_date, end_date = connector._analytics_window(video)
-        raw_rows = connector._query_analytics(
-            analytics,
-            start_date.isoformat(),
-            end_date.isoformat(),
-            (
-                "views,estimatedMinutesWatched,averageViewDuration,"
-                "averageViewPercentage,likes,comments,shares,"
-                "subscribersGained,subscribersLost"
-            ),
-            video_id=video_id,
-        )
+        raw_rows = []
+        analytics_status = "Unavailable: YouTube Analytics is not connected."
+        if analytics is not None:
+            raw_rows = connector._query_analytics(
+                analytics,
+                start_date.isoformat(),
+                end_date.isoformat(),
+                (
+                    "views,estimatedMinutesWatched,averageViewDuration,"
+                    "averageViewPercentage,likes,comments,shares,"
+                    "subscribersGained,subscribersLost"
+                ),
+                video_id=video_id,
+            )
+            analytics_status = (
+                "Available" if raw_rows else "No target-video Analytics row was returned."
+            )
+
         metrics = raw_rows[0] if raw_rows else {}
         metric_fields = (
             "views", "estimatedMinutesWatched", "averageViewDuration",
@@ -716,15 +724,24 @@ def _fetch_metadata_performance_context(
                 data_api_metrics[field] = int(raw_value) if raw_value not in (None, "") else None
             except (TypeError, ValueError):
                 data_api_metrics[field] = None
+
+        duration_seconds = None
+        raw_duration = content_details.get("duration")
+        if raw_duration:
+            try:
+                duration_seconds = connector._parse_duration_seconds(raw_duration)
+            except (TypeError, ValueError):
+                duration_seconds = None
+
         evidence = {
-            "availability": "Available" if raw_rows else "No target-video analytics row was returned.",
+            "availability": analytics_status,
             "analytics_period": {
                 "start_date": start_date.isoformat(),
                 "end_date": end_date.isoformat(),
             },
             "data_api_video_context": {
                 "published_at": (video.get("snippet") or {}).get("publishedAt"),
-                "duration_seconds": connector._parse_duration_seconds(content_details.get("duration", "")),
+                "duration_seconds": duration_seconds,
                 "category_id": (video.get("snippet") or {}).get("categoryId"),
                 "default_language": (video.get("snippet") or {}).get("defaultLanguage"),
                 "default_audio_language": (video.get("snippet") or {}).get("defaultAudioLanguage"),
@@ -766,7 +783,13 @@ def _fetch_metadata_performance_context(
     except Exception as error:
         evidence = {
             "availability": f"Unavailable: {type(error).__name__}.",
-            "note": "Do not infer performance causes from missing analytics.",
+            "note": "Do not infer performance causes from missing evidence.",
+            "target_metrics": {},
+            "thumbnail_reach": {
+                "impressions": None,
+                "ctr_percent": None,
+                "availability": "Unavailable because the target-video context could not be loaded.",
+            },
         }
 
     cache[video_id] = {"fetched_at": now, "evidence": deepcopy(evidence)}
@@ -775,7 +798,6 @@ def _fetch_metadata_performance_context(
         cache.pop(oldest, None)
     st.session_state["_metadata_performance_cache"] = cache
     return evidence
-
 
 def _build_prompt(
     target, reference, transcript, transcript_status, history, instruction,
