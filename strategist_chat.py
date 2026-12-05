@@ -404,8 +404,8 @@ def _generate_with_fallbacks(
     groq_key, groq_model, groq_fallbacks,
     gemini_key, gemini_model, gemini_fallbacks, prompt,
     validator=None, primary_provider="gemini",
-    allow_model_fallbacks=False,
-    allow_cross_provider_fallback=False,
+    allow_model_fallbacks=True,
+    allow_cross_provider_fallback=True,
     runtime_config=None,
     task="metadata_editor",
 ):
