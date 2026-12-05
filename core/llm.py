@@ -107,9 +107,6 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
         model for model in configured_openrouter_models
         if not model.endswith(":free")
         or model not in OPENROUTER_FREE_MODEL_ALLOWLIST
-        or not is_model_eligible(
-            "openrouter", model, task, require_json=require_openrouter_json
-        )
     ]
     if invalid_openrouter_models:
         raise ValueError(
