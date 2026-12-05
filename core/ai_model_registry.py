@@ -19,7 +19,9 @@ REGISTRY_SOURCES = {
     "openrouter_pricing": "https://openrouter.ai/pricing",
 }
 
-# task tags are benchmark suitability suggestions, not measured quality claims.
+# Task tags express eligibility and task-fit capability hypotheses, not measured
+# human-reviewed quality. Production ranking is intentionally cross-provider;
+# benchmark scores can later validate or revise these initial rankings.
 # supports_json is based on the provider/model interface capability snapshot.
 MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
     "gemini": [
@@ -54,8 +56,8 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
-# Candidate ordering is an initial task-fit hypothesis for the synthetic benchmark.
-# It is not promoted into production defaults; scores must be collected first.
+# Within-provider benchmark shortlists. Cross-provider production routing uses
+# TASK_MODEL_ROUTING_ORDER below; both are filtered through exact eligibility.
 TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
     "batch_metadata": {
         "gemini": ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"),
@@ -149,9 +151,9 @@ def is_model_eligible(
 
 
 
-# Cross-provider order is capability/task-fit based, not provider based.
-# These are conservative candidate priorities until the synthetic benchmark has
-# enough owner-reviewed scores to support empirical ranking. Each entry is
+# Production candidate order is capability/task-fit based, not provider based.
+# These are provisional task rankings until synthetic benchmarks have enough
+# owner-reviewed scores to support empirical ranking. Each entry is
 # (provider, exact_model_id); unsupported JSON/task combinations are filtered.
 TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
     "metadata_editor": (
