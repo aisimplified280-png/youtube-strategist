@@ -658,17 +658,16 @@ def _fetch_metadata_performance_context(
     is_owner: bool,
     cache_ttl_seconds: int = 900,
 ) -> Dict[str, Any]:
-    """Return cached raw target-video analytics and available thumbnail reach data.
+    """Return cached raw target-video Analytics, Data API and optional reach evidence.
 
-    This workflow deliberately avoids channel peer/cohort calculations while the
-    owner's additional YouTube-derived-metrics use case remains unapproved.
+    Every measurement stays scoped to this owner-verified target video. Analytics
+    and Data API lifetime figures are labelled separately; no peer/cohort data is
+    calculated here.
     """
     if not is_owner:
         return {"availability": "Unavailable: target ownership is not verified."}
-    if analytics is None:
-        return {"availability": "Unavailable: YouTube Analytics is not connected."}
 
-    cache = st.session_state.get("_copilot_metadata_performance_cache")
+    cache = st.session_state.get("_metadata_performance_cache")
     if not isinstance(cache, dict):
         cache = {}
     cached = cache.get(video_id)
@@ -682,19 +681,28 @@ def _fetch_metadata_performance_context(
         return deepcopy(cached["evidence"])
 
     try:
+        # Data API context and Reporting reach can still be useful when the
+        # Analytics client is not available. Do not return early in that case.
         video = connector._resolve_video(youtube, video_id)
         start_date, end_date = connector._analytics_window(video)
-        raw_rows = connector._query_analytics(
-            analytics,
-            start_date.isoformat(),
-            end_date.isoformat(),
-            (
-                "views,estimatedMinutesWatched,averageViewDuration,"
-                "averageViewPercentage,likes,comments,shares,"
-                "subscribersGained,subscribersLost"
-            ),
-            video_id=video_id,
-        )
+        raw_rows = []
+        analytics_status = "Unavailable: YouTube Analytics is not connected."
+        if analytics is not None:
+            raw_rows = connector._query_analytics(
+                analytics,
+                start_date.isoformat(),
+                end_date.isoformat(),
+                (
+                    "views,estimatedMinutesWatched,averageViewDuration,"
+                    "averageViewPercentage,likes,comments,shares,"
+                    "subscribersGained,subscribersLost"
+                ),
+                video_id=video_id,
+            )
+            analytics_status = (
+                "Available" if raw_rows else "No target-video Analytics row was returned."
+            )
+
         metrics = raw_rows[0] if raw_rows else {}
         metric_fields = (
             "views", "estimatedMinutesWatched", "averageViewDuration",
@@ -707,16 +715,43 @@ def _fetch_metadata_performance_context(
             if isinstance(metrics.get(key), (int, float))
             and not isinstance(metrics.get(key), bool)
         }
+        content_details = video.get("contentDetails") or {}
+        data_api_stats = video.get("statistics") or {}
+        data_api_metrics = {}
+        for field in ("viewCount", "likeCount", "commentCount"):
+            raw_value = data_api_stats.get(field)
+            try:
+                data_api_metrics[field] = int(raw_value) if raw_value not in (None, "") else None
+            except (TypeError, ValueError):
+                data_api_metrics[field] = None
+
+        duration_seconds = None
+        raw_duration = content_details.get("duration")
+        if raw_duration:
+            try:
+                duration_seconds = connector._parse_duration_seconds(raw_duration)
+            except (TypeError, ValueError):
+                duration_seconds = None
+
         evidence = {
-            "availability": "Available" if raw_rows else "No target-video analytics row was returned.",
+            "availability": analytics_status,
             "analytics_period": {
                 "start_date": start_date.isoformat(),
                 "end_date": end_date.isoformat(),
             },
+            "data_api_video_context": {
+                "published_at": (video.get("snippet") or {}).get("publishedAt"),
+                "duration_seconds": duration_seconds,
+                "category_id": (video.get("snippet") or {}).get("categoryId"),
+                "default_language": (video.get("snippet") or {}).get("defaultLanguage"),
+                "default_audio_language": (video.get("snippet") or {}).get("defaultAudioLanguage"),
+                "lifetime_statistics": data_api_metrics,
+            },
             "target_metrics": target_metrics,
             "analysis_scope": (
-                "Raw metrics for this target video only. No peer/cohort comparisons "
-                "or channel-wide derived patterns were calculated."
+                "Raw measurements for this target video only. Data API counts are lifetime totals; "
+                "Analytics figures use the explicit period above. No peer/cohort comparisons, "
+                "custom cross-video metrics or channel-wide derived patterns were calculated."
             ),
         }
 
@@ -748,21 +783,26 @@ def _fetch_metadata_performance_context(
     except Exception as error:
         evidence = {
             "availability": f"Unavailable: {type(error).__name__}.",
-            "note": "Do not infer performance causes from missing analytics.",
+            "note": "Do not infer performance causes from missing evidence.",
+            "target_metrics": {},
+            "thumbnail_reach": {
+                "impressions": None,
+                "ctr_percent": None,
+                "availability": "Unavailable because the target-video context could not be loaded.",
+            },
         }
 
     cache[video_id] = {"fetched_at": now, "evidence": deepcopy(evidence)}
     while len(cache) > 8:
         oldest = min(cache, key=lambda key: (cache.get(key) or {}).get("fetched_at", 0))
         cache.pop(oldest, None)
-    st.session_state["_copilot_metadata_performance_cache"] = cache
+    st.session_state["_metadata_performance_cache"] = cache
     return evidence
-
 
 def _build_prompt(
     target, reference, transcript, transcript_status, history, instruction,
     *, target_transcript="", target_transcript_status="Target transcript not supplied.",
-    performance_context=None, field_intents=None,
+    performance_context=None, field_intents=None, retention_context=None,
 ):
     """Construct rigorous metadata formulation prompt adhering to AI Simplified Lab standards."""
     recent = history[-MAX_HISTORY_TURNS:]
@@ -774,6 +814,13 @@ def _build_prompt(
     )
     field_intents_json = json.dumps(
         field_intents or {},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    retention_json = json.dumps(
+        retention_context or {
+            "availability": "Not included. Do not infer retention performance or editing causes."
+        },
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -817,6 +864,9 @@ Rules:
 - Treat average view duration and average percentage viewed as descriptive values only. Do not label them weak or strong without an explicit benchmark supplied in context.
 - This workflow must not calculate peer/cohort comparisons, channel-wide patterns, custom derived metrics, or cross-video rankings. Those remain disabled pending the owner's additional YouTube approval.
 - Do not claim low reach, poor retention, or weak engagement from raw values without a valid baseline. State what the returned measurements do and do not establish.
+- Retention evidence, when explicitly included below, is for cautious editorial context. Audience watch ratio is not a viewer-survival percentage and can exceed 1.0 when segments are replayed.
+- A retention drop is not proof of why viewers left. Do not claim that metadata changes will fix an in-video pacing, explanation, audio, or editing problem.
+- Use retention findings to distinguish a packaging mismatch from an editing opportunity. Suggest a title or description adjustment only when the measured curve and transcript show a credible promise mismatch; otherwise label the needed change as an editorial experiment outside this metadata editor.
 - Recommend metadata edits only when a specific content-grounded change is justified. "No metadata change recommended" is an acceptable decision.
 - In assistant_message, state the measurable signals, unavailable evidence, what metadata can and cannot address, and the chosen next action.
 - Each rationale item must connect a proposed field change to specific evidence or content. Avoid generic SEO advice.
@@ -833,6 +883,9 @@ TARGET TRANSCRIPT WITH SOURCE CUE TIMECODES:
 
 MEASURED TARGET PERFORMANCE (use only as performance evidence; unavailable fields must remain unavailable):
 {performance_json}
+
+RETENTION INTELLIGENCE (included only after the owner explicitly selected the already-loaded same-video report and the YouTube derived-metrics approval gate is enabled):
+{retention_json}
 
 FIELD INTENT CONTRACT (authoritative):
 {field_intents_json}
@@ -1085,7 +1138,15 @@ def _extract_title_angles(structured_angles: Any) -> List[Dict[str, str]]:
 
 
 def generate_metadata_optimization(
-    youtube, secrets: Optional[Dict[str, Any]], video_id: str, current_resource: Dict[str, Any]
+    youtube,
+    secrets: Optional[Dict[str, Any]],
+    video_id: str,
+    current_resource: Dict[str, Any],
+    *,
+    analytics=None,
+    reporting=None,
+    credentials=None,
+    retention_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate a grounded, validated owner-channel metadata proposal for manual review."""
     if youtube is None:
@@ -1103,16 +1164,30 @@ def generate_metadata_optimization(
         raise ValueError("The video has no published title to ground an optimization.")
     transcript, transcript_status = _transcript_text(video_id)
     target = {
-        "video_id": video_id, "title": title,
+        "video_id": video_id,
+        "title": title,
         "description": str(live_snippet.get("description") or ""),
         "tags": [str(tag).strip() for tag in (live_snippet.get("tags") or []) if str(tag).strip()],
+        "category_id": str(live_snippet.get("categoryId") or ""),
+        "default_language": str(live_snippet.get("defaultLanguage") or ""),
+        "default_audio_language": str(live_snippet.get("defaultAudioLanguage") or ""),
+        "localizations": deepcopy((current_resource or {}).get("localizations") or {}),
+        "recording_date": str(((current_resource or {}).get("recordingDetails") or {}).get("recordingDate") or ""),
+        "paid_product_placement_declared": (current_resource or {}).get("paidProductPlacementDetails", {}).get("hasPaidProductPlacement"),
     }
+    performance_context = _fetch_metadata_performance_context(
+        youtube, analytics, reporting, credentials, video_id, is_owner=True
+    )
     prompt = _build_prompt(
         target, {}, "", "No reference video supplied; reference comparison is disabled.", [],
-        "Review the complete current metadata and formulate the strongest supported optimization. "
+        "Review the complete current metadata and measured performance evidence. "
+        "Formulate the strongest supported optimization, using the transcript for topic accuracy. "
         "Return three distinct title angles, a complete improved description with relevant hashtags, "
-        "and separate YouTube tags. Explain the highest-impact changes.",
-        target_transcript=transcript, target_transcript_status=transcript_status,
+        "and separate YouTube tags. Explain the highest-impact changes and what metadata cannot fix.",
+        target_transcript=transcript,
+        target_transcript_status=transcript_status,
+        performance_context=performance_context,
+        retention_context=retention_context,
     )
     profile = resolve_ai_profile(secrets or {}, task="metadata_editor")
     result, provider, model = _generate_with_fallbacks(
@@ -1143,6 +1218,13 @@ def generate_metadata_optimization(
         "assistant_message": str(result.get("assistant_message") or "A metadata optimization proposal is ready for your review."),
         "rationale": [str(item) for item in rationale if str(item).strip()][:8],
         "provider": provider, "model": model, "transcript_status": transcript_status,
+        "performance_context": performance_context,
+        "retention_context_used": bool(retention_context),
+        "retention_period": {
+            "start_date": (retention_context or {}).get("period_start"),
+            "end_date": (retention_context or {}).get("period_end"),
+            "audience_type": (retention_context or {}).get("audience_type"),
+        } if retention_context else None,
     }
 
 

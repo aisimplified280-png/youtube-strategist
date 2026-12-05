@@ -12,6 +12,7 @@ import streamlit as st
 
 import youtube_analytics_connector as connector
 from strategist_chat import generate_metadata_optimization
+from ui.retention_intelligence import _derived_metrics_approval_enabled
 from core.metadata.resource import (
     SUPPORTED_PARTS,
     apply_approved_resource_proposal,
@@ -23,6 +24,93 @@ from core.metadata.resource import (
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 SECTIONS = ["Core", "Localization", "Status", "Recording", "Advanced"]
+
+def _loaded_retention_evidence(secrets: dict, video_id: str, *, max_curve_points: int = 72):
+    """Return only a currently loaded, same-video retention report when policy permits it."""
+    if not _derived_metrics_approval_enabled(secrets or {}):
+        return None, "Retention AI use is disabled until the configured YouTube derived-metrics approval flag is enabled."
+
+    retention = st.session_state.get("_retention_intel_retention")
+    retention_key = st.session_state.get("_retention_intel_retention_key")
+    if not isinstance(retention, dict) or not isinstance(retention_key, tuple):
+        return None, "No retention report is loaded in this app session."
+    video = retention.get("video") or {}
+    if str(video.get("video_id") or "") != str(video_id) or not retention_key or str(retention_key[0]) != str(video_id):
+        return None, "The loaded retention report belongs to a different video."
+    points = retention.get("points") or []
+    if len(points) < 3:
+        return None, "The loaded retention report does not contain enough points for optimization context."
+
+    # Keep the curve representative across the full video without flooding the prompt.
+    if len(points) <= max_curve_points:
+        selected_points = points
+    else:
+        indexes = sorted({
+            round(index * (len(points) - 1) / (max_curve_points - 1))
+            for index in range(max_curve_points)
+        })
+        selected_points = [points[index] for index in indexes]
+
+    curve = []
+    numeric_fields = (
+        "elapsedSeconds", "elapsedVideoTimeRatio", "audienceWatchRatio",
+        "relativeRetentionPerformance", "startedWatching", "stoppedWatching",
+        "totalSegmentImpressions",
+    )
+    for point in selected_points:
+        if not isinstance(point, dict):
+            continue
+        curve.append({
+            key: point.get(key) for key in numeric_fields
+            if isinstance(point.get(key), (int, float)) and not isinstance(point.get(key), bool)
+        })
+
+    period_start = str(retention.get("period_start") or "")
+    period_end = str(retention.get("period_end") or "")
+    audience_type = str(retention.get("audience_type") or "ORGANIC").upper()
+    expected_insight_key = (str(video_id), period_start, period_end, audience_type)
+    insights = st.session_state.get("_retention_intel_insights")
+    insight_key = st.session_state.get("_retention_intel_insight_key")
+    findings = []
+    limitations = []
+    if isinstance(insights, dict) and insight_key == expected_insight_key:
+        for item in (insights.get("moments") or [])[:6]:
+            if not isinstance(item, dict):
+                continue
+            findings.append({
+                "timestamp_seconds": item.get("timestamp_seconds"),
+                "type": item.get("type"),
+                "severity": item.get("severity"),
+                "source_evidence": str(item.get("source_evidence") or "")[:500],
+                "model_observation": str(item.get("model_observation") or "")[:500],
+                "interpretation": str(item.get("interpretation") or "")[:800],
+                "editor_action": str(item.get("editor_action") or "")[:800],
+                "transcript_excerpt": str(item.get("transcript_excerpt") or "")[:700],
+            })
+        limitations = [str(value)[:300] for value in (insights.get("limitations") or [])[:5]]
+
+    return {
+        "video_id": str(video_id),
+        "period_start": period_start,
+        "period_end": period_end,
+        "audience_type": audience_type,
+        "duration_seconds": video.get("duration_seconds"),
+        "point_count": len(points),
+        "curve_sample_count": len(curve),
+        "curve_points": curve,
+        "editorial_findings": findings,
+        "limitations": limitations,
+        "metric_semantics": {
+            "audienceWatchRatio": "Segment rewatch ratio, not the percentage of viewers still watching; it can exceed 1.0.",
+            "relativeRetentionPerformance": "YouTube's relative performance measure for videos of similar length.",
+            "startedWatching": "Segment starts, not unique viewers.",
+            "stoppedWatching": "Segment stops, not proof of why viewers left.",
+            "totalSegmentImpressions": "Segment impressions; do not relabel as unique people.",
+        },
+        "analysis_scope": "One owner video and one selected reporting window. No new peer cohorts or custom cross-video metrics were calculated.",
+    }, "Loaded same-video retention evidence is available for this optimization."
+
+
 
 
 def _parse_video_id(value: str) -> str | None:
@@ -400,7 +488,10 @@ def _render_advanced_form(video_id: str, before: dict, draft: dict, store, audit
             st.error(f"Could not stage advanced metadata: {error}")
 
 
-def render_metadata_editor(youtube, persistent_store, owner_subject: str, secrets: dict | None = None):
+def render_metadata_editor(
+    youtube, persistent_store, owner_subject: str, secrets: dict | None = None,
+    *, analytics=None, reporting=None, credentials=None,
+):
     st.header("Full Metadata Editor")
     st.caption("Edit supported YouTube metadata fields independently. Only explicitly approved changes are published.")
     if youtube is None:
@@ -495,14 +586,33 @@ def render_metadata_editor(youtube, persistent_store, owner_subject: str, secret
             "accurate promise. Tags are secondary; this editor does not have video-level CTR or retention "
             "for this specific upload, so it will not claim a predicted view or CTR lift."
         )
+        retention_context, retention_status = _loaded_retention_evidence(secrets or {}, video_id)
+        use_retention = False
+        if retention_context:
+            use_retention = st.checkbox(
+                "Include the loaded Retention Intelligence evidence for this video",
+                value=False,
+                key=f"metadata_editor_use_retention_{video_id}",
+                help="Adds the same-video retention curve and any matching editorial diagnosis to this AI request only.",
+            )
+            st.caption(retention_status + " This is optional and never enables new cross-video comparisons.")
+        else:
+            st.caption(retention_status)
+
         if st.button(
             "Generate optimizations", type="primary",
             key=f"metadata_generate_optimizations_{video_id}",
-            help="Generate three title angles, a revised description and relevant tags using current metadata and available captions.",
+            help="Generate title, description and tag options using current YouTube metadata, available Analytics, thumbnail reach and transcript.",
         ):
             try:
-                with st.spinner("Generating and validating metadata options..."):
-                    generated = generate_metadata_optimization(youtube, secrets or {}, video_id, before)
+                with st.spinner("Retrieving available evidence and validating metadata options..."):
+                    generated = generate_metadata_optimization(
+                        youtube, secrets or {}, video_id, before,
+                        analytics=analytics,
+                        reporting=reporting,
+                        credentials=credentials,
+                        retention_context=retention_context if use_retention else None,
+                    )
                 st.session_state["_metadata_editor_ai_proposal"] = {"video_id": video_id, **generated}
                 st.rerun()
             except Exception as error:
@@ -533,6 +643,19 @@ def render_metadata_editor(youtube, persistent_store, owner_subject: str, secret
                     value=", ".join((ai_proposal.get("proposed") or {}).get("tags") or []), height=90,
                 )
                 stage_optimization = st.form_submit_button("Stage optimization for review", type="primary")
+            performance = ai_proposal.get("performance_context") or {}
+            with st.expander("Measured evidence sent to the optimizer", expanded=False):
+                st.caption("Evidence is target-video-only. Unavailable measurements are not treated as zero.")
+                st.json(performance)
+                if ai_proposal.get("retention_context_used"):
+                    st.caption(
+                        "Retention Intelligence was included for this same video: "
+                        f"{(ai_proposal.get('retention_period') or {}).get('start_date', 'date unavailable')} "
+                        "to "
+                        f"{(ai_proposal.get('retention_period') or {}).get('end_date', 'date unavailable')}."
+                    )
+                else:
+                    st.caption("Retention evidence was not included in this request.")
             if ai_proposal.get("rationale"):
                 with st.expander("Why these optimizations were recommended", expanded=False):
                     for item in ai_proposal["rationale"]:

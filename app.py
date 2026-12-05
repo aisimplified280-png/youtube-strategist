@@ -339,6 +339,8 @@ def render_app():
                     "credential_fingerprint": cache_token,
                     "youtube": youtube,
                     "analytics": None,
+                    "reporting": None,
+                    "reporting_checked": False,
                 }
                 st.session_state["_youtube_api_client_cache"] = cache
 
@@ -364,6 +366,24 @@ def render_app():
                     st.session_state["_youtube_analytics_unavailable"] = (
                         f"Retention Analytics unavailable: {type(analytics_error).__name__}."
                     )
+
+            # Thumbnail impressions/CTR are sourced from the asynchronous YouTube
+            # Reporting API. Build it only for Metadata Editor and reuse it in-session.
+            if active_workspace_hint == "Metadata Editor" and youtube is not None:
+                cache = st.session_state.get("_youtube_api_client_cache") or {}
+                reporting = cache.get("reporting")
+                if not cache.get("reporting_checked"):
+                    try:
+                        reporting = build(
+                            "youtubereporting", "v1",
+                            credentials=yt_creds,
+                            cache_discovery=False,
+                        )
+                    except Exception:
+                        reporting = None
+                    cache["reporting"] = reporting
+                    cache["reporting_checked"] = True
+                    st.session_state["_youtube_api_client_cache"] = cache
         except Exception:
             youtube = None
             analytics = None
@@ -405,7 +425,10 @@ def render_app():
     elif active_workspace == "Batch Metadata":
         render_batch_metadata(youtube, persistent_store, subject, secrets=secrets)
     elif active_workspace == "Metadata Editor":
-        render_metadata_editor(youtube, persistent_store, subject, secrets=secrets)
+        render_metadata_editor(
+            youtube, persistent_store, subject, secrets=secrets,
+            analytics=analytics, reporting=reporting, credentials=yt_creds,
+        )
     elif active_workspace == "Comments Inbox":
         render_comments_inbox(youtube, persistent_store, subject, secrets)
     elif active_workspace == "Channel Strategist":

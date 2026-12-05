@@ -210,7 +210,7 @@ class StrategistChatTests(unittest.TestCase):
         state = {}
         with patch("strategist_chat.st.session_state", state), patch(
             "strategist_chat.connector._resolve_video",
-            return_value={"snippet": {"publishedAt": "2026-11-01T00:00:00Z"}},
+            return_value={"snippet": {"publishedAt": "2026-11-01T00:00:00Z"}, "statistics": {"viewCount": "1200"}},
         ), patch(
             "strategist_chat.connector._analytics_window",
             return_value=(date(2026, 11, 1), date(2026, 11, 28)),
@@ -262,13 +262,29 @@ class StrategistChatTests(unittest.TestCase):
             "tags": ["AI"], "categoryId": "28",
         }}
         live = {**resource["snippet"], "channelId": strategist_chat.connector.CHANNEL_ID}
+        performance = {
+            "availability": "Available",
+            "target_metrics": {"views": 1234, "averageViewPercentage": 48.5},
+            "thumbnail_reach": {"impressions": 900, "ctr_percent": 4.2},
+        }
+        retention = {
+            "video_id": "abcdefghijk",
+            "period_start": "2026-10-01",
+            "period_end": "2026-10-28",
+            "audience_type": "ORGANIC",
+            "editorial_findings": [{"timestamp_seconds": 24, "interpretation": "Viewers leave during the setup explanation."}],
+        }
         with patch("strategist_chat.connector.fetch_video_snippet", return_value=live), patch(
             "strategist_chat._transcript_text", return_value=("Transcript cue", "Available")
         ), patch(
+            "strategist_chat._fetch_metadata_performance_context", return_value=performance
+        ) as fetch_performance, patch(
             "strategist_chat._generate_with_fallbacks", return_value=(response, "Gemini", "test-model")
         ) as generate:
             output = strategist_chat.generate_metadata_optimization(
-                object(), {"groq": {"api_key": "groq-key"}, "gemini": {"api_key": "gemini-key"}}, "abcdefghijk", resource
+                object(), {"groq": {"api_key": "groq-key"}, "gemini": {"api_key": "gemini-key"}},
+                "abcdefghijk", resource, analytics=Mock(), reporting=Mock(), credentials=Mock(),
+                retention_context=retention,
             )
         self.assertEqual(output["provider"], "Gemini")
         self.assertEqual(len(output["title_angles"]), 3)
@@ -276,6 +292,14 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(generate.call_args.kwargs["primary_provider"], "gemini")
         self.assertTrue(generate.call_args.kwargs["allow_cross_provider_fallback"])
         self.assertIn("Transcript cue", generate.call_args.args[6])
+        self.assertIn('"views": 1234', generate.call_args.args[6])
+        self.assertIn('"ctr_percent": 4.2', generate.call_args.args[6])
+        self.assertIn("RETENTION INTELLIGENCE", generate.call_args.args[6])
+        self.assertIn("setup explanation", generate.call_args.args[6])
+        self.assertEqual(output["performance_context"], performance)
+        self.assertTrue(output["retention_context_used"])
+        self.assertEqual(output["retention_period"]["audience_type"], "ORGANIC")
+        fetch_performance.assert_called_once()
 
     def test_metadata_optimization_rejects_non_owner_video(self):
         resource = {"snippet": {
