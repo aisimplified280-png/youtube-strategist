@@ -1226,7 +1226,7 @@ Rules:
 - Use diagnosis labels only: packaging, metadata_quality, retention, distribution, conversion.
 - The configured autonomous-publish confidence threshold is {threshold:.2f}. Decision values: auto_publish (confidence >= {threshold:.2f}), review, no_change.
 - auto_publish is permitted only for clear evidence-backed packaging issues at confidence >= {threshold:.2f}; review requires confidence >= 0.65 or a specific creator decision; otherwise no_change.
-- Never inflate confidence. A separate gatekeeper and owner policy remain authoritative.
+- Do not inflate confidence. A separate gatekeeper and owner policy remain authoritative.
 - Return keys: executive_summary, patterns, growth_actions, content_ideas, metadata_candidates. Limit arrays to 5 each; use exact video IDs.
 """
     else:
