@@ -135,8 +135,8 @@ def process_one_job(store, cipher, groq_key, gemini_key):
         secrets = {
             "ai": {
                 "provider": os.getenv("AI_PROVIDER", "gemini"),
-                "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "false"),
-                "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "false"),
+                "allow_model_fallbacks": os.getenv("AI_ALLOW_MODEL_FALLBACKS", "true"),
+                "allow_cross_provider_fallback": os.getenv("AI_ALLOW_CROSS_PROVIDER_FALLBACK", "true"),
             },
             "groq": {
                 "api_key": groq_key,
@@ -157,6 +157,11 @@ def process_one_job(store, cipher, groq_key, gemini_key):
                     ).split(",")
                     if m.strip()
                 ],
+            },
+            "openrouter": {
+                "api_key": os.getenv("OPENROUTER_API_KEY", "").strip(),
+                "enabled": os.getenv("OPENROUTER_ENABLED", "false"),
+                "allow_private_data": os.getenv("OPENROUTER_ALLOW_PRIVATE_DATA", "false"),
             },
         }
         generator = build_batch_metadata_generator(secrets, youtube=youtube)
