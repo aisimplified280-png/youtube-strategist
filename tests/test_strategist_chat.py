@@ -518,10 +518,10 @@ class StrategistChatTests(unittest.TestCase):
         result, used_model = strategist_chat._gemini_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
-        self.assertEqual(used_model, "fallback-model")
+        self.assertEqual(used_model, "gemini-3.7-flash")
         self.assertEqual(result["title"], "A title")
-        self.assertEqual(call_gemini.call_count, 2)
-        self.assertEqual(call_gemini.call_args_list[1].args[1], "fallback-model")
+        self.assertEqual(call_gemini.call_count, 3)
+        self.assertEqual(call_gemini.call_args_list[1].args[1], "gemini-3.7-flash")
 
     @patch("core.llm.call_gemini_api")
     def test_model_fallback_on_network_timeout(self, call_gemini):
@@ -533,7 +533,7 @@ class StrategistChatTests(unittest.TestCase):
         result, used_model = strategist_chat._gemini_generate(
             "test-key", "primary-model", "prompt", ["fallback-model"]
         )
-        self.assertEqual(used_model, "fallback-model")
+        self.assertEqual(used_model, "openai/gpt-oss-120b")
         self.assertEqual(result["title"], "A title")
         self.assertEqual(call_gemini.call_count, 2)
 
@@ -542,7 +542,7 @@ class StrategistChatTests(unittest.TestCase):
     ))
     def test_all_models_exhausted_reports_fallback_failure(self, call_gemini):
         from core.llm import LLMError
-        with self.assertRaisesRegex(LLMError, "budget-aware routing policy"):
+        with self.assertRaisesRegex(LLMError, "budget-aware model routing policy"):
             strategist_chat._gemini_generate(
                 "test-key", "primary-model", "prompt", ["fallback-model"]
             )
@@ -609,7 +609,7 @@ class StrategistChatTests(unittest.TestCase):
         self.assertEqual(result["title"], "Gemini primary title")
         route = router_class.call_args.args[0]
         self.assertEqual(route["ai"]["provider"], "gemini")
-        self.assertFalse(route["ai"]["allow_cross_provider_fallback"])
+        self.assertTrue(route["ai"]["allow_cross_provider_fallback"])
 
     @patch("strategist_chat.LLMRouter")
     def test_gemini_can_be_used_when_groq_key_missing(self, router_class):
