@@ -12,6 +12,7 @@ from typing import Any
 import requests
 
 from core.llm import LLMError, LLMRouter, _clean_json_text
+from core.ai_model_registry import get_task_ranked_model_candidates
 
 log = logging.getLogger(__name__)
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -100,6 +101,7 @@ def evaluate_metadata_gatekeeper(
     critic_min_confidence: float = 0.85,
     timeout_seconds: int = 45,
     allow_groq_fallback: bool = True,
+    strategist_provider: str | None = None,
 ) -> dict:
     """Return PASS only after deterministic prechecks and an independent model critic.
 
@@ -124,10 +126,13 @@ def evaluate_metadata_gatekeeper(
 
     gemini_key = str(api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     alternate_groq_key = str(groq_api_key or os.getenv("GROQ_API_KEY", "")).strip()
-    if not gemini_key:
+    openrouter_api_key = str(os.getenv("OPENROUTER_API_KEY", "")).strip()
+    openrouter_enabled = os.getenv("OPENROUTER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on", "enabled"}
+    openrouter_private_data_approved = os.getenv("OPENROUTER_ALLOW_PRIVATE_DATA", "false").strip().lower() in {"1", "true", "yes", "on", "enabled"}
+    if not gemini_key and not alternate_groq_key and not (openrouter_enabled and openrouter_private_data_approved and openrouter_api_key):
         return {
             "decision": "HOLD", "confidence": 0.0,
-            "reason": "Gemini API key unavailable; independent gatekeeper failed closed.",
+            "reason": "No approved AI provider is available; independent gatekeeper failed closed.",
             "precheck": True,
         }
 
@@ -167,17 +172,34 @@ CANDIDATE:
 }, ensure_ascii=False)}
 """
 
+    # The gatekeeper must run on a different provider from the strategist
+    # whenever another approved provider is available. Within that constraint,
+    # choose the next model by task capability rather than provider order.
+    excluded_provider = str(strategist_provider or "").strip().lower()
+    ranked_critics = [
+        (provider_id, model_id)
+        for provider_id, model_id in get_task_ranked_model_candidates(
+            "metadata_gatekeeper", require_json=True
+        )
+        if provider_id != excluded_provider
+    ]
+    if not ranked_critics:
+        return {
+            "decision": "HOLD", "confidence": 0.0,
+            "reason": "No independent-provider model is eligible for gatekeeper review.",
+            "precheck": True,
+        }
+    openrouter_models = [model_id for provider_id, model_id in ranked_critics if provider_id == "openrouter"]
     runtime_config = {
         "ai": {
-            "provider": "gemini",
+            "provider": ranked_critics[0][0],
             "allow_model_fallbacks": True,
-            "allow_cross_provider_fallback": bool(alternate_groq_key and allow_groq_fallback),
+            "allow_cross_provider_fallback": True,
             "tasks": {
                 "metadata_gatekeeper": {
-                    "gemini_model": model or os.getenv("GEMINI_GATEKEEPER_MODEL", "gemini-3.8-flash"),
-                    "gemini_fallback_models": ["gemini-3.7-flash"],
-                    "groq_model": os.getenv("GROQ_GATEKEEPER_MODEL", "openai/gpt-oss-20b"),
-                    "groq_fallback_models": [],
+                    "model_order": [provider_id + ":" + model_id for provider_id, model_id in ranked_critics],
+                    "allow_model_fallbacks": True,
+                    "allow_cross_provider_fallback": True,
                     "generation": {
                         "max_output_tokens": 1200,
                         "thinking_level": "MEDIUM",
@@ -187,16 +209,26 @@ CANDIDATE:
             },
         },
         "gemini": {"api_key": gemini_key},
-        "groq": {"api_key": alternate_groq_key},
+        "groq": {"api_key": alternate_groq_key if allow_groq_fallback else ""},
+        "openrouter": {
+            "api_key": openrouter_api_key,
+            "enabled": openrouter_enabled,
+            "allow_private_data": openrouter_private_data_approved,
+            "model": openrouter_models[0] if openrouter_models else "baidu/ernie-5.5-flash-preview:free",
+            "fallback_models": openrouter_models[1:],
+        },
     }
     for env_key in (
-        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "AI_USAGE_BUDGET_ENABLED",
-        "AI_USAGE_BUDGET_FAIL_CLOSED", "AI_USAGE_BUDGET_TIMEZONE",
+        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY",
+        "AI_USAGE_BUDGET_ENABLED", "AI_USAGE_BUDGET_FAIL_CLOSED",
+        "AI_USAGE_BUDGET_TIMEZONE",
         "AI_DAILY_BUDGET_GEMINI_REQUESTS", "AI_DAILY_BUDGET_GEMINI_TOKENS",
         "AI_DAILY_BUDGET_GROQ_REQUESTS", "AI_DAILY_BUDGET_GROQ_TOKENS",
+        "AI_DAILY_BUDGET_OPENROUTER_REQUESTS", "AI_DAILY_BUDGET_OPENROUTER_TOKENS",
     ):
         if os.getenv(env_key) is not None:
             runtime_config[env_key] = os.getenv(env_key)
+
 
     try:
         router = LLMRouter(runtime_config, task="metadata_gatekeeper")
