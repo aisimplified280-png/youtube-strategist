@@ -102,6 +102,33 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         self.assertEqual(budget.settle.call_count, 2)
 
     @patch("core.llm.AIUsageBudget")
+    def test_groq_413_advances_to_next_compatible_model(self, budget_class):
+        budget = budget_class.return_value
+        budget.enabled = True
+        budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
+        router = LLMRouter({
+            "ai": {
+                "provider": "groq",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": False,
+            },
+            "groq": {"api_key": "groq-key"},
+        }, task="default")
+
+        with patch(
+            "core.llm.call_groq_api",
+            side_effect=[
+                LLMError("Request exceeds this model's current limit", provider="groq", status_code=413, recoverable=True),
+                "Recovered with next ranked model",
+            ],
+        ) as groq:
+            result = router.generate("small prompt")
+
+        self.assertEqual(result, ("Recovered with next ranked model", "Groq", "openai/gpt-oss-120b"))
+        self.assertEqual(groq.call_args_list[0].args[1], "qwen/qwen3.8-27b")
+        self.assertEqual(groq.call_args_list[1].args[1], "openai/gpt-oss-120b")
+
+    @patch("core.llm.AIUsageBudget")
     def test_groq_model_is_skipped_before_request_when_estimated_tpm_would_be_exceeded(self, budget_class):
         budget = budget_class.return_value
         budget.enabled = True
