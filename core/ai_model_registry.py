@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-04.1"
+REGISTRY_VERSION = "2026-12-05.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -146,6 +146,138 @@ def is_model_eligible(
     if require_json and not record.get("supports_json", False):
         return False
     return True
+
+
+
+# Cross-provider order is capability/task-fit based, not provider based.
+# These are conservative candidate priorities until the synthetic benchmark has
+# enough owner-reviewed scores to support empirical ranking. Each entry is
+# (provider, exact_model_id); unsupported JSON/task combinations are filtered.
+TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
+    "metadata_editor": (
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("gemini", "gemini-3.7-flash"),
+        ("gemini", "gemini-3.6-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "batch_metadata": (
+        ("gemini", "gemini-3.8-flash"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+    "batch_parser": (
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+    ),
+    "metadata_gatekeeper": (
+        ("gemini", "gemini-3.8-flash"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.7-flash"),
+    ),
+    "comments": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.5-flash-lite"),
+    ),
+    "daily_briefing": (
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "nvidia/nemotron-3.5-lightning:free"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.8-flash"),
+    ),
+    "channel_strategy": (
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("gemini", "gemini-2.5-pro"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+    ),
+    "retention": (
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.8-flash"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("gemini", "gemini-2.5-pro"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+    "playlist": (
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.7-flash"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "default": (
+        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-3.8-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "particle-ai/particle-1:free"),
+        ("gemini", "gemini-3.7-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+}
+
+
+def get_task_ranked_model_candidates(
+    task: str,
+    *,
+    require_json: bool = True,
+) -> list[tuple[str, str]]:
+    """Return one capability-ranked sequence interleaving providers for a task."""
+    task_key = str(task or "default").strip().lower()
+    preferred = TASK_MODEL_ROUTING_ORDER.get(
+        task_key, TASK_MODEL_ROUTING_ORDER["default"]
+    )
+    result: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for provider, model_id in preferred:
+        candidate = (provider, model_id)
+        if candidate in seen:
+            continue
+        if is_model_eligible(
+            provider, model_id, task_key, require_json=require_json
+        ):
+            result.append(candidate)
+            seen.add(candidate)
+    return result
 
 
 def get_task_model_candidates(
