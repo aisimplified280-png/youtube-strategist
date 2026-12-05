@@ -32,10 +32,10 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as gemini, patch("core.llm.call_groq_api", return_value="Groq fallback") as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq fallback", "Groq", "qwen/qwen3.8-27b"))
+        self.assertEqual(result, ("Groq fallback", "Groq", "openai/gpt-oss-20b"))
         gemini.assert_called_once()
         groq.assert_called_once()
-        self.assertEqual(groq.call_args.args[:3], ("groq-key", "qwen/qwen3.8-27b", "prompt"))
+        self.assertEqual(groq.call_args.args[:3], ("groq-key", "openai/gpt-oss-20b", "prompt"))
 
     @patch("core.llm.AIUsageBudget")
     def test_cross_provider_chain_follows_interleaved_task_model_order(self, budget_class):
@@ -210,7 +210,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq under remaining budget", "Groq", "qwen/qwen3.8-27b"))
+        self.assertEqual(result, ("Groq under remaining budget", "Groq", "openai/gpt-oss-20b"))
         gemini.assert_not_called()
         groq.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 2)
