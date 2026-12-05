@@ -561,7 +561,7 @@ def call_openrouter_api(
 
 
 class LLMRouter:
-    """Task-aware Gemini-first gateway with budget-aware model and provider fallbacks."""
+    """Task-aware, capability-ranked free-model gateway with budget-aware fallbacks."""
 
     def __init__(self, secrets: Dict[str, Any], task: str = "default"):
         self.config = dict(secrets or {})
