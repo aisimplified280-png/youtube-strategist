@@ -102,6 +102,7 @@ def evaluate_metadata_gatekeeper(
     timeout_seconds: int = 45,
     allow_groq_fallback: bool = True,
     strategist_provider: str | None = None,
+    allow_cross_provider_fallback: bool = True,
 ) -> dict:
     """Return PASS only after deterministic prechecks and an independent model critic.
 
@@ -181,7 +182,7 @@ CANDIDATE:
         for provider_id, model_id in get_task_ranked_model_candidates(
             "metadata_gatekeeper", require_json=True
         )
-        if provider_id != excluded_provider
+        if allow_cross_provider_fallback and provider_id != excluded_provider
     ]
     if not ranked_critics:
         return {
@@ -194,12 +195,12 @@ CANDIDATE:
         "ai": {
             "provider": ranked_critics[0][0],
             "allow_model_fallbacks": True,
-            "allow_cross_provider_fallback": True,
+            "allow_cross_provider_fallback": bool(allow_cross_provider_fallback),
             "tasks": {
                 "metadata_gatekeeper": {
                     "model_order": [provider_id + ":" + model_id for provider_id, model_id in ranked_critics],
                     "allow_model_fallbacks": True,
-                    "allow_cross_provider_fallback": True,
+                    "allow_cross_provider_fallback": bool(allow_cross_provider_fallback),
                     "generation": {
                         "max_output_tokens": 1200,
                         "thinking_level": "MEDIUM",
