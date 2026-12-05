@@ -1330,8 +1330,12 @@ def generate_strategy_report(
     groq_api_key: str = "",
     groq_model: str = DEFAULT_GROQ_STRATEGY_MODEL,
     groq_fallback_models: Optional[List[str]] = None,
+    openrouter_api_key: str = "",
+    openrouter_enabled: bool = False,
+    openrouter_private_data_approved: bool = False,
+    model_order: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[Dict[str, Any], str]:
-    """Use the ordered Gemini chain first, then Groq only after Gemini exhaustion."""
+    """Use task-ranked free models across providers when a unified order is supplied."""
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured for the channel strategist.")
     opportunities = snapshot.get("opportunities") or []
@@ -1343,6 +1347,107 @@ def generate_strategy_report(
     top_views = snapshot.get("top_videos_by_views") or []
     daily_trend = snapshot.get("daily_trend") or []
     benchmarks = snapshot.get("benchmarks") or {}
+
+    if model_order:
+        # The scheduled strategist now shares the application-wide model-first
+        # route. Its compact instruction set is bounded for the strictest provider
+        # TPM ceiling, so moving between providers never changes the evidence.
+        from core.llm import LLMRouter
+
+        try:
+            configured_auto_threshold = float(min_confidence_auto_publish)
+        except (TypeError, ValueError):
+            configured_auto_threshold = 0.85
+        configured_auto_threshold = max(0.50, min(configured_auto_threshold, 1.00))
+        output_tokens = 2600 if cadence in {"weekly", "monthly"} else 2000
+        thinking_level = "MEDIUM" if cadence in {"weekly", "monthly"} else "LOW"
+        strategy_prompt = _build_compact_strategy_prompt(
+            snapshot,
+            cadence=cadence,
+            learning_feedback=learning_feedback,
+            min_confidence_auto_publish=configured_auto_threshold,
+            provider="groq",
+        )
+        ordered_pairs = []
+        for item in model_order:
+            try:
+                provider_id, model_id = item
+            except (TypeError, ValueError):
+                continue
+            provider_id = str(provider_id or "").strip().lower()
+            model_id = str(model_id or "").strip()
+            if provider_id in {"gemini", "groq", "openrouter"} and model_id:
+                pair = (provider_id, model_id)
+                if pair not in ordered_pairs:
+                    ordered_pairs.append(pair)
+        if not ordered_pairs:
+            raise RuntimeError("No task-ranked model is configured for Channel Strategist.")
+
+        openrouter_models = [
+            model_id for provider_id, model_id in ordered_pairs
+            if provider_id == "openrouter"
+        ]
+        runtime_config = {
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+                "tasks": {
+                    "channel_strategy": {
+                        "model_order": [provider_id + ":" + model_id for provider_id, model_id in ordered_pairs],
+                        "allow_model_fallbacks": True,
+                        "allow_cross_provider_fallback": True,
+                        "generation": {
+                            "max_output_tokens": output_tokens,
+                            "thinking_level": thinking_level,
+                            "reasoning_effort": "medium" if thinking_level == "MEDIUM" else "low",
+                            "temperature": 0.2,
+                            "response_mime_type": "application/json",
+                            "json_mode": True,
+                        },
+                    }
+                },
+            },
+            "gemini": {"api_key": api_key},
+            "groq": {"api_key": groq_api_key},
+            "openrouter": {
+                "api_key": openrouter_api_key,
+                "enabled": bool(openrouter_enabled),
+                "allow_private_data": bool(openrouter_private_data_approved),
+                "model": openrouter_models[0] if openrouter_models else "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": openrouter_models[1:],
+            },
+        }
+        for env_key in (
+            "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY",
+            "AI_USAGE_BUDGET_ENABLED", "AI_USAGE_BUDGET_FAIL_CLOSED",
+            "AI_USAGE_BUDGET_TIMEZONE",
+            "AI_DAILY_BUDGET_GEMINI_REQUESTS", "AI_DAILY_BUDGET_GEMINI_TOKENS",
+            "AI_DAILY_BUDGET_GROQ_REQUESTS", "AI_DAILY_BUDGET_GROQ_TOKENS",
+            "AI_DAILY_BUDGET_OPENROUTER_REQUESTS", "AI_DAILY_BUDGET_OPENROUTER_TOKENS",
+        ):
+            if os.getenv(env_key) is not None:
+                runtime_config[env_key] = os.getenv(env_key)
+
+        validated_report: Dict[str, Any] = {}
+
+        def validate_strategy_response(raw_text: str):
+            report = _normalize_strategy_report(raw_text, eligible_metadata_sources)
+            validated_report.clear()
+            validated_report.update(report)
+            return report
+
+        router = LLMRouter(runtime_config, task="channel_strategy")
+        raw_text, provider_name, selected_model = router.generate(
+            strategy_prompt,
+            response_validator=validate_strategy_response,
+            progress_callback=progress_callback,
+        )
+        report = validated_report or _normalize_strategy_report(
+            raw_text, eligible_metadata_sources
+        )
+        return report, provider_name.lower() + ":" + selected_model
+
     try:
         configured_auto_threshold = float(min_confidence_auto_publish)
     except (TypeError, ValueError):
