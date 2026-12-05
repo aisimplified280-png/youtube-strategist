@@ -1361,12 +1361,17 @@ def generate_strategy_report(
         configured_auto_threshold = max(0.50, min(configured_auto_threshold, 1.00))
         output_tokens = 2600 if cadence in {"weekly", "monthly"} else 2000
         thinking_level = "MEDIUM" if cadence in {"weekly", "monthly"} else "LOW"
+        # The ranked router may choose any configured provider. Build one
+        # provider-neutral prompt under the shared 5,600-token input ceiling;
+        # the router applies each candidate model's own TPM limit before sending.
+        # The legacy 2,500-token Groq-only prompt guard ran before the router and
+        # could abort the whole ranked chain before Gemini/OpenRouter were tried.
         strategy_prompt = _build_compact_strategy_prompt(
             snapshot,
             cadence=cadence,
             learning_feedback=learning_feedback,
             min_confidence_auto_publish=configured_auto_threshold,
-            provider="groq",
+            provider="ranked",
         )
         ordered_pairs = []
         for item in model_order:
