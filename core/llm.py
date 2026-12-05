@@ -667,6 +667,7 @@ class LLMRouter:
                 else:
                     completion = call_openrouter_api(
                         api_key, model, prompt,
+                        timeout=timeout_seconds,
                         max_completion_tokens=int(self.generation.get("max_output_tokens", 2048)),
                         temperature=float(self.generation.get("temperature", 0.2)),
                         json_mode=bool(self.generation.get("json_mode", False)),
