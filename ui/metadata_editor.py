@@ -488,7 +488,10 @@ def _render_advanced_form(video_id: str, before: dict, draft: dict, store, audit
             st.error(f"Could not stage advanced metadata: {error}")
 
 
-def render_metadata_editor(\n    youtube, persistent_store, owner_subject: str, secrets: dict | None = None,\n    *, analytics=None, reporting=None, credentials=None,\n):
+def render_metadata_editor(
+    youtube, persistent_store, owner_subject: str, secrets: dict | None = None,
+    *, analytics=None, reporting=None, credentials=None,
+):
     st.header("Full Metadata Editor")
     st.caption("Edit supported YouTube metadata fields independently. Only explicitly approved changes are published.")
     if youtube is None:
