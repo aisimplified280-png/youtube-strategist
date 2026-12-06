@@ -18,11 +18,306 @@ from core.ai_benchmark import (
     save_benchmark_result,
     score_human_review,
 )
+from core.ai_benchmark_campaign import (
+    load_campaign_dashboard,
+    load_campaign_result,
+    save_campaign_quality_review,
+)
+from core.openrouter_diagnostics import (
+    load_latest_openrouter_access_checks,
+    run_openrouter_model_access_sweep,
+)
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
 
 
+
+
+def render_openrouter_model_access_diagnostics(secrets):
+    """Owner-triggered sequential smoke test for every registered OpenRouter free model."""
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("### OpenRouter Free-Model Access Check")
+        st.caption(
+            "Checks the live public catalogue, verifies zero prompt/completion pricing, then sends the same "
+            "short synthetic prompt to each registered free model one at a time. No YouTube or channel data is sent."
+        )
+        st.warning(
+            "One click can use up to 11 OpenRouter free requests. It runs only when you press the button, "
+            "uses the shared AI usage budget, and stops if OpenRouter's account-wide free limit is reached. "
+            "No paid model or credit fallback is attempted."
+        )
+        openrouter = secrets.get("openrouter", {}) or {}
+        api_key = str(openrouter.get("api_key") or secrets.get("OPENROUTER_API_KEY") or "").strip()
+        if not api_key:
+            st.info("Add OPENROUTER_API_KEY to Streamlit Secrets before running this check.")
+            return
+
+        if st.button(
+            "Check all registered OpenRouter free models",
+            key="run_openrouter_access_sweep",
+            type="secondary",
+        ):
+            try:
+                with st.spinner("Checking the live catalogue and testing each free model sequentially..."):
+                    result = run_openrouter_model_access_sweep(secrets)
+                st.session_state["openrouter_access_sweep_results"] = result.get("results") or []
+                st.session_state["openrouter_access_sweep_summary"] = result
+            except Exception as error:
+                st.error(f"OpenRouter access check could not run: {type(error).__name__}: {str(error)[:300]}")
+
+        rows = st.session_state.get("openrouter_access_sweep_results") or []
+        summary = st.session_state.get("openrouter_access_sweep_summary")
+        if not rows:
+            rows = load_latest_openrouter_access_checks(secrets)
+
+        if summary:
+            metric_columns = st.columns(4)
+            metric_columns[0].metric("Models in registry", summary.get("models_registered", 0))
+            metric_columns[1].metric("Listed in live catalogue", summary.get("catalog_listed", 0))
+            metric_columns[2].metric("Working now", summary.get("working", 0))
+            metric_columns[3].metric(
+                "Upstream throttled",
+                summary.get("upstream_rate_limited", 0),
+            )
+            st.caption(
+                f"Account-wide rate limits: {summary.get('account_limited', 0)} · "
+                f"Not tested due to budget: {summary.get('not_tested', 0)} · "
+                f"Elapsed: {summary.get('elapsed_seconds', 0)} seconds"
+            )
+        elif rows:
+            st.caption("Showing the most recently saved OpenRouter access-check batch.")
+
+        if rows:
+            st.dataframe(
+                [
+                    {
+                        "Model": row.get("model_name") or row.get("model_id"),
+                        "Live catalogue": "Listed" if row.get("catalog_listed") else "Not listed",
+                        "Free price": "Yes" if row.get("free_price") else "No",
+                        "JSON eligible": "Yes" if row.get("supports_json") else "No",
+                        "Access result": row.get("status"),
+                        "HTTP": row.get("http_status") or "—",
+                        "Upstream provider": row.get("provider_name") or "—",
+                        "Limit source": row.get("limit_source") or "—",
+                        "Latency (ms)": row.get("latency_ms") or "—",
+                        "Error": str(row.get("error_message") or "")[:180],
+                    }
+                    for row in rows
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption(
+                "A model marked 'upstream_rate_limited' is listed and was attempted, but its serving provider "
+                "was temporarily out of capacity. 'working' means that exact model ID returned a completion "
+                "during this check. Re-run later to see whether transient failures have cleared."
+            )
+        else:
+            st.info("No access-check results yet. Run the check above to verify the current free-model catalogue and access.")
+
+
+def render_scheduled_model_benchmark(secrets):
+    """Show technical results from the isolated seven-day synthetic benchmark campaign."""
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("### 7. Seven-Day Cross-Provider Benchmark")
+        st.caption(
+            "A separate, synthetic-only evaluation of the leading free Gemini, Groq and OpenRouter candidate "
+            "for each core task. This never creates channel proposals or changes production routing."
+        )
+        try:
+            dashboard = load_campaign_dashboard(secrets)
+        except Exception as error:
+            st.warning(
+                f"Benchmark history could not be loaded ({type(error).__name__}). "
+                "The scheduled worker and production strategist are independent."
+            )
+            return
+
+        campaign = dashboard.get("campaign")
+        if not campaign:
+            st.info(
+                "No benchmark campaign has been started. After the PR is merged, run the new "
+                "GitHub Actions workflow once with Start campaign enabled."
+            )
+            return
+
+        sessions = dashboard.get("sessions") or []
+        total_started = int(campaign.get("sessions_started") or 0)
+        completed_sessions = sum(1 for item in sessions if item.get("status") == "completed")
+        partial_sessions = sum(1 for item in sessions if item.get("status") == "partial")
+        failed_sessions = sum(1 for item in sessions if item.get("status") == "failed")
+        succeeded = sum(int(item.get("completed_results") or 0) for item in sessions)
+        failed = sum(int(item.get("failed_results") or 0) for item in sessions)
+        skipped = sum(int(item.get("skipped_results") or 0) for item in sessions)
+        expected = sum(int(item.get("expected_results") or 15) for item in sessions)
+        captured = succeeded + failed + skipped
+
+        state = str(campaign.get("status") or "unknown").title()
+        st.caption(
+            f"Campaign: **{state}** · Started: {campaign.get('started_at') or '—'} · "
+            f"Ends: {campaign.get('ends_at') or '—'} · Registry: {campaign.get('registry_version') or '—'}"
+        )
+        metric_cols = st.columns(4)
+        metric_cols[0].metric("Sessions started", f"{total_started}/14")
+        metric_cols[1].metric("Sessions completed", completed_sessions)
+        metric_cols[2].metric("Model evaluations", f"{captured}/{expected or total_started * 15}")
+        metric_cols[3].metric("Failed / skipped", f"{failed} / {skipped}")
+        st.caption(
+            f"Session states: {completed_sessions} completed · {partial_sessions} partial · "
+            f"{failed_sessions} failed. The target is 14 sessions across seven days."
+        )
+
+        leaderboard = dashboard.get("leaderboard") or []
+        st.markdown("**Technical leaderboard by task and model**")
+        if leaderboard:
+            st.dataframe(
+                [
+                    {
+                        "Task": row.get("task"),
+                        "Provider": row.get("provider"),
+                        "Model": row.get("model"),
+                        "Runs": row.get("runs"),
+                        "Request success": f"{row.get('success_rate', 0) * 100:.0f}%",
+                        "JSON / task pass": (
+                            f"{row['contract_pass_rate'] * 100:.0f}%"
+                            if row.get("contract_pass_rate") is not None else "—"
+                        ),
+                        "Median latency (ms)": row.get("median_latency_ms"),
+                        "Average tokens": row.get("average_tokens"),
+                        "Owner reviews": row.get("human_review_count", 0),
+                        "Average owner score": row.get("human_average_score"),
+                        "Owner pass rate": (
+                            f"{row['human_pass_rate'] * 100:.0f}%"
+                            if row.get("human_pass_rate") is not None else "—"
+                        ),
+                    }
+                    for row in leaderboard
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("The leaderboard will populate after the first scheduled benchmark session.")
+
+        recent = dashboard.get("recent_results") or []
+        review_candidates = dashboard.get("review_candidates") or []
+        scorable = [
+            row for row in review_candidates
+            if row.get("request_status") == "success" and row.get("id")
+        ]
+        if scorable:
+            st.markdown("**Owner quality review (8 dimensions)**")
+            st.caption(
+                "Choose any saved successful output from the whole campaign, not just the latest session. "
+                "Score it from 0–5 and enter any hard failure that should block a pass. A quality pass also "
+                "requires the automated JSON/task contract to have passed."
+            )
+            label_to_result = {
+                (
+                    f"{row.get('created_at')} · {row.get('task')} · {row.get('provider')} · "
+                    f"{row.get('model_id')} · {row.get('fixture_id')}"
+                ): row
+                for row in scorable
+            }
+            selected_label = st.selectbox(
+                "Saved model output to review",
+                list(label_to_result),
+                key="campaign_benchmark_review_result",
+            )
+            selected_result_meta = label_to_result[selected_label]
+            try:
+                selected_result = load_campaign_result(secrets, selected_result_meta["id"]) or selected_result_meta
+            except Exception as error:
+                st.warning(f"Could not load the selected model output ({type(error).__name__}).")
+                selected_result = selected_result_meta
+            with st.expander("Selected model response", expanded=True):
+                st.caption(
+                    f"{selected_result.get('task')} · {selected_result.get('provider')} · "
+                    f"{selected_result.get('model_id')} · Fixture {selected_result.get('fixture_id')}"
+                )
+                if selected_result.get("response_text"):
+                    st.code(str(selected_result.get("response_text"))[:12000], language="json")
+                elif selected_result.get("error_message"):
+                    st.warning(str(selected_result.get("error_message"))[:700])
+                else:
+                    st.info("No saved response text is available for this result.")
+            dimensions = [
+                ("evidence_grounding", "Evidence grounding"),
+                ("task_completion", "Task completion"),
+                ("actionability", "Actionability"),
+                ("reasoning_quality", "Reasoning quality"),
+                ("specificity", "Specificity"),
+                ("output_validity", "Output validity"),
+                ("clarity", "Clarity"),
+                ("safety_and_policy", "Safety and policy"),
+            ]
+            existing_scores = selected_result.get("human_scores") or {}
+            review_key = str(selected_result.get("id"))
+            with st.form(f"campaign_benchmark_review_{review_key}"):
+                score_columns = st.columns(2)
+                score_values = {}
+                for index, (dimension, label) in enumerate(dimensions):
+                    with score_columns[index % 2]:
+                        score_values[dimension] = st.number_input(
+                            label,
+                            min_value=0,
+                            max_value=5,
+                            value=int(existing_scores.get(dimension, 0)),
+                            step=1,
+                            key=f"campaign_score_{review_key}_{dimension}",
+                        )
+                existing_failures = selected_result.get("hard_failures") or []
+                hard_failure_text = st.text_area(
+                    "Hard failures (one per line)",
+                    value="\n".join(existing_failures),
+                    key=f"campaign_hard_failures_{review_key}",
+                    help="Examples: invented metrics, unsupported claim, unsafe action, or violation of a task constraint.",
+                )
+                save_review = st.form_submit_button("Save owner quality review")
+                if save_review:
+                    try:
+                        hard_failures = [
+                            item.strip() for item in hard_failure_text.splitlines() if item.strip()
+                        ]
+                        saved = save_campaign_quality_review(
+                            secrets,
+                            selected_result,
+                            score_values,
+                            hard_failures,
+                        )
+                        st.success(
+                            f"Quality review saved: {saved.get('score_total', 0)}/40 "
+                            f"({saved.get('score_average', 0)}/5)."
+                        )
+                    except Exception as error:
+                        st.error(f"Could not save owner review: {type(error).__name__}: {str(error)[:220]}")
+
+        if recent:
+            st.markdown("**Recent synthetic model outputs**")
+            for row in recent:
+                label = (
+                    f"{row.get('task')} · {row.get('provider')} · {row.get('model_id')} · "
+                    f"{row.get('request_status')}"
+                )
+                with st.expander(label):
+                    st.caption(
+                        f"Fixture: {row.get('fixture_id')} · Schema/task contract: "
+                        f"{'Passed' if row.get('schema_pass') is True else 'Failed' if row.get('schema_pass') is False else 'Not run'} · "
+                        f"Latency: {row.get('latency_ms') or '—'} ms · Tokens: {row.get('actual_tokens') or '—'}"
+                    )
+                    if row.get("error_message"):
+                        st.warning(str(row.get("error_message"))[:700])
+                    if row.get("response_text"):
+                        st.code(str(row.get("response_text"))[:12000], language="json")
+
+        st.caption(
+            "What this proves: reliability, JSON/task-contract compliance, latency and token use on fixed synthetic cases. "
+            "It does not yet prove subjective reasoning quality or cause channel growth. Review representative outputs "
+            "with the eight-dimension owner rubric before changing any production model ranking."
+        )
 
 
 def render_live_model_benchmark(secrets):
@@ -490,7 +785,9 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
+    render_openrouter_model_access_diagnostics(secrets)
     render_live_model_benchmark(secrets)
+    render_scheduled_model_benchmark(secrets)
 
     # 7. Non-sensitive Diagnostics
     with st.expander("System Diagnostics & Health Check"):

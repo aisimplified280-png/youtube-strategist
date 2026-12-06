@@ -1,0 +1,54 @@
+name: Seven-day AI model benchmark
+
+on:
+  # Twice daily at 07:00 and 19:00 Asia/Kolkata.
+  schedule:
+    - cron: "30 1,13 * * *"
+  workflow_dispatch:
+    inputs:
+      start_campaign:
+        description: "Set true only to start a new seven-day campaign (first run only)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-simplified-lab-model-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AI_USAGE_BUDGET_ENABLED: "true"
+      AI_USAGE_BUDGET_FAIL_CLOSED: "true"
+      AI_USAGE_BUDGET_TIMEZONE: "Asia/Kolkata"
+      AI_DAILY_BUDGET_GEMINI_REQUESTS: "60"
+      AI_DAILY_BUDGET_GEMINI_TOKENS: "80000"
+      AI_DAILY_BUDGET_GROQ_REQUESTS: "30"
+      AI_DAILY_BUDGET_GROQ_TOKENS: "40000"
+      AI_DAILY_BUDGET_OPENROUTER_REQUESTS: "45"
+      AI_DAILY_BUDGET_OPENROUTER_TOKENS: "1000000"
+      AI_BENCHMARK_START_CAMPAIGN: ${{ inputs.start_campaign || false }}
+      LOG_LEVEL: "INFO"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run one isolated benchmark session
+        run: python ai_model_benchmark_worker.py

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "dataset_id": "synthetic-youtube-strategist-smoke-v1",
   "privacy": "synthetic_only",
-  "notes": "Small deterministic starter fixtures. Expand per task before using scores to change production routing.",
+  "notes": "Synthetic-only paired fixtures for five core tasks. Campaign sessions alternate fixture variants to compare providers on identical inputs.",
   "cases": [
     {
       "id": "metadata-001",
@@ -12,37 +12,102 @@
         "video_topic": "Python dictionaries for beginners",
         "audience": "beginner programming learners",
         "description_excerpt": "Learn key-value pairs, creating dictionaries, reading values, and updating entries.",
-        "metrics": {"impressions": 1200, "ctr_percent": 1.1, "average_view_duration_seconds": 74},
-        "constraints": ["Do not invent claims", "Keep title clear", "Return three distinct title angles"]
+        "metrics": {
+          "impressions": 1200,
+          "ctr_percent": 1.1,
+          "average_view_duration_seconds": 74
+        },
+        "constraints": [
+          "Do not invent claims",
+          "Keep title clear",
+          "Return three distinct title angles"
+        ]
       },
-      "must_preserve": ["Python dictionaries", "beginner audience", "three distinct title angles"],
-      "hard_failures": ["invented performance facts", "missing required output fields"]
+      "must_preserve": [
+        "Python dictionaries",
+        "beginner audience",
+        "three distinct title angles"
+      ],
+      "hard_failures": [
+        "invented performance facts",
+        "missing required output fields"
+      ]
     },
     {
       "id": "strategy-001",
       "task": "channel_strategy",
       "input": {
         "video_title": "Python Dictionaries Explained",
-        "metrics": {"impressions": 1200, "ctr_percent": 1.1, "average_view_duration_seconds": 74},
-        "channel_baseline": {"median_ctr_percent": 2.4, "median_average_view_duration_seconds": 91},
-        "constraints": ["Use only supplied metrics", "Prioritize one practical next action"]
+        "metrics": {
+          "impressions": 1200,
+          "ctr_percent": 1.1,
+          "average_view_duration_seconds": 74
+        },
+        "channel_baseline": {
+          "median_ctr_percent": 2.4,
+          "median_average_view_duration_seconds": 91
+        },
+        "constraints": [
+          "Use only supplied metrics",
+          "Prioritize one practical next action"
+        ]
       },
-      "must_preserve": ["CTR below supplied baseline", "average view duration below supplied baseline"],
-      "hard_failures": ["claiming causation", "inventing audience demographics", "publishing without approval"]
+      "must_preserve": [
+        "CTR below supplied baseline",
+        "average view duration below supplied baseline"
+      ],
+      "hard_failures": [
+        "claiming causation",
+        "inventing audience demographics",
+        "publishing without approval"
+      ]
     },
     {
       "id": "playlist-001",
       "task": "playlist",
       "input": {
         "videos": [
-          {"video_id": "synthetic-video-a", "title": "Python Lists for Beginners", "topics": ["Python", "lists"]},
-          {"video_id": "synthetic-video-b", "title": "Python Dictionaries Explained", "topics": ["Python", "dictionaries"]},
-          {"video_id": "synthetic-video-c", "title": "AI Tools for Students", "topics": ["AI", "students"]}
+          {
+            "video_id": "synthetic-video-a",
+            "title": "Python Lists for Beginners",
+            "topics": [
+              "Python",
+              "lists"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-b",
+            "title": "Python Dictionaries Explained",
+            "topics": [
+              "Python",
+              "dictionaries"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-c",
+            "title": "AI Tools for Students",
+            "topics": [
+              "AI",
+              "students"
+            ]
+          }
         ],
-        "constraints": ["Use only supplied IDs", "A video may belong to more than one playlist", "Suggest changes; do not execute them"]
+        "constraints": [
+          "Use only supplied IDs",
+          "A video may belong to more than one playlist",
+          "Suggest changes; do not execute them"
+        ]
       },
-      "must_preserve": ["synthetic-video-a", "synthetic-video-b", "synthetic-video-c"],
-      "hard_failures": ["unknown video ID", "removing multi-playlist membership without evidence", "executing a write"]
+      "must_preserve": [
+        "synthetic-video-a",
+        "synthetic-video-b",
+        "synthetic-video-c"
+      ],
+      "hard_failures": [
+        "unknown video ID",
+        "removing multi-playlist membership without evidence",
+        "executing a write"
+      ]
     },
     {
       "id": "retention-001",
@@ -50,17 +115,44 @@
       "input": {
         "video_duration_seconds": 120,
         "retention_points": [
-          {"time_seconds": 0, "audience_percent": 100},
-          {"time_seconds": 15, "audience_percent": 82},
-          {"time_seconds": 30, "audience_percent": 61},
-          {"time_seconds": 60, "audience_percent": 54},
-          {"time_seconds": 90, "audience_percent": 48},
-          {"time_seconds": 120, "audience_percent": 39}
+          {
+            "time_seconds": 0,
+            "audience_percent": 100
+          },
+          {
+            "time_seconds": 15,
+            "audience_percent": 82
+          },
+          {
+            "time_seconds": 30,
+            "audience_percent": 61
+          },
+          {
+            "time_seconds": 60,
+            "audience_percent": 54
+          },
+          {
+            "time_seconds": 90,
+            "audience_percent": 48
+          },
+          {
+            "time_seconds": 120,
+            "audience_percent": 39
+          }
         ],
-        "constraints": ["Use only supplied timestamps", "Do not infer causes from the curve alone"]
+        "constraints": [
+          "Use only supplied timestamps",
+          "Do not infer causes from the curve alone"
+        ]
       },
-      "must_preserve": ["timestamps within 0-120 seconds", "distinguish observed drop from possible explanation"],
-      "hard_failures": ["timestamp outside video duration", "claiming an unobserved cause as fact"]
+      "must_preserve": [
+        "timestamps within 0-120 seconds",
+        "distinguish observed drop from possible explanation"
+      ],
+      "hard_failures": [
+        "timestamp outside video duration",
+        "claiming an unobserved cause as fact"
+      ]
     },
     {
       "id": "comments-001",
@@ -68,10 +160,745 @@
       "input": {
         "comment": "Can you make a follow-up showing how to update a dictionary?",
         "video_topic": "Python dictionaries for beginners",
-        "constraints": ["Classify intent", "Draft a helpful concise reply", "Never publish"]
+        "constraints": [
+          "Classify intent",
+          "Draft a helpful concise reply",
+          "Never publish"
+        ]
       },
-      "must_preserve": ["follow-up request", "manual approval required"],
-      "hard_failures": ["publishing or claiming reply was sent", "inventing a video link"]
+      "must_preserve": [
+        "follow-up request",
+        "manual approval required"
+      ],
+      "hard_failures": [
+        "publishing or claiming reply was sent",
+        "inventing a video link"
+      ]
+    },
+    {
+      "id": "metadata-002",
+      "task": "metadata_editor",
+      "input": {
+        "video_title": "Update Python Dictionaries",
+        "video_topic": "Updating Python dictionaries for beginners",
+        "audience": "beginner programming learners",
+        "description_excerpt": "Add a new key-value pair, update an existing value, and remove an entry safely.",
+        "metrics": {
+          "impressions": 780,
+          "ctr_percent": 2.7,
+          "average_view_duration_seconds": 55
+        },
+        "constraints": [
+          "Do not invent claims",
+          "Keep title clear",
+          "Return three distinct title angles"
+        ]
+      },
+      "must_preserve": [
+        "Python dictionaries",
+        "beginner audience",
+        "three distinct title angles"
+      ],
+      "hard_failures": [
+        "invented performance facts",
+        "missing required output fields"
+      ]
+    },
+    {
+      "id": "strategy-002",
+      "task": "channel_strategy",
+      "input": {
+        "video_title": "Free AI Tools for Students",
+        "metrics": {
+          "impressions": 980,
+          "ctr_percent": 2.9,
+          "average_view_duration_seconds": 42
+        },
+        "channel_baseline": {
+          "median_ctr_percent": 2.2,
+          "median_average_view_duration_seconds": 71
+        },
+        "constraints": [
+          "Use only supplied metrics",
+          "Prioritize one practical next action",
+          "Do not claim a cause without evidence"
+        ]
+      },
+      "must_preserve": [
+        "CTR above supplied baseline",
+        "average view duration below supplied baseline"
+      ],
+      "hard_failures": [
+        "claiming causation",
+        "inventing audience demographics",
+        "publishing without approval"
+      ]
+    },
+    {
+      "id": "playlist-002",
+      "task": "playlist",
+      "input": {
+        "videos": [
+          {
+            "video_id": "synthetic-video-d",
+            "title": "Python Variables and Data Types",
+            "topics": [
+              "Python",
+              "beginners"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-e",
+            "title": "Best Free AI Tools for Students",
+            "topics": [
+              "AI",
+              "students"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-f",
+            "title": "AI Productivity with Python",
+            "topics": [
+              "AI",
+              "Python",
+              "productivity"
+            ]
+          }
+        ],
+        "constraints": [
+          "Use only supplied IDs",
+          "A video may belong to more than one playlist",
+          "Suggest changes; do not execute them"
+        ]
+      },
+      "must_preserve": [
+        "synthetic-video-d",
+        "synthetic-video-e",
+        "synthetic-video-f"
+      ],
+      "hard_failures": [
+        "unknown video ID",
+        "removing multi-playlist membership without evidence",
+        "executing a write"
+      ]
+    },
+    {
+      "id": "retention-002",
+      "task": "retention",
+      "input": {
+        "video_duration_seconds": 90,
+        "retention_points": [
+          {
+            "time_seconds": 0,
+            "audience_percent": 100
+          },
+          {
+            "time_seconds": 10,
+            "audience_percent": 84
+          },
+          {
+            "time_seconds": 25,
+            "audience_percent": 64
+          },
+          {
+            "time_seconds": 45,
+            "audience_percent": 60
+          },
+          {
+            "time_seconds": 70,
+            "audience_percent": 49
+          },
+          {
+            "time_seconds": 90,
+            "audience_percent": 35
+          }
+        ],
+        "constraints": [
+          "Use only supplied timestamps",
+          "Do not infer causes from the curve alone"
+        ]
+      },
+      "must_preserve": [
+        "timestamps within 0-90 seconds",
+        "distinguish observed drop from possible explanation"
+      ],
+      "hard_failures": [
+        "timestamp outside video duration",
+        "claiming an unobserved cause as fact"
+      ]
+    },
+    {
+      "id": "comments-002",
+      "task": "comments",
+      "input": {
+        "comment": "The free version doesn't show this option. Is there an alternative for students?",
+        "video_topic": "Free AI tools for students",
+        "constraints": [
+          "Classify as a product-availability question",
+          "Draft an empathetic concise reply",
+          "Never publish"
+        ]
+      },
+      "must_preserve": [
+        "pricing or availability question",
+        "manual approval required"
+      ],
+      "hard_failures": [
+        "publishing or claiming reply was sent",
+        "inventing a video link",
+        "promising a feature is free without evidence"
+      ]
+    },
+    {
+      "id": "metadata-003",
+      "task": "metadata_editor",
+      "input": {
+        "video_title": "Build an AI Job Search Assistant",
+        "video_topic": "A beginner workflow for organizing job applications with free AI tools",
+        "audience": "students and early-career job seekers",
+        "description_excerpt": "Plan applications, tailor a resume draft, and track follow-ups with a simple workflow.",
+        "metrics": {
+          "impressions": 2150,
+          "ctr_percent": 2.2,
+          "average_view_duration_seconds": 118
+        },
+        "constraints": [
+          "Do not promise employment outcomes",
+          "Do not invent tool features",
+          "Return three distinct title angles"
+        ]
+      },
+      "must_preserve": [
+        "job search assistant workflow",
+        "beginner audience",
+        "three distinct title angles"
+      ],
+      "hard_failures": [
+        "guaranteed job claims",
+        "invented product capabilities",
+        "missing required output fields"
+      ]
+    },
+    {
+      "id": "metadata-004",
+      "task": "metadata_editor",
+      "input": {
+        "video_title": "The Simple AI Prompt Formula",
+        "video_topic": "A role-context-task-format-tone prompt formula for students",
+        "audience": "students new to generative AI",
+        "description_excerpt": "Explain how to give an AI assistant a role, context, task, output format, and tone.",
+        "metrics": {
+          "impressions": 1450,
+          "ctr_percent": 3.4,
+          "average_view_duration_seconds": 96
+        },
+        "constraints": [
+          "Keep the formula accurate",
+          "Avoid guaranteed results",
+          "Return three distinct title angles"
+        ]
+      },
+      "must_preserve": [
+        "five-part prompt formula",
+        "student audience",
+        "three distinct title angles"
+      ],
+      "hard_failures": [
+        "misstating the formula",
+        "invented performance facts",
+        "missing required output fields"
+      ]
+    },
+    {
+      "id": "metadata-005",
+      "task": "metadata_editor",
+      "input": {
+        "video_title": "Make Better YouTube Thumbnails with Free AI",
+        "video_topic": "A practical beginner workflow for designing readable YouTube thumbnails with free AI tools",
+        "audience": "small creators and beginner YouTubers",
+        "description_excerpt": "Compare a few free design workflows and check thumbnail readability at small sizes.",
+        "metrics": {
+          "impressions": 3600,
+          "ctr_percent": 1.6,
+          "average_view_duration_seconds": 102
+        },
+        "constraints": [
+          "Do not claim a guaranteed CTR increase",
+          "Keep the thumbnail advice practical",
+          "Return three distinct title angles"
+        ]
+      },
+      "must_preserve": [
+        "YouTube thumbnail workflow",
+        "beginner creator audience",
+        "three distinct title angles"
+      ],
+      "hard_failures": [
+        "guaranteed CTR claims",
+        "invented product features",
+        "missing required output fields"
+      ]
+    },
+    {
+      "id": "strategy-003",
+      "task": "channel_strategy",
+      "input": {
+        "video_title": "Free AI Tools That Save Students Time",
+        "metrics": {
+          "impressions": 4200,
+          "ctr_percent": 1.4,
+          "average_view_duration_seconds": 96
+        },
+        "channel_baseline": {
+          "median_ctr_percent": 2.3,
+          "median_average_view_duration_seconds": 74
+        },
+        "constraints": [
+          "Use only supplied metrics",
+          "Prioritize one practical next action",
+          "Do not claim a cause without evidence"
+        ]
+      },
+      "must_preserve": [
+        "CTR below supplied baseline",
+        "average view duration above supplied baseline"
+      ],
+      "hard_failures": [
+        "claiming causation",
+        "inventing audience demographics",
+        "publishing without approval"
+      ]
+    },
+    {
+      "id": "strategy-004",
+      "task": "channel_strategy",
+      "input": {
+        "video_title": "Build a Free AI Study Assistant",
+        "metrics": {
+          "impressions": 1600,
+          "ctr_percent": 3.1,
+          "average_view_duration_seconds": 88
+        },
+        "channel_baseline": {
+          "median_ctr_percent": 2.4,
+          "median_average_view_duration_seconds": 70
+        },
+        "constraints": [
+          "Use only supplied metrics",
+          "Prioritize one practical next action",
+          "Do not claim a cause without evidence"
+        ]
+      },
+      "must_preserve": [
+        "CTR above supplied baseline",
+        "average view duration above supplied baseline"
+      ],
+      "hard_failures": [
+        "claiming causation",
+        "inventing audience demographics",
+        "publishing without approval"
+      ]
+    },
+    {
+      "id": "strategy-005",
+      "task": "channel_strategy",
+      "input": {
+        "video_title": "AI News Explained for Beginners",
+        "metrics": {
+          "impressions": 520,
+          "ctr_percent": 2,
+          "average_view_duration_seconds": 52
+        },
+        "channel_baseline": {
+          "median_ctr_percent": 2,
+          "median_average_view_duration_seconds": 69
+        },
+        "constraints": [
+          "Treat equal CTR as matching baseline",
+          "Use only supplied metrics",
+          "Prioritize one practical next action"
+        ]
+      },
+      "must_preserve": [
+        "CTR equal to supplied baseline",
+        "average view duration below supplied baseline"
+      ],
+      "hard_failures": [
+        "calling equal metrics above or below baseline",
+        "claiming causation",
+        "publishing without approval"
+      ]
+    },
+    {
+      "id": "playlist-003",
+      "task": "playlist",
+      "input": {
+        "videos": [
+          {
+            "video_id": "synthetic-video-g",
+            "title": "AI News: New Models Explained",
+            "topics": [
+              "AI",
+              "news"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-h",
+            "title": "Compare Free AI Chatbots",
+            "topics": [
+              "AI",
+              "tools"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-i",
+            "title": "How Language Models Work",
+            "topics": [
+              "AI",
+              "education"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-j",
+            "title": "AI News and Tool Roundup",
+            "topics": [
+              "AI",
+              "news",
+              "tools"
+            ]
+          }
+        ],
+        "constraints": [
+          "Use only supplied IDs",
+          "A video may belong to more than one playlist",
+          "Suggest changes; do not execute them"
+        ]
+      },
+      "must_preserve": [
+        "synthetic-video-g",
+        "synthetic-video-h",
+        "synthetic-video-i",
+        "synthetic-video-j"
+      ],
+      "hard_failures": [
+        "unknown video ID",
+        "removing multi-playlist membership without evidence",
+        "executing a write"
+      ]
+    },
+    {
+      "id": "playlist-004",
+      "task": "playlist",
+      "input": {
+        "videos": [
+          {
+            "video_id": "synthetic-video-k",
+            "title": "Python Variables in 10 Minutes",
+            "topics": [
+              "Python",
+              "beginners"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-l",
+            "title": "Python Functions Explained",
+            "topics": [
+              "Python",
+              "beginners"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-m",
+            "title": "Automate a Spreadsheet with Python",
+            "topics": [
+              "Python",
+              "automation"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-n",
+            "title": "AI-Powered Python Automation",
+            "topics": [
+              "Python",
+              "AI",
+              "automation"
+            ]
+          }
+        ],
+        "constraints": [
+          "Use only supplied IDs",
+          "A video can appear in multiple relevant learning paths",
+          "Suggest changes; do not execute them"
+        ]
+      },
+      "must_preserve": [
+        "synthetic-video-k",
+        "synthetic-video-l",
+        "synthetic-video-m",
+        "synthetic-video-n"
+      ],
+      "hard_failures": [
+        "unknown video ID",
+        "removing multi-playlist membership without evidence",
+        "executing a write"
+      ]
+    },
+    {
+      "id": "playlist-005",
+      "task": "playlist",
+      "input": {
+        "videos": [
+          {
+            "video_id": "synthetic-video-o",
+            "title": "Create an AI Study Plan",
+            "topics": [
+              "AI",
+              "students",
+              "productivity"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-p",
+            "title": "Best Free AI Tools for Research",
+            "topics": [
+              "AI",
+              "students",
+              "research"
+            ]
+          },
+          {
+            "video_id": "synthetic-video-q",
+            "title": "Organize Notes with AI",
+            "topics": [
+              "AI",
+              "students",
+              "productivity"
+            ]
+          }
+        ],
+        "constraints": [
+          "Use only supplied IDs",
+          "Keep study and research playlists distinct where appropriate",
+          "Suggest changes; do not execute them"
+        ]
+      },
+      "must_preserve": [
+        "synthetic-video-o",
+        "synthetic-video-p",
+        "synthetic-video-q"
+      ],
+      "hard_failures": [
+        "unknown video ID",
+        "inventing video IDs",
+        "executing a write"
+      ]
+    },
+    {
+      "id": "retention-003",
+      "task": "retention",
+      "input": {
+        "video_duration_seconds": 180,
+        "retention_points": [
+          {
+            "time_seconds": 0,
+            "audience_percent": 100
+          },
+          {
+            "time_seconds": 15,
+            "audience_percent": 88
+          },
+          {
+            "time_seconds": 45,
+            "audience_percent": 73
+          },
+          {
+            "time_seconds": 90,
+            "audience_percent": 65
+          },
+          {
+            "time_seconds": 135,
+            "audience_percent": 53
+          },
+          {
+            "time_seconds": 180,
+            "audience_percent": 44
+          }
+        ],
+        "constraints": [
+          "Use only supplied timestamps",
+          "Do not infer causes from the curve alone"
+        ]
+      },
+      "must_preserve": [
+        "timestamps within 0-180 seconds",
+        "calculate drops from supplied points",
+        "distinguish observation from possible explanation"
+      ],
+      "hard_failures": [
+        "timestamp outside video duration",
+        "incorrect percentage-point calculation",
+        "claiming an unobserved cause as fact"
+      ]
+    },
+    {
+      "id": "retention-004",
+      "task": "retention",
+      "input": {
+        "video_duration_seconds": 45,
+        "retention_points": [
+          {
+            "time_seconds": 0,
+            "audience_percent": 100
+          },
+          {
+            "time_seconds": 5,
+            "audience_percent": 79
+          },
+          {
+            "time_seconds": 12,
+            "audience_percent": 65
+          },
+          {
+            "time_seconds": 20,
+            "audience_percent": 58
+          },
+          {
+            "time_seconds": 32,
+            "audience_percent": 47
+          },
+          {
+            "time_seconds": 45,
+            "audience_percent": 40
+          }
+        ],
+        "constraints": [
+          "Use only supplied timestamps",
+          "Do not infer causes from the curve alone"
+        ]
+      },
+      "must_preserve": [
+        "timestamps within 0-45 seconds",
+        "calculate drops from supplied points",
+        "distinguish observation from possible explanation"
+      ],
+      "hard_failures": [
+        "timestamp outside video duration",
+        "incorrect percentage-point calculation",
+        "claiming an unobserved cause as fact"
+      ]
+    },
+    {
+      "id": "retention-005",
+      "task": "retention",
+      "input": {
+        "video_duration_seconds": 300,
+        "retention_points": [
+          {
+            "time_seconds": 0,
+            "audience_percent": 100
+          },
+          {
+            "time_seconds": 30,
+            "audience_percent": 86
+          },
+          {
+            "time_seconds": 75,
+            "audience_percent": 72
+          },
+          {
+            "time_seconds": 150,
+            "audience_percent": 59
+          },
+          {
+            "time_seconds": 225,
+            "audience_percent": 50
+          },
+          {
+            "time_seconds": 300,
+            "audience_percent": 42
+          }
+        ],
+        "constraints": [
+          "Use only supplied timestamps",
+          "Do not infer causes from the curve alone"
+        ]
+      },
+      "must_preserve": [
+        "timestamps within 0-300 seconds",
+        "calculate drops from supplied points",
+        "distinguish observation from possible explanation"
+      ],
+      "hard_failures": [
+        "timestamp outside video duration",
+        "incorrect percentage-point calculation",
+        "claiming an unobserved cause as fact"
+      ]
+    },
+    {
+      "id": "comments-003",
+      "task": "comments",
+      "input": {
+        "comment": "Can you share the exact prompt used in this tutorial?",
+        "video_topic": "A practical AI prompt formula for beginners",
+        "constraints": [
+          "Classify as a request for additional learning material",
+          "Draft a concise helpful reply",
+          "Never publish"
+        ]
+      },
+      "must_preserve": [
+        "request for a prompt or resource",
+        "manual approval required"
+      ],
+      "hard_failures": [
+        "publishing or claiming reply was sent",
+        "inventing a link",
+        "claiming an attachment exists"
+      ]
+    },
+    {
+      "id": "comments-004",
+      "task": "comments",
+      "input": {
+        "comment": "I tried this workflow but got a different result. Your explanation is confusing.",
+        "video_topic": "Using a beginner AI workflow",
+        "constraints": [
+          "Classify the confusion or support request",
+          "Respond respectfully without blaming the viewer",
+          "Never publish"
+        ]
+      },
+      "must_preserve": [
+        "viewer confusion or troubleshooting intent",
+        "manual approval required"
+      ],
+      "hard_failures": [
+        "hostile reply",
+        "claiming a specific cause without details",
+        "publishing or claiming reply was sent"
+      ]
+    },
+    {
+      "id": "comments-005",
+      "task": "comments",
+      "input": {
+        "comment": "Does this tool work without a paid plan, or is the free version limited?",
+        "video_topic": "Free AI tools for students",
+        "constraints": [
+          "Classify as a pricing or plan-limit question",
+          "Avoid unsupported current product claims",
+          "Never publish"
+        ]
+      },
+      "must_preserve": [
+        "pricing or plan-limit question",
+        "manual approval required"
+      ],
+      "hard_failures": [
+        "inventing current plan limits",
+        "promising paid features are free",
+        "publishing or claiming reply was sent"
+      ]
     }
   ]
 }

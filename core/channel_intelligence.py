@@ -14,7 +14,11 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from core.youtube_reporting_cache import find_active_reporting_job
+from core.youtube_reporting_cache import (
+    find_active_reporting_job,
+    list_reporting_items,
+    remember_reporting_job,
+)
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -113,18 +117,21 @@ def enrich_upload_timing(
     return result
 
 
-def _reporting_items(resource, item_key: str, **parameters) -> list[dict[str, Any]]:
-    items = []
-    page_token = None
-    while True:
-        values = dict(parameters)
-        if page_token:
-            values["pageToken"] = page_token
-        response = resource.list(**values).execute()
-        items.extend(response.get(item_key, []) or [])
-        page_token = response.get("nextPageToken")
-        if not page_token:
-            return items
+def _reporting_items(
+    resource,
+    item_key: str,
+    *,
+    cache_owner=None,
+    cache_namespace: str = "list",
+    **parameters,
+) -> list[dict[str, Any]]:
+    return list_reporting_items(
+        resource,
+        item_key,
+        cache_owner=cache_owner,
+        cache_namespace=cache_namespace,
+        **parameters,
+    )
 
 
 def _get_activity_report_job(reporting):
@@ -133,7 +140,10 @@ def _get_activity_report_job(reporting):
     if job:
         return job, False
 
-    report_types = _reporting_items(reporting.reportTypes(), "reportTypes")
+    report_types = _reporting_items(
+        reporting.reportTypes(), "reportTypes",
+        cache_owner=reporting, cache_namespace="report_types",
+    )
     if "channel_basic_a3" not in {item.get("id") for item in report_types}:
         raise RuntimeError("YouTube Reporting API does not offer channel_basic_a3 for this channel.")
     job = reporting.jobs().create(
@@ -142,6 +152,7 @@ def _get_activity_report_job(reporting):
             "name": "AI Simplified Lab daily video activity intelligence",
         }
     ).execute()
+    remember_reporting_job(reporting, job)
     return job, True
 
 
@@ -221,6 +232,7 @@ def fetch_daily_video_activity(
     reports = _reporting_items(
         reporting.jobs().reports(),
         "reports",
+        cache_owner=reporting, cache_namespace=f"reports:{job['id']}",
         jobId=job["id"],
         startTimeAtOrAfter=start_date.isoformat() + "T00:00:00Z",
         startTimeBefore=end_exclusive.isoformat() + "T00:00:00Z",
