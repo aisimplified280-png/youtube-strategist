@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from core.youtube_reporting_cache import (
     clear_reporting_job_cache,
     find_active_reporting_job,
+    list_reporting_items,
 )
 
 
@@ -81,6 +82,67 @@ class ReportingJobCacheTests(unittest.TestCase):
         self.assertEqual(job["id"], "reach-job")
         self.assertEqual(len(reporting.calls), 2)
         self.assertEqual(reporting.calls[1]["pageToken"], "page-2")
+
+    def test_same_reporting_query_is_shared_between_callers(self):
+        reporting = FakeReporting([{
+            "reports": [{"id": "report-1"}, {"id": "report-2"}]
+        }])
+        resource = reporting.jobs().reports()
+
+        first = list_reporting_items(
+            resource, "reports", cache_owner=reporting,
+            cache_namespace="activity", jobId="job-1", startTimeAtOrAfter="2026-12-01",
+        )
+        second = list_reporting_items(
+            resource, "reports", cache_owner=reporting,
+            cache_namespace="activity", jobId="job-1", startTimeAtOrAfter="2026-12-01",
+        )
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(reporting.calls), 1)
+
+    def test_different_report_windows_are_not_mixed(self):
+        reporting = FakeReporting([
+            {"reports": [{"id": "report-dec-1"}]},
+            {"reports": [{"id": "report-dec-2"}]},
+        ])
+        resource = reporting.jobs().reports()
+
+        first = list_reporting_items(
+            resource, "reports", cache_owner=reporting,
+            cache_namespace="reach", jobId="reach-job", startTimeAtOrAfter="2026-12-01",
+        )
+        second = list_reporting_items(
+            resource, "reports", cache_owner=reporting,
+            cache_namespace="reach", jobId="reach-job", startTimeAtOrAfter="2026-12-02",
+        )
+
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(reporting.calls), 2)
+
+    def test_transient_429_retries_once_then_caches_success(self):
+        error = RuntimeError("rate limited")
+        error.resp = SimpleNamespace(status=429)
+        reporting = FakeReporting([
+            {"reports": [{"id": "report-after-retry"}]},
+        ])
+        resource = reporting.jobs().reports()
+        request = Mock()
+        request.execute.side_effect = [error, {"reports": [{"id": "report-after-retry"}]}]
+        resource.list = Mock(return_value=request)
+
+        with patch("core.youtube_reporting_cache.time.sleep"):
+            first = list_reporting_items(
+                resource, "reports", cache_owner=reporting,
+                cache_namespace="reach", jobId="reach-job",
+            )
+            second = list_reporting_items(
+                resource, "reports", cache_owner=reporting,
+                cache_namespace="reach", jobId="reach-job",
+            )
+
+        self.assertEqual(first, second)
+        self.assertEqual(resource.list.call_count, 2)
 
     def test_429_is_cached_briefly_to_prevent_repeated_bursts(self):
         error = RuntimeError("quota exceeded")
