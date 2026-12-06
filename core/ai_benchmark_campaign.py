@@ -1,0 +1,515 @@
+"""Scheduled, privacy-safe campaign runner for cross-provider model evaluations."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import statistics
+import time
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+import requests
+
+from core.ai_benchmark import (
+    build_benchmark_prompt,
+    load_synthetic_benchmark_cases,
+    run_synthetic_benchmark,
+)
+from core.ai_model_registry import REGISTRY_VERSION, get_task_model_candidates
+
+CAMPAIGN_TABLE = "ai_model_benchmark_campaigns"
+SESSION_TABLE = "ai_model_benchmark_sessions"
+RESULT_TABLE = "ai_model_benchmark_batch_results"
+PROVIDERS = ("gemini", "groq", "openrouter")
+CORE_TASKS = ("metadata_editor", "channel_strategy", "playlist", "retention", "comments")
+MAX_SESSIONS = 14
+MAX_OUTPUT_TOKENS = 800
+
+
+def config_from_environment() -> dict[str, Any]:
+    """Build the same secret mapping used by the one-off benchmark and shared budget."""
+    return {
+        "gemini": {"api_key": os.getenv("GEMINI_API_KEY", "").strip()},
+        "groq": {"api_key": os.getenv("GROQ_API_KEY", "").strip()},
+        "openrouter": {"api_key": os.getenv("OPENROUTER_API_KEY", "").strip()},
+        "SUPABASE_URL": os.getenv("SUPABASE_URL", "").strip(),
+        "SUPABASE_SERVICE_ROLE_KEY": os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
+        "AI_USAGE_BUDGET_ENABLED": os.getenv("AI_USAGE_BUDGET_ENABLED", "true"),
+        "AI_USAGE_BUDGET_FAIL_CLOSED": os.getenv("AI_USAGE_BUDGET_FAIL_CLOSED", "true"),
+        "AI_USAGE_BUDGET_TIMEZONE": os.getenv("AI_USAGE_BUDGET_TIMEZONE", "Asia/Kolkata"),
+    }
+
+
+def _supabase_context(config: Mapping[str, Any]) -> tuple[str, str]:
+    root = dict(config or {})
+    supabase = root.get("supabase") if isinstance(root.get("supabase"), Mapping) else {}
+    url = str(root.get("SUPABASE_URL") or supabase.get("url") or "").strip().rstrip("/")
+    key = str(
+        root.get("SUPABASE_SERVICE_ROLE_KEY")
+        or supabase.get("service_role_key")
+        or supabase.get("service_role")
+        or ""
+    ).strip()
+    if not url or not key:
+        raise RuntimeError("Supabase service-role credentials are required for benchmark campaign tracking.")
+    return url, key
+
+
+def _headers(service_key: str, *, prefer: str | None = None) -> dict[str, str]:
+    headers = {
+        "apikey": service_key,
+        "Authorization": f"Bearer {service_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
+def _rest_request(
+    method: str,
+    url: str,
+    service_key: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    payload: Mapping[str, Any] | None = None,
+    prefer: str | None = None,
+) -> Any:
+    response = requests.request(
+        method,
+        url,
+        headers=_headers(service_key, prefer=prefer),
+        params=dict(params or {}),
+        json=dict(payload) if payload is not None else None,
+        timeout=20,
+    )
+    if response.status_code >= 400:
+        detail = (response.text or "")[:500]
+        raise RuntimeError(f"Benchmark Supabase request failed (HTTP {response.status_code}): {detail}")
+    if not response.content:
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> list[dict[str, Any]]:
+    """Choose one leading eligible free model per provider/task, alternating fixture variants."""
+    grouped: dict[str, list[dict[str, Any]]] = {task: [] for task in CORE_TASKS}
+    for case in dataset.get("cases") or []:
+        task = str(case.get("task") or "")
+        if task in grouped:
+            grouped[task].append(dict(case))
+
+    plan: list[dict[str, Any]] = []
+    variant_index = (max(1, int(session_number)) - 1) % 2
+    for task in CORE_TASKS:
+        cases = sorted(grouped[task], key=lambda item: str(item.get("id") or ""))
+        if len(cases) < 2:
+            raise ValueError(f"The seven-day benchmark requires two synthetic fixtures for task '{task}'.")
+        case = cases[variant_index]
+        for provider in PROVIDERS:
+            candidates = get_task_model_candidates(task, provider, require_json=True)
+            if not candidates:
+                raise ValueError(f"No eligible free JSON model is registered for {provider}/{task}.")
+            plan.append({
+                "task": task,
+                "case": case,
+                "provider": provider,
+                "model_id": candidates[0],
+            })
+    return plan
+
+
+def _provider_key(config: Mapping[str, Any], provider: str) -> str:
+    section = config.get(provider) if isinstance(config.get(provider), Mapping) else {}
+    return str(section.get("api_key") or "").strip()
+
+
+def _redact_error(error: Exception, config: Mapping[str, Any]) -> str:
+    message = f"{type(error).__name__}: {str(error)}"
+    for provider in PROVIDERS:
+        secret = _provider_key(config, provider)
+        if secret:
+            message = message.replace(secret, "[redacted]")
+    return message[:700]
+
+
+def _record_result(
+    url: str,
+    service_key: str,
+    *,
+    campaign_id: str,
+    session_id: str,
+    case: Mapping[str, Any],
+    provider: str,
+    model_id: str,
+    status: str,
+    prompt_sha256: str,
+    schema_pass: bool | None = None,
+    schema_errors: list[str] | None = None,
+    response_text: str = "",
+    latency_ms: int | None = None,
+    actual_tokens: int | None = None,
+    error_type: str = "",
+    error_message: str = "",
+) -> None:
+    checks = {
+        "json_and_task_contract_pass": schema_pass,
+        "schema_errors": list(schema_errors or []),
+        "fixture_hard_failures_to_watch": list(case.get("hard_failures") or []),
+        "owner_quality_review": "pending",
+    }
+    payload = {
+        "campaign_id": campaign_id,
+        "session_id": session_id,
+        "task": str(case.get("task") or ""),
+        "fixture_id": str(case.get("id") or ""),
+        "provider": provider,
+        "model_id": model_id,
+        "prompt_sha256": prompt_sha256,
+        "request_status": status,
+        "schema_pass": schema_pass,
+        "schema_errors": list(schema_errors or []),
+        "automated_checks": checks,
+        "response_text": str(response_text or "")[:24000],
+        "latency_ms": latency_ms,
+        "actual_tokens": actual_tokens,
+        "error_type": error_type[:120],
+        "error_message": error_message[:700],
+    }
+    _rest_request(
+        "POST",
+        f"{url}/rest/v1/{RESULT_TABLE}",
+        service_key,
+        payload=payload,
+        prefer="return=minimal",
+    )
+
+
+def claim_campaign_session(
+    config: Mapping[str, Any],
+    *,
+    start_campaign: bool,
+    dataset_id: str,
+    expected_results: int,
+) -> dict[str, Any] | None:
+    """Atomically start/claim a campaign session through a service-role-only RPC."""
+    url, service_key = _supabase_context(config)
+    result = _rest_request(
+        "POST",
+        f"{url}/rest/v1/rpc/claim_ai_model_benchmark_session",
+        service_key,
+        payload={
+            "p_start_campaign": bool(start_campaign),
+            "p_registry_version": REGISTRY_VERSION,
+            "p_dataset_id": str(dataset_id),
+            "p_expected_results": int(expected_results),
+        },
+    )
+    if isinstance(result, list):
+        result = result[0] if result else None
+    if not isinstance(result, dict) or not result.get("available"):
+        return None
+    return result
+
+
+def _finish_session(
+    config: Mapping[str, Any],
+    claim: Mapping[str, Any],
+    *,
+    status: str,
+    summary: Mapping[str, Any],
+) -> None:
+    url, service_key = _supabase_context(config)
+    session_id = str(claim["session_id"])
+    campaign_id = str(claim["campaign_id"])
+    session_number = int(claim["session_number"])
+    _rest_request(
+        "PATCH",
+        f"{url}/rest/v1/{SESSION_TABLE}",
+        service_key,
+        params={"id": f"eq.{session_id}"},
+        payload={
+            "status": status,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "completed_results": int(summary.get("succeeded") or 0),
+            "failed_results": int(summary.get("failed") or 0),
+            "skipped_results": int(summary.get("skipped") or 0),
+            "summary": dict(summary),
+        },
+        prefer="return=minimal",
+    )
+    if session_number >= MAX_SESSIONS:
+        _rest_request(
+            "PATCH",
+            f"{url}/rest/v1/{CAMPAIGN_TABLE}",
+            service_key,
+            params={"id": f"eq.{campaign_id}"},
+            payload={
+                "status": "completed",
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            },
+            prefer="return=minimal",
+        )
+
+
+def run_campaign_session(
+    config: Mapping[str, Any] | None = None,
+    *,
+    start_campaign: bool = False,
+) -> dict[str, Any]:
+    """Run one isolated 15-request synthetic comparison session."""
+    config = dict(config or config_from_environment())
+    dataset = load_synthetic_benchmark_cases()
+    plan_preview = build_benchmark_plan(dataset, 1)
+    expected_results = len(plan_preview)
+    claim = claim_campaign_session(
+        config,
+        start_campaign=start_campaign,
+        dataset_id=str(dataset.get("dataset_id") or ""),
+        expected_results=expected_results,
+    )
+    if claim is None:
+        return {"available": False, "message": "No active benchmark campaign. Start one with workflow_dispatch."}
+
+    url, service_key = _supabase_context(config)
+    session_number = int(claim["session_number"])
+    plan = build_benchmark_plan(dataset, session_number)
+    attempts: list[dict[str, Any]] = []
+    started_at = time.perf_counter()
+
+    from core.ai_usage import AIUsageBudgetError
+
+    for item in plan:
+        case = item["case"]
+        provider = item["provider"]
+        model_id = item["model_id"]
+        prompt_sha = hashlib.sha256(build_benchmark_prompt(case).encode("utf-8")).hexdigest()
+        attempt_started = time.perf_counter()
+
+        if not _provider_key(config, provider):
+            attempt = {
+                "task": item["task"], "provider": provider, "model_id": model_id,
+                "status": "skipped", "schema_pass": None, "latency_ms": None,
+                "actual_tokens": None, "error_type": "provider_key_missing",
+                "error_message": f"{provider.title()} API key is not configured.",
+            }
+        else:
+            try:
+                result = run_synthetic_benchmark(
+                    config, case, provider, model_id, max_output_tokens=MAX_OUTPUT_TOKENS
+                )
+                attempt = {
+                    "task": item["task"], "provider": provider, "model_id": model_id,
+                    "status": "success",
+                    "schema_pass": bool(result.get("schema_pass")),
+                    "latency_ms": int(result.get("latency_ms") or 0),
+                    "actual_tokens": result.get("actual_tokens"),
+                    "schema_errors": list(result.get("schema_errors") or []),
+                    "response_text": str(result.get("response_text") or ""),
+                    "error_type": "",
+                    "error_message": "",
+                }
+            except AIUsageBudgetError as error:
+                attempt = {
+                    "task": item["task"], "provider": provider, "model_id": model_id,
+                    "status": "skipped", "schema_pass": None,
+                    "latency_ms": round((time.perf_counter() - attempt_started) * 1000),
+                    "actual_tokens": None, "error_type": type(error).__name__,
+                    "error_message": _redact_error(error, config),
+                }
+            except Exception as error:
+                attempt = {
+                    "task": item["task"], "provider": provider, "model_id": model_id,
+                    "status": "failed", "schema_pass": None,
+                    "latency_ms": round((time.perf_counter() - attempt_started) * 1000),
+                    "actual_tokens": None, "error_type": type(error).__name__,
+                    "error_message": _redact_error(error, config),
+                }
+
+        attempt.setdefault("schema_errors", [])
+        attempt.setdefault("response_text", "")
+        attempt.setdefault("latency_ms", round((time.perf_counter() - attempt_started) * 1000))
+        attempt.setdefault("actual_tokens", None)
+        _record_result(
+            url, service_key,
+            campaign_id=str(claim["campaign_id"]),
+            session_id=str(claim["session_id"]),
+            case=case,
+            provider=provider,
+            model_id=model_id,
+            status=attempt["status"],
+            prompt_sha256=prompt_sha,
+            schema_pass=attempt["schema_pass"],
+            schema_errors=attempt["schema_errors"],
+            response_text=attempt["response_text"],
+            latency_ms=attempt["latency_ms"],
+            actual_tokens=attempt["actual_tokens"],
+            error_type=attempt["error_type"],
+            error_message=attempt["error_message"],
+        )
+        attempts.append(attempt)
+
+    succeeded = [row for row in attempts if row["status"] == "success"]
+    failed = [row for row in attempts if row["status"] == "failed"]
+    skipped = [row for row in attempts if row["status"] == "skipped"]
+    schema_passed = [row for row in succeeded if row.get("schema_pass") is True]
+    latencies = [row["latency_ms"] for row in succeeded if row.get("latency_ms") is not None]
+    token_counts = [row["actual_tokens"] for row in succeeded if row.get("actual_tokens") is not None]
+    summary = {
+        "expected": len(plan),
+        "succeeded": len(succeeded),
+        "failed": len(failed),
+        "skipped": len(skipped),
+        "schema_passed": len(schema_passed),
+        "schema_failed": len(succeeded) - len(schema_passed),
+        "schema_pass_rate": round(len(schema_passed) / len(succeeded), 4) if succeeded else None,
+        "average_latency_ms": round(statistics.mean(latencies)) if latencies else None,
+        "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
+        "actual_tokens": sum(token_counts) if token_counts else 0,
+        "elapsed_seconds": round(time.perf_counter() - started_at, 2),
+        "provider_counts": {
+            provider: {
+                "succeeded": sum(1 for row in attempts if row["provider"] == provider and row["status"] == "success"),
+                "failed": sum(1 for row in attempts if row["provider"] == provider and row["status"] == "failed"),
+                "skipped": sum(1 for row in attempts if row["provider"] == provider and row["status"] == "skipped"),
+            }
+            for provider in PROVIDERS
+        },
+        "task_counts": {
+            task: {
+                "succeeded": sum(1 for row in attempts if row["task"] == task and row["status"] == "success"),
+                "schema_passed": sum(1 for row in attempts if row["task"] == task and row["status"] == "success" and row.get("schema_pass") is True),
+            }
+            for task in CORE_TASKS
+        },
+    }
+    if len(succeeded) == len(plan):
+        status = "completed"
+    elif succeeded:
+        status = "partial"
+    else:
+        status = "failed"
+    _finish_session(config, claim, status=status, summary=summary)
+
+    outcome = {
+        "available": True,
+        "campaign_id": str(claim["campaign_id"]),
+        "session_id": str(claim["session_id"]),
+        "session_number": session_number,
+        "max_sessions": MAX_SESSIONS,
+        "status": status,
+        "summary": summary,
+        "attempts": attempts,
+    }
+    write_github_step_summary(outcome)
+    return outcome
+
+
+def write_github_step_summary(outcome: Mapping[str, Any]) -> None:
+    """Write a compact campaign summary to the GitHub Actions run page."""
+    path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
+    if not path:
+        return
+    if not outcome.get("available"):
+        body = "## Scheduled AI model benchmark\n\n" + str(outcome.get("message") or "No campaign is active.")
+    else:
+        summary = outcome.get("summary") or {}
+        body = (
+            "## Scheduled AI model benchmark\n\n"
+            f"- Campaign session: **{outcome.get('session_number')}/{outcome.get('max_sessions')}**\n"
+            f"- Session status: **{outcome.get('status')}**\n"
+            f"- Requests: **{summary.get('succeeded', 0)} succeeded**, "
+            f"**{summary.get('failed', 0)} failed**, **{summary.get('skipped', 0)} skipped**\n"
+            f"- JSON/task-contract pass rate: **{(summary.get('schema_pass_rate') or 0) * 100:.1f}%**\n"
+            f"- Median latency: **{summary.get('median_latency_ms') or 'n/a'} ms**\n"
+            f"- Tokens used: **{summary.get('actual_tokens') or 0:,}**\n\n"
+            "| Task | Provider | Model | Status | Contract |\n|---|---|---|---|---|\n"
+        )
+        for row in outcome.get("attempts") or []:
+            contract = "pass" if row.get("schema_pass") is True else (
+                "fail" if row.get("schema_pass") is False else "n/a"
+            )
+            body += (
+                f"| {row.get('task')} | {row.get('provider')} | {row.get('model_id')} "
+                f"| {row.get('status')} | {contract} |\n"
+            )
+        body += (
+            "\n> This is a synthetic technical-reliability benchmark. "
+            "Subjective reasoning quality still requires owner review; production routing is unchanged."
+        )
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(body + "\n")
+
+
+def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Load the latest campaign and produce a technical-reliability leaderboard for Settings."""
+    url, service_key = _supabase_context(config)
+    campaigns = _rest_request(
+        "GET",
+        f"{url}/rest/v1/{CAMPAIGN_TABLE}",
+        service_key,
+        params={
+            "select": "id,status,started_at,ends_at,finished_at,max_sessions,sessions_started,registry_version,dataset_id",
+            "order": "created_at.desc",
+            "limit": "1",
+        },
+    )
+    if not isinstance(campaigns, list) or not campaigns:
+        return {"campaign": None, "sessions": [], "leaderboard": [], "recent_results": []}
+    campaign = campaigns[0]
+    campaign_id = str(campaign["id"])
+    sessions = _rest_request(
+        "GET",
+        f"{url}/rest/v1/{SESSION_TABLE}",
+        service_key,
+        params={
+            "select": "session_number,status,started_at,finished_at,expected_results,completed_results,failed_results,skipped_results,summary",
+            "campaign_id": f"eq.{campaign_id}",
+            "order": "session_number.desc",
+            "limit": "14",
+        },
+    ) or []
+    results = _rest_request(
+        "GET",
+        f"{url}/rest/v1/{RESULT_TABLE}",
+        service_key,
+        params={
+            "select": "created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message",
+            "campaign_id": f"eq.{campaign_id}",
+            "order": "created_at.desc",
+            "limit": "500",
+        },
+    ) or []
+
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in results:
+        key = (str(row.get("task") or ""), str(row.get("provider") or ""), str(row.get("model_id") or ""))
+        grouped.setdefault(key, []).append(row)
+    leaderboard = []
+    for (task, provider, model_id), rows in sorted(grouped.items()):
+        successes = [row for row in rows if row.get("request_status") == "success"]
+        schema_passes = sum(1 for row in successes if row.get("schema_pass") is True)
+        latencies = [int(row["latency_ms"]) for row in successes if row.get("latency_ms") is not None]
+        tokens = [int(row["actual_tokens"]) for row in successes if row.get("actual_tokens") is not None]
+        leaderboard.append({
+            "task": task,
+            "provider": provider,
+            "model": model_id,
+            "runs": len(rows),
+            "success_rate": round(len(successes) / len(rows), 3) if rows else 0,
+            "contract_pass_rate": round(schema_passes / len(successes), 3) if successes else None,
+            "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
+            "average_tokens": round(statistics.mean(tokens)) if tokens else None,
+            "human_review": "pending",
+        })
+    return {
+        "campaign": campaign,
+        "sessions": sessions if isinstance(sessions, list) else [],
+        "leaderboard": leaderboard,
+        "recent_results": results[:12] if isinstance(results, list) else [],
+    }
