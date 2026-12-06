@@ -15,6 +15,7 @@ from core.ai_benchmark import (
     build_benchmark_prompt,
     load_synthetic_benchmark_cases,
     run_synthetic_benchmark,
+    score_human_review,
 )
 from core.ai_model_registry import REGISTRY_VERSION, get_task_model_candidates
 
@@ -446,6 +447,39 @@ def write_github_step_summary(outcome: Mapping[str, Any]) -> None:
         handle.write(body + "\n")
 
 
+def save_campaign_quality_review(
+    config: Mapping[str, Any],
+    result: Mapping[str, Any],
+    scores: Mapping[str, Any],
+    hard_failures: list[str] | None = None,
+) -> dict[str, Any]:
+    """Attach an owner-scored eight-dimension review to a saved synthetic campaign result."""
+    url, service_key = _supabase_context(config)
+    result_id = str(result.get("id") or "").strip()
+    if not result_id:
+        raise ValueError("A saved benchmark result ID is required for owner review.")
+    evaluation = score_human_review(scores, hard_failures or [])
+    payload = {
+        "human_scores": dict(evaluation["scores"]),
+        "hard_failures": list(evaluation["hard_failures"]),
+        "score_average": float(evaluation["average"]),
+        "score_total": int(evaluation["total"]),
+        "passed": bool(evaluation["passed"]) and result.get("schema_pass") is True,
+        "reviewed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    rows = _rest_request(
+        "PATCH",
+        f"{url}/rest/v1/{RESULT_TABLE}",
+        service_key,
+        params={"id": f"eq.{result_id}"},
+        payload=payload,
+        prefer="return=representation",
+    )
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("The benchmark quality review was not saved.")
+    return rows[0]
+
+
 def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
     """Load the latest campaign and produce a technical-reliability leaderboard for Settings."""
     url, service_key = _supabase_context(config)
@@ -479,10 +513,10 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "campaign_id": f"eq.{campaign_id}",
             "order": "created_at.desc",
-            "limit": "500",
+            "limit": "15",
         },
     ) or []
 
@@ -496,6 +530,14 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         schema_passes = sum(1 for row in successes if row.get("schema_pass") is True)
         latencies = [int(row["latency_ms"]) for row in successes if row.get("latency_ms") is not None]
         tokens = [int(row["actual_tokens"]) for row in successes if row.get("actual_tokens") is not None]
+        reviewed = [
+            row for row in successes
+            if isinstance(row.get("human_scores"), dict) and row.get("human_scores")
+        ]
+        human_averages = [
+            float(row["score_average"]) for row in reviewed if row.get("score_average") is not None
+        ]
+        human_passes = sum(1 for row in reviewed if row.get("passed") is True)
         leaderboard.append({
             "task": task,
             "provider": provider,
@@ -505,7 +547,9 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             "contract_pass_rate": round(schema_passes / len(successes), 3) if successes else None,
             "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
             "average_tokens": round(statistics.mean(tokens)) if tokens else None,
-            "human_review": "pending",
+            "human_review_count": len(reviewed),
+            "human_average_score": round(statistics.mean(human_averages), 2) if human_averages else None,
+            "human_pass_rate": round(human_passes / len(reviewed), 3) if reviewed else None,
         })
     return {
         "campaign": campaign,
