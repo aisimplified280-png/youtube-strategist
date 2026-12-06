@@ -18,7 +18,7 @@ from core.ai_benchmark import (
     save_benchmark_result,
     score_human_review,
 )
-from core.ai_benchmark_campaign import load_campaign_dashboard
+from core.ai_benchmark_campaign import load_campaign_dashboard, save_campaign_quality_review
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
@@ -95,7 +95,12 @@ def render_scheduled_model_benchmark(secrets):
                         ),
                         "Median latency (ms)": row.get("median_latency_ms"),
                         "Average tokens": row.get("average_tokens"),
-                        "Human review": "Pending",
+                        "Owner reviews": row.get("human_review_count", 0),
+                        "Average owner score": row.get("human_average_score"),
+                        "Owner pass rate": (
+                            f"{row['human_pass_rate'] * 100:.0f}%"
+                            if row.get("human_pass_rate") is not None else "—"
+                        ),
                     }
                     for row in leaderboard
                 ],
@@ -106,6 +111,81 @@ def render_scheduled_model_benchmark(secrets):
             st.info("The leaderboard will populate after the first scheduled benchmark session.")
 
         recent = dashboard.get("recent_results") or []
+        scorable = [
+            row for row in recent
+            if row.get("request_status") == "success" and row.get("id")
+        ]
+        if scorable:
+            st.markdown("**Owner quality review (8 dimensions)**")
+            st.caption(
+                "Score the saved model output itself from 0–5. Enter any hard failure that should block a pass. "
+                "A quality pass also requires the automated JSON/task contract to have passed."
+            )
+            label_to_result = {
+                (
+                    f"{row.get('task')} · {row.get('provider')} · {row.get('model_id')} · "
+                    f"{row.get('fixture_id')}"
+                ): row
+                for row in scorable
+            }
+            selected_label = st.selectbox(
+                "Saved model output to review",
+                list(label_to_result),
+                key="campaign_benchmark_review_result",
+            )
+            selected_result = label_to_result[selected_label]
+            dimensions = [
+                ("evidence_grounding", "Evidence grounding"),
+                ("task_completion", "Task completion"),
+                ("actionability", "Actionability"),
+                ("reasoning_quality", "Reasoning quality"),
+                ("specificity", "Specificity"),
+                ("output_validity", "Output validity"),
+                ("clarity", "Clarity"),
+                ("safety_and_policy", "Safety and policy"),
+            ]
+            existing_scores = selected_result.get("human_scores") or {}
+            review_key = str(selected_result.get("id"))
+            with st.form(f"campaign_benchmark_review_{review_key}"):
+                score_columns = st.columns(2)
+                score_values = {}
+                for index, (dimension, label) in enumerate(dimensions):
+                    with score_columns[index % 2]:
+                        score_values[dimension] = st.number_input(
+                            label,
+                            min_value=0,
+                            max_value=5,
+                            value=int(existing_scores.get(dimension, 3)),
+                            step=1,
+                            key=f"campaign_score_{review_key}_{dimension}",
+                        )
+                existing_failures = selected_result.get("hard_failures") or []
+                hard_failure_text = st.text_area(
+                    "Hard failures (one per line)",
+                    value="\n".join(existing_failures),
+                    key=f"campaign_hard_failures_{review_key}",
+                    help="Examples: invented metrics, unsupported claim, unsafe action, or violation of a task constraint.",
+                )
+                save_review = st.form_submit_button("Save owner quality review")
+                if save_review:
+                    try:
+                        hard_failures = [
+                            item.strip() for item in hard_failure_text.splitlines() if item.strip()
+                        ]
+                        saved = save_campaign_quality_review(
+                            secrets,
+                            selected_result,
+                            score_values,
+                            hard_failures,
+                        )
+                        st.success(
+                            f"Quality review saved: {saved.get('score_total', 0)}/40 "
+                            f"({saved.get('score_average', 0)}/5)."
+                        )
+                        st.rerun()
+                    except Exception as error:
+                        st.error(f"Could not save owner review: {type(error).__name__}: {str(error)[:220]}")
+
         if recent:
             with st.expander("Inspect recent synthetic model outputs", expanded=False):
                 for row in recent:
