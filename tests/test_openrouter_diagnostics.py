@@ -218,6 +218,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(error.status_code, 429)
         self.assertEqual(error.metadata["limit_source"], "upstream_provider_shared_pool")
         self.assertIn("rate-limited upstream", error.metadata["raw_provider_error"])
+        self.assertIn("rate-limited upstream", str(error))
         self.assertEqual(error.response_headers["retry_after"], "3")
         self.assertIn("limit_source=upstream_provider_shared_pool", str(error))
 
