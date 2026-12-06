@@ -6,6 +6,7 @@ from core.youtube_reporting_cache import (
     clear_reporting_job_cache,
     find_active_reporting_job,
     list_reporting_items,
+    remember_reporting_job,
 )
 
 
@@ -58,6 +59,22 @@ class ReportingJobCacheTests(unittest.TestCase):
         self.assertEqual(reach["id"], "reach-job")
         self.assertEqual(len(reporting.calls), 1)
         self.assertEqual(reporting.calls[0]["pageSize"], 50)
+
+    def test_newly_created_job_is_remembered_without_relisting(self):
+        reporting = FakeReporting([{"jobs": []}])
+
+        self.assertIsNone(find_active_reporting_job(reporting, "channel_reach_basic_a1"))
+        created_job = {
+            "id": "created-reach-job",
+            "reportTypeId": "channel_reach_basic_a1",
+        }
+        remember_reporting_job(reporting, created_job)
+
+        cached = find_active_reporting_job(reporting, "channel_reach_basic_a1")
+
+        self.assertEqual(cached["id"], "created-reach-job")
+        self.assertEqual(len(reporting.calls), 1)
+
 
     def test_expired_job_is_not_returned(self):
         reporting = FakeReporting([{
