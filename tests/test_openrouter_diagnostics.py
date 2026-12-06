@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from core.ai_benchmark_campaign import CORE_TASKS
-from core.llm import LLMCompletion, LLMError
+from core.llm import LLMCompletion, LLMError, call_openrouter_api
 from core.openrouter_diagnostics import (
     ACCESS_CHECK_PROMPT,
     _classify_error,
@@ -185,6 +185,41 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
         statuses = {row["model_id"]: row["status"] for row in result["results"]}
         self.assertNotIn("google/gemma-4-31b-it:free", calls)
         self.assertEqual(statuses["google/gemma-4-31b-it:free"], "not_confirmed_free")
+
+    def test_openrouter_429_preserves_limit_source_and_safe_headers(self):
+        response = Mock(
+            status_code=429,
+            text='{"error":{"message":"temporarily rate-limited upstream"}}',
+            headers={"Retry-After": "3", "X-RateLimit-Remaining": "0"},
+        )
+        response.json.return_value = {
+            "error": {
+                "message": "temporarily rate-limited upstream",
+                "code": 429,
+                "metadata": {
+                    "limit_source": "upstream_provider_shared_pool",
+                    "provider_name": "Baidu",
+                    "headers": {
+                        "X-RateLimit-Limit": "20",
+                        "X-RateLimit-Remaining": "0",
+                    },
+                },
+            }
+        }
+        with patch("core.llm.requests.post", return_value=response):
+            with self.assertRaises(LLMError) as caught:
+                call_openrouter_api(
+                    "synthetic-openrouter-key",
+                    "baidu/ernie-5.5-flash-preview:free",
+                    ACCESS_CHECK_PROMPT,
+                    max_completion_tokens=64,
+                )
+        error = caught.exception
+        self.assertEqual(error.status_code, 429)
+        self.assertEqual(error.metadata["limit_source"], "upstream_provider_shared_pool")
+        self.assertEqual(error.metadata["provider_name"], "Baidu")
+        self.assertEqual(error.response_headers["retry_after"], "3")
+        self.assertIn("limit_source=upstream_provider_shared_pool", str(error))
 
     def test_error_categories_separate_provider_and_account_limits(self):
         self.assertEqual(
