@@ -647,7 +647,11 @@ def call_openrouter_api(
         if value is not None:
             response_headers[header_name.lower().replace("-", "_")] = str(value)[:80]
 
-    detail = provider_message or f"request rejected (HTTP {response.status_code})"
+    detail = (
+        diagnostic_metadata.get("raw_provider_error")
+        or provider_message
+        or f"request rejected (HTTP {response.status_code})"
+    )
     message = f"OpenRouter HTTP {response.status_code}: {detail[:260]}"
     limit_source = diagnostic_metadata.get("limit_source")
     provider_name = diagnostic_metadata.get("provider_name")
