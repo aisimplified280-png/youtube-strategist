@@ -153,6 +153,52 @@ def find_active_reporting_job(
                     _CACHE.pop(oldest_key, None)
 
 
+def remember_reporting_job(
+    reporting,
+    job: dict[str, Any],
+    *,
+    ttl_seconds: int = _CACHE_TTL_SECONDS,
+) -> None:
+    """Add a newly created job to the cached catalogue to prevent duplicate creation."""
+    if reporting is None or not isinstance(job, dict) or not job.get("id"):
+        return
+    key = id(reporting)
+    now = time.monotonic()
+    with _LOCK:
+        entry = _CACHE.get(key)
+        if not isinstance(entry, dict) or entry.get("client") is not reporting:
+            entry = {
+                "client": reporting,
+                "jobs": [],
+                "next_page_token": None,
+                "loaded": True,
+                "page_count": 1,
+                "expires_at": now + max(30, int(ttl_seconds)),
+                "rate_limit_error": None,
+                "rate_limit_until": 0.0,
+            }
+            _CACHE[key] = entry
+        jobs = entry.setdefault("jobs", [])
+        job_id = str(job["id"])
+        existing_index = next(
+            (
+                index for index, item in enumerate(jobs)
+                if isinstance(item, dict) and str(item.get("id") or "") == job_id
+            ),
+            None,
+        )
+        if existing_index is None:
+            jobs.append(copy.deepcopy(job))
+        else:
+            jobs[existing_index] = copy.deepcopy(job)
+        entry["loaded"] = True
+        entry["expires_at"] = now + max(30, int(ttl_seconds))
+        if len(_CACHE) > _MAX_CACHE_CLIENTS:
+            oldest_key = next(iter(_CACHE))
+            if oldest_key != key:
+                _CACHE.pop(oldest_key, None)
+
+
 def _api_error_reason(error: Exception) -> str:
     content = getattr(error, "content", None)
     if isinstance(content, bytes):
