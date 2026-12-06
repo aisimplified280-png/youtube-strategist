@@ -17,14 +17,14 @@ from core.ai_benchmark import (
     run_synthetic_benchmark,
     score_human_review,
 )
-from core.ai_model_registry import REGISTRY_VERSION, get_task_model_candidates
+from core.ai_model_registry import REGISTRY_VERSION, get_all_task_model_candidates
 
 CAMPAIGN_TABLE = "ai_model_benchmark_campaigns"
 SESSION_TABLE = "ai_model_benchmark_sessions"
 RESULT_TABLE = "ai_model_benchmark_batch_results"
 PROVIDERS = ("gemini", "groq", "openrouter")
 CORE_TASKS = ("metadata_editor", "channel_strategy", "playlist", "retention", "comments")
-MAX_SESSIONS = 14
+MAX_SESSIONS = 28
 MAX_OUTPUT_TOKENS = 800
 
 
@@ -98,29 +98,46 @@ def _rest_request(
 
 
 def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> list[dict[str, Any]]:
-    """Choose one leading eligible free model per provider/task, alternating fixture variants."""
+    """Rotate every task-eligible free model with a shared fixture per task/session."""
     grouped: dict[str, list[dict[str, Any]]] = {task: [] for task in CORE_TASKS}
     for case in dataset.get("cases") or []:
         task = str(case.get("task") or "")
         if task in grouped:
             grouped[task].append(dict(case))
 
+    session_index = max(1, int(session_number)) - 1
     plan: list[dict[str, Any]] = []
-    variant_index = (max(1, int(session_number)) - 1) % 5
     for task in CORE_TASKS:
         cases = sorted(grouped[task], key=lambda item: str(item.get("id") or ""))
         if len(cases) < 5:
-            raise ValueError(f"The seven-day benchmark requires five synthetic fixtures for task '{task}'.")
+            raise ValueError(f"The fourteen-day benchmark requires five synthetic fixtures for task '{task}'.")
+        candidates_by_provider = {
+            provider: get_all_task_model_candidates(task, provider, require_json=True)
+            for provider in PROVIDERS
+        }
+        max_rotation_length = max((len(items) for items in candidates_by_provider.values()), default=0)
+        if max_rotation_length < 1:
+            raise ValueError(f"No eligible free JSON model is registered for task '{task}'.")
+        # All providers get the same fixture for a given task/session. Change
+        # fixtures after one full rotation of the largest provider candidate set.
+        variant_index = (session_index // max_rotation_length) % 5
         case = cases[variant_index]
         for provider in PROVIDERS:
-            candidates = get_task_model_candidates(task, provider, require_json=True)
+            candidates = candidates_by_provider[provider]
             if not candidates:
                 raise ValueError(f"No eligible free JSON model is registered for {provider}/{task}.")
+            # Stable task/provider offsets avoid privileging a fixed first-choice model.
+            offset_seed = hashlib.sha256(f"benchmark-rotation:{task}:{provider}".encode("utf-8")).hexdigest()
+            rotation_offset = int(offset_seed[:8], 16) % len(candidates)
+            candidate_index = (session_index + rotation_offset) % len(candidates)
             plan.append({
                 "task": task,
                 "case": case,
                 "provider": provider,
-                "model_id": candidates[0],
+                "model_id": candidates[candidate_index],
+                "candidate_index": candidate_index,
+                "candidate_count": len(candidates),
+                "rotation_offset": rotation_offset,
             })
     return plan
 
@@ -157,9 +174,16 @@ def _record_result(
     actual_tokens: int | None = None,
     error_type: str = "",
     error_message: str = "",
+    candidate_index: int | None = None,
+    candidate_count: int | None = None,
 ) -> None:
     checks = {
         "json_and_task_contract_pass": schema_pass,
+        "candidate_rotation": {
+            "policy": "round_robin_all_eligible_models",
+            "index_zero_based": candidate_index,
+            "eligible_models_for_task_provider": candidate_count,
+        },
         "schema_errors": list(schema_errors or []),
         "fixture_hard_failures_to_watch": list(case.get("hard_failures") or []),
         "owner_quality_review": "pending",
@@ -332,6 +356,8 @@ def run_campaign_session(
                     "error_message": _redact_error(error, config),
                 }
 
+        attempt["candidate_index"] = int(item["candidate_index"])
+        attempt["candidate_count"] = int(item["candidate_count"])
         attempt.setdefault("schema_errors", [])
         attempt.setdefault("response_text", "")
         attempt.setdefault("latency_ms", round((time.perf_counter() - attempt_started) * 1000))
@@ -352,6 +378,8 @@ def run_campaign_session(
             actual_tokens=attempt["actual_tokens"],
             error_type=attempt["error_type"],
             error_message=attempt["error_message"],
+            candidate_index=int(item["candidate_index"]),
+            candidate_count=int(item["candidate_count"]),
         )
         attempts.append(attempt)
 
@@ -372,6 +400,11 @@ def run_campaign_session(
         "average_latency_ms": round(statistics.mean(latencies)) if latencies else None,
         "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
         "actual_tokens": sum(token_counts) if token_counts else 0,
+        "eligible_model_task_pairs": sum(
+            len(get_all_task_model_candidates(task, provider, require_json=True))
+            for task in CORE_TASKS for provider in PROVIDERS
+        ),
+        "rotation_policy": "round_robin_all_eligible_models",
         "elapsed_seconds": round(time.perf_counter() - started_at, 2),
         "provider_counts": {
             provider: {
@@ -429,7 +462,7 @@ def write_github_step_summary(outcome: Mapping[str, Any]) -> None:
             f"- JSON/task-contract pass rate: **{(summary.get('schema_pass_rate') or 0) * 100:.1f}%**\n"
             f"- Median latency: **{summary.get('median_latency_ms') or 'n/a'} ms**\n"
             f"- Tokens used: **{summary.get('actual_tokens') or 0:,}**\n\n"
-            "| Task | Provider | Model | Status | Contract |\n|---|---|---|---|---|\n"
+            "| Task | Provider | Model | Rotation | Status | Contract |\n|---|---|---|---|---|---|\n"
         )
         for row in outcome.get("attempts") or []:
             contract = "pass" if row.get("schema_pass") is True else (
@@ -437,6 +470,7 @@ def write_github_step_summary(outcome: Mapping[str, Any]) -> None:
             )
             body += (
                 f"| {row.get('task')} | {row.get('provider')} | {row.get('model_id')} "
+                f"| {int(row.get('candidate_index', 0)) + 1}/{row.get('candidate_count')} "
                 f"| {row.get('status')} | {contract} |\n"
             )
         body += (
@@ -524,7 +558,7 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             "select": "session_number,status,started_at,finished_at,expected_results,completed_results,failed_results,skipped_results,summary",
             "campaign_id": f"eq.{campaign_id}",
             "order": "session_number.desc",
-            "limit": "14",
+            "limit": "28",
         },
     ) or []
     results = _rest_request(
@@ -581,10 +615,40 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             "human_average_score": round(statistics.mean(human_averages), 2) if human_averages else None,
             "human_pass_rate": round(human_passes / len(reviewed), 3) if reviewed else None,
         })
+    results = results if isinstance(results, list) else []
+    model_coverage = []
+    eligible_pair_total = 0
+    tested_pair_total = 0
+    for task in CORE_TASKS:
+        for provider in PROVIDERS:
+            eligible_models = get_all_task_model_candidates(task, provider, require_json=True)
+            attempted_models = {
+                str(row.get("model_id") or "")
+                for row in results
+                if row.get("task") == task
+                and row.get("provider") == provider
+                and row.get("model_id")
+                and row.get("request_status") in {"success", "failed"}
+            }
+            attempted_count = sum(1 for model_id in eligible_models if model_id in attempted_models)
+            eligible_pair_total += len(eligible_models)
+            tested_pair_total += attempted_count
+            model_coverage.append({
+                "task": task,
+                "provider": provider,
+                "eligible_models": len(eligible_models),
+                "attempted_models": attempted_count,
+                "remaining_models": len(eligible_models) - attempted_count,
+                "coverage_rate": round(attempted_count / len(eligible_models), 3) if eligible_models else None,
+            })
     return {
         "campaign": campaign,
         "sessions": sessions if isinstance(sessions, list) else [],
         "leaderboard": leaderboard,
-        "review_candidates": results if isinstance(results, list) else [],
+        "review_candidates": results,
         "recent_results": recent_results if isinstance(recent_results, list) else [],
+        "model_coverage": model_coverage,
+        "eligible_model_task_pairs": eligible_pair_total,
+        "attempted_model_task_pairs": tested_pair_total,
+        "model_task_coverage_rate": round(tested_pair_total / eligible_pair_total, 3) if eligible_pair_total else 0,
     }

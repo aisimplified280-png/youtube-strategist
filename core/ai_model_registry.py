@@ -297,6 +297,32 @@ def get_task_model_candidates(
     ]
 
 
+def get_all_task_model_candidates(
+    task: str,
+    provider: str,
+    *,
+    require_json: bool = True,
+) -> list[str]:
+    """Return every registered free model eligible for a task, without ranking.
+
+    This exhaustive list is for coverage-oriented benchmarking only. Production
+    routing and preference-based candidate ordering remain unchanged.
+    """
+    provider_key = str(provider or "").strip().lower()
+    task_key = str(task or "default").strip().lower()
+    return sorted({
+        str(record.get("id") or "").strip()
+        for record in MODEL_REGISTRY.get(provider_key, [])
+        if record.get("id")
+        and is_model_eligible(
+            provider_key,
+            str(record.get("id") or ""),
+            task_key,
+            require_json=require_json,
+        )
+    })
+
+
 def get_model_registry_snapshot() -> dict[str, Any]:
     """Return a serializable copy suitable for diagnostics or UI display."""
     return {
