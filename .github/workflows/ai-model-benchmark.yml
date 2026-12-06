@@ -24,11 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SUPABASE_URL: \${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: \${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      GEMINI_API_KEY: \${{ secrets.GEMINI_API_KEY }}
-      GROQ_API_KEY: \${{ secrets.GROQ_API_KEY }}
-      OPENROUTER_API_KEY: \${{ secrets.OPENROUTER_API_KEY }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       AI_USAGE_BUDGET_ENABLED: "true"
       AI_USAGE_BUDGET_FAIL_CLOSED: "true"
       AI_USAGE_BUDGET_TIMEZONE: "Asia/Kolkata"
@@ -38,7 +38,7 @@ jobs:
       AI_DAILY_BUDGET_GROQ_TOKENS: "40000"
       AI_DAILY_BUDGET_OPENROUTER_REQUESTS: "45"
       AI_DAILY_BUDGET_OPENROUTER_TOKENS: "1000000"
-      AI_BENCHMARK_START_CAMPAIGN: \${{ inputs.start_campaign || false }}
+      AI_BENCHMARK_START_CAMPAIGN: ${{ inputs.start_campaign || false }}
       LOG_LEVEL: "INFO"
     steps:
       - name: Check out repository
