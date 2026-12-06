@@ -67,6 +67,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
                 catalogue_loader=lambda: self.catalogue,
                 completion_fn=completion_fn,
                 budget_factory=FakeBudget,
+                sleep_fn=lambda _: None,
             )
 
     def test_all_registered_models_share_one_identical_synthetic_probe(self):
@@ -217,7 +218,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
         error = caught.exception
         self.assertEqual(error.status_code, 429)
         self.assertEqual(error.metadata["limit_source"], "upstream_provider_shared_pool")
-        self.assertEqual(error.metadata["provider_name"], "Baidu")
+        self.assertIn("rate-limited upstream", error.metadata["raw_provider_error"])
         self.assertEqual(error.response_headers["retry_after"], "3")
         self.assertIn("limit_source=upstream_provider_shared_pool", str(error))
 
