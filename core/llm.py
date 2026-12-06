@@ -624,6 +624,16 @@ def call_openrouter_api(
                     value = raw_metadata.get(key)
                     if value is not None:
                         diagnostic_metadata[key] = str(value)[:300]
+                raw_provider_error = str(raw_metadata.get("raw") or "").strip()
+                if raw_provider_error:
+                    diagnostic_metadata["raw_provider_error"] = raw_provider_error[:300]
+                    raw_lower = raw_provider_error.casefold()
+                    if (
+                        not diagnostic_metadata.get("limit_source")
+                        and "upstream" in raw_lower
+                        and ("rate limit" in raw_lower or "rate-limited" in raw_lower or "at capacity" in raw_lower)
+                    ):
+                        diagnostic_metadata["limit_source"] = "upstream_provider_shared_pool"
                 nested_headers = raw_metadata.get("headers")
                 if isinstance(nested_headers, dict):
                     for key in ("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
