@@ -124,8 +124,10 @@ def render_scheduled_model_benchmark(secrets):
     with st.container(border=True):
         st.markdown("### 7. Fourteen-Day All Free-Model Task Benchmark")
         st.caption(
-            "A synthetic-only rotation through every registered free model eligible for each core task across Gemini, Groq and OpenRouter. "
-            "Each run tests one model per provider/task using the same fixture for all providers. This never creates channel proposals or changes production routing."
+            "A synthetic-only rotation through every registered general-purpose free model across Gemini, Groq and OpenRouter, on every core task. "
+            "Models without native JSON mode are tested with the same JSON instruction and validated against the same output contract. "
+            "Each run tests one model per provider/task using the same fixture for all providers. Specialist safety-only models are excluded. "
+            "This never creates channel proposals or changes production routing."
         )
         try:
             dashboard = load_campaign_dashboard(secrets)
@@ -174,7 +176,7 @@ def render_scheduled_model_benchmark(secrets):
         coverage = dashboard.get("model_coverage") or []
         eligible_pairs = int(dashboard.get("eligible_model_task_pairs") or 0)
         attempted_pairs = int(dashboard.get("attempted_model_task_pairs") or 0)
-        st.markdown("**Coverage of all eligible model/task combinations**")
+        st.markdown("**Coverage of all general-purpose free-model/task combinations**")
         st.caption(
             f"{attempted_pairs}/{eligible_pairs} distinct model/task combinations attempted "
             f"({float(dashboard.get('model_task_coverage_rate') or 0) * 100:.1f}%). "

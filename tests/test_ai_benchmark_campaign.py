@@ -7,7 +7,7 @@ from core.ai_benchmark_campaign import (
     build_benchmark_plan,
 )
 from core.ai_benchmark import load_synthetic_benchmark_cases
-from core.ai_model_registry import get_all_task_model_candidates
+from core.ai_model_registry import get_all_free_benchmark_models, get_model_record
 
 
 class BenchmarkCampaignPlanTests(unittest.TestCase):
@@ -26,22 +26,29 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
                 self.assertEqual(len(rows), 3)
                 self.assertEqual(len({item["case"]["id"] for item in rows}), 1)
 
-    def test_all_task_eligible_free_models_are_in_the_rotation(self):
+    def test_every_general_purpose_free_model_is_tested_on_every_core_task(self):
         plans = [
             build_benchmark_plan(self.dataset, session_number)
             for session_number in range(1, MAX_SESSIONS + 1)
         ]
         for task in CORE_TASKS:
             for provider in PROVIDERS:
-                expected = set(get_all_task_model_candidates(task, provider, require_json=True))
+                expected = set(get_all_free_benchmark_models(provider))
                 observed = {
                     item["model_id"]
                     for plan in plans
                     for item in plan
                     if item["task"] == task and item["provider"] == provider
                 }
-                self.assertTrue(expected, f"No eligible model candidates for {provider}/{task}")
+                self.assertTrue(expected, f"No free model candidates for {provider}/{task}")
                 self.assertEqual(observed, expected, f"Rotation missed a free model for {provider}/{task}")
+
+    def test_non_json_mode_models_are_included_for_prompt_only_json_contract_testing(self):
+        candidates = get_all_free_benchmark_models("openrouter")
+        text_only_candidate = "nvidia/nemotron-3.5-lightning:free"
+        self.assertIn(text_only_candidate, candidates)
+        record = get_model_record("openrouter", text_only_candidate)
+        self.assertFalse(record["supports_json"])
 
     def test_model_rotation_changes_candidates_instead_of_reusing_a_fixed_first_choice(self):
         first = build_benchmark_plan(self.dataset, 1)
@@ -49,20 +56,20 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         for task in CORE_TASKS:
             for provider in PROVIDERS:
                 first_row = next(item for item in first if item["task"] == task and item["provider"] == provider)
-                candidates = get_all_task_model_candidates(task, provider, require_json=True)
+                candidates = get_all_free_benchmark_models(provider)
                 self.assertEqual(first_row["candidate_count"], len(candidates))
                 if len(candidates) > 1:
                     second_row = next(item for item in second if item["task"] == task and item["provider"] == provider)
                     self.assertNotEqual(first_row["model_id"], second_row["model_id"])
 
-    def test_each_candidate_is_repeated_across_different_synthetic_fixtures(self):
+    def test_each_model_is_repeated_across_different_synthetic_fixtures(self):
         plans = [
             build_benchmark_plan(self.dataset, session_number)
             for session_number in range(1, MAX_SESSIONS + 1)
         ]
         for task in CORE_TASKS:
             for provider in PROVIDERS:
-                candidates = get_all_task_model_candidates(task, provider, require_json=True)
+                candidates = get_all_free_benchmark_models(provider)
                 observed = [
                     item for plan in plans for item in plan
                     if item["task"] == task and item["provider"] == provider

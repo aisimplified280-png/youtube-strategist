@@ -297,30 +297,15 @@ def get_task_model_candidates(
     ]
 
 
-def get_all_task_model_candidates(
-    task: str,
-    provider: str,
-    *,
-    require_json: bool = True,
-) -> list[str]:
-    """Return every registered free model eligible for a task, without ranking.
+def get_all_free_benchmark_models(provider: str) -> list[str]:
+    """Return every registered free general-purpose model, including text-only JSON output.
 
-    This exhaustive list is for coverage-oriented benchmarking only. Production
-    routing and preference-based candidate ordering remain unchanged.
+    This is exhaustive benchmark coverage, not a production routing preference list.
+    Models explicitly marked router_eligible=False (for example, specialist-only
+    safety models) are excluded from general task benchmarking.
     """
     provider_key = str(provider or "").strip().lower()
-    task_key = str(task or "default").strip().lower()
-    return sorted({
-        str(record.get("id") or "").strip()
-        for record in MODEL_REGISTRY.get(provider_key, [])
-        if record.get("id")
-        and is_model_eligible(
-            provider_key,
-            str(record.get("id") or ""),
-            task_key,
-            require_json=require_json,
-        )
-    })
+    return sorted(get_free_model_ids(provider_key, router_eligible_only=True))
 
 
 def get_model_registry_snapshot() -> dict[str, Any]:

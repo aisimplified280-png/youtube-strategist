@@ -17,7 +17,7 @@ from core.ai_benchmark import (
     run_synthetic_benchmark,
     score_human_review,
 )
-from core.ai_model_registry import REGISTRY_VERSION, get_all_task_model_candidates
+from core.ai_model_registry import REGISTRY_VERSION, get_all_free_benchmark_models
 
 CAMPAIGN_TABLE = "ai_model_benchmark_campaigns"
 SESSION_TABLE = "ai_model_benchmark_sessions"
@@ -112,7 +112,7 @@ def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> lis
         if len(cases) < 5:
             raise ValueError(f"The fourteen-day benchmark requires five synthetic fixtures for task '{task}'.")
         candidates_by_provider = {
-            provider: get_all_task_model_candidates(task, provider, require_json=True)
+            provider: get_all_free_benchmark_models(provider)
             for provider in PROVIDERS
         }
         max_rotation_length = max((len(items) for items in candidates_by_provider.values()), default=0)
@@ -401,7 +401,7 @@ def run_campaign_session(
         "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
         "actual_tokens": sum(token_counts) if token_counts else 0,
         "eligible_model_task_pairs": sum(
-            len(get_all_task_model_candidates(task, provider, require_json=True))
+            len(get_all_free_benchmark_models(provider))
             for task in CORE_TASKS for provider in PROVIDERS
         ),
         "rotation_policy": "round_robin_all_eligible_models",
@@ -624,7 +624,7 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
     tested_pair_total = 0
     for task in CORE_TASKS:
         for provider in PROVIDERS:
-            eligible_models = get_all_task_model_candidates(task, provider, require_json=True)
+            eligible_models = get_all_free_benchmark_models(provider)
             attempted_models = {
                 str(row.get("model_id") or "")
                 for row in results
