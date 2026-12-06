@@ -198,8 +198,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
                 "message": "temporarily rate-limited upstream",
                 "code": 429,
                 "metadata": {
-                    "limit_source": "upstream_provider_shared_pool",
-                    "provider_name": "Baidu",
+                    "raw": "baidu/ernie-5.5-flash-preview:free is temporarily rate-limited upstream. Please retry shortly.",
                     "headers": {
                         "X-RateLimit-Limit": "20",
                         "X-RateLimit-Remaining": "0",
