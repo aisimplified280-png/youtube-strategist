@@ -18,11 +18,117 @@ from core.ai_benchmark import (
     save_benchmark_result,
     score_human_review,
 )
+from core.ai_benchmark_campaign import load_campaign_dashboard
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
 
 
+
+
+def render_scheduled_model_benchmark(secrets):
+    """Show technical results from the isolated seven-day synthetic benchmark campaign."""
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("### 7. Seven-Day Cross-Provider Benchmark")
+        st.caption(
+            "A separate, synthetic-only evaluation of the leading free Gemini, Groq and OpenRouter candidate "
+            "for each core task. This never creates channel proposals or changes production routing."
+        )
+        try:
+            dashboard = load_campaign_dashboard(secrets)
+        except Exception as error:
+            st.warning(
+                f"Benchmark history could not be loaded ({type(error).__name__}). "
+                "The scheduled worker and production strategist are independent."
+            )
+            return
+
+        campaign = dashboard.get("campaign")
+        if not campaign:
+            st.info(
+                "No benchmark campaign has been started. After the PR is merged, run the new "
+                "GitHub Actions workflow once with Start campaign enabled."
+            )
+            return
+
+        sessions = dashboard.get("sessions") or []
+        total_started = int(campaign.get("sessions_started") or 0)
+        completed_sessions = sum(1 for item in sessions if item.get("status") == "completed")
+        partial_sessions = sum(1 for item in sessions if item.get("status") == "partial")
+        failed_sessions = sum(1 for item in sessions if item.get("status") == "failed")
+        succeeded = sum(int(item.get("completed_results") or 0) for item in sessions)
+        failed = sum(int(item.get("failed_results") or 0) for item in sessions)
+        skipped = sum(int(item.get("skipped_results") or 0) for item in sessions)
+        expected = sum(int(item.get("expected_results") or 15) for item in sessions)
+        captured = succeeded + failed + skipped
+
+        state = str(campaign.get("status") or "unknown").title()
+        st.caption(
+            f"Campaign: **{state}** · Started: {campaign.get('started_at') or '—'} · "
+            f"Ends: {campaign.get('ends_at') or '—'} · Registry: {campaign.get('registry_version') or '—'}"
+        )
+        metric_cols = st.columns(4)
+        metric_cols[0].metric("Sessions started", f"{total_started}/14")
+        metric_cols[1].metric("Sessions completed", completed_sessions)
+        metric_cols[2].metric("Model evaluations", f"{captured}/{expected or total_started * 15}")
+        metric_cols[3].metric("Failed / skipped", f"{failed} / {skipped}")
+        st.caption(
+            f"Session states: {completed_sessions} completed · {partial_sessions} partial · "
+            f"{failed_sessions} failed. The target is 14 sessions across seven days."
+        )
+
+        leaderboard = dashboard.get("leaderboard") or []
+        st.markdown("**Technical leaderboard by task and model**")
+        if leaderboard:
+            st.dataframe(
+                [
+                    {
+                        "Task": row.get("task"),
+                        "Provider": row.get("provider"),
+                        "Model": row.get("model"),
+                        "Runs": row.get("runs"),
+                        "Request success": f"{row.get('success_rate', 0) * 100:.0f}%",
+                        "JSON / task pass": (
+                            f"{row['contract_pass_rate'] * 100:.0f}%"
+                            if row.get("contract_pass_rate") is not None else "—"
+                        ),
+                        "Median latency (ms)": row.get("median_latency_ms"),
+                        "Average tokens": row.get("average_tokens"),
+                        "Human review": "Pending",
+                    }
+                    for row in leaderboard
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("The leaderboard will populate after the first scheduled benchmark session.")
+
+        recent = dashboard.get("recent_results") or []
+        if recent:
+            with st.expander("Inspect recent synthetic model outputs", expanded=False):
+                for row in recent:
+                    label = (
+                        f"{row.get('task')} · {row.get('provider')} · {row.get('model_id')} · "
+                        f"{row.get('request_status')}"
+                    )
+                    with st.expander(label):
+                        st.caption(
+                            f"Fixture: {row.get('fixture_id')} · Schema/task contract: "
+                            f"{'Passed' if row.get('schema_pass') is True else 'Failed' if row.get('schema_pass') is False else 'Not run'} · "
+                            f"Latency: {row.get('latency_ms') or '—'} ms · Tokens: {row.get('actual_tokens') or '—'}"
+                        )
+                        if row.get("error_message"):
+                            st.warning(str(row.get("error_message"))[:700])
+                        if row.get("response_text"):
+                            st.code(str(row.get("response_text"))[:12000], language="json")
+
+        st.caption(
+            "What this proves: reliability, JSON/task-contract compliance, latency and token use on fixed synthetic cases. "
+            "It does not yet prove subjective reasoning quality or cause channel growth. Review representative outputs "
+            "with the eight-dimension owner rubric before changing any production model ranking."
+        )
 
 
 def render_live_model_benchmark(secrets):
@@ -490,6 +596,7 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
+    render_scheduled_model_benchmark(secrets)
     render_live_model_benchmark(secrets)
 
     # 7. Non-sensitive Diagnostics
