@@ -210,7 +210,11 @@ def render_scheduled_model_benchmark(secrets):
                         "Provider": row.get("provider"),
                         "Model": row.get("model"),
                         "Runs": row.get("runs"),
-                        "Request success": f"{row.get('success_rate', 0) * 100:.0f}%",
+                        "Request success": (
+                            f"{row['success_rate'] * 100:.0f}%"
+                            if row.get("success_rate") is not None else "—"
+                        ),
+                        "Skipped": row.get("skipped", 0),
                         "JSON / task pass": (
                             f"{row['contract_pass_rate'] * 100:.0f}%"
                             if row.get("contract_pass_rate") is not None else "—"

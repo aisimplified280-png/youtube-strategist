@@ -590,7 +590,9 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         grouped.setdefault(key, []).append(row)
     leaderboard = []
     for (task, provider, model_id), rows in sorted(grouped.items()):
-        successes = [row for row in rows if row.get("request_status") == "success"]
+        attempted = [row for row in rows if row.get("request_status") in {"success", "failed"}]
+        successes = [row for row in attempted if row.get("request_status") == "success"]
+        skipped = len(rows) - len(attempted)
         schema_passes = sum(1 for row in successes if row.get("schema_pass") is True)
         latencies = [int(row["latency_ms"]) for row in successes if row.get("latency_ms") is not None]
         tokens = [int(row["actual_tokens"]) for row in successes if row.get("actual_tokens") is not None]
@@ -606,8 +608,9 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             "task": task,
             "provider": provider,
             "model": model_id,
-            "runs": len(rows),
-            "success_rate": round(len(successes) / len(rows), 3) if rows else 0,
+            "runs": len(attempted),
+            "skipped": skipped,
+            "success_rate": round(len(successes) / len(attempted), 3) if attempted else None,
             "contract_pass_rate": round(schema_passes / len(successes), 3) if successes else None,
             "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
             "average_tokens": round(statistics.mean(tokens)) if tokens else None,
