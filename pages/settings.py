@@ -177,7 +177,7 @@ def render_scheduled_model_benchmark(secrets):
                             label,
                             min_value=0,
                             max_value=5,
-                            value=int(existing_scores.get(dimension, 3)),
+                            value=int(existing_scores.get(dimension, 0)),
                             step=1,
                             key=f"campaign_score_{review_key}_{dimension}",
                         )
