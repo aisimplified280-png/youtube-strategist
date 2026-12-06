@@ -114,13 +114,29 @@ def find_active_reporting_job(
             params = {"pageSize": 50}
             if entry.get("next_page_token"):
                 params["pageToken"] = entry["next_page_token"]
-            try:
-                response = reporting.jobs().list(**params).execute()
-            except Exception as error:
-                if _status_code(error) == 429:
-                    entry["rate_limit_error"] = error
-                    entry["rate_limit_until"] = time.monotonic() + _RATE_LIMIT_COOLDOWN_SECONDS
-                raise
+            response = None
+            for attempt in range(2):
+                try:
+                    response = reporting.jobs().list(**params).execute()
+                    break
+                except Exception as error:
+                    status = _status_code(error)
+                    reason = _api_error_reason(error)
+                    retryable = status == 429 or (
+                        status == 403 and reason in {"rateLimitExceeded", "userRateLimitExceeded"}
+                    )
+                    if retryable and attempt == 0:
+                        time.sleep(_retry_after_seconds(error, 2.0))
+                        continue
+                    if status == 429 or (
+                        status == 403 and reason in {
+                            "rateLimitExceeded", "userRateLimitExceeded",
+                            "quotaExceeded", "dailyLimitExceeded",
+                        }
+                    ):
+                        entry["rate_limit_error"] = error
+                        entry["rate_limit_until"] = time.monotonic() + _RATE_LIMIT_COOLDOWN_SECONDS
+                    raise
 
             if not isinstance(response, dict):
                 raise RuntimeError("YouTube Reporting API returned an invalid jobs response.")
