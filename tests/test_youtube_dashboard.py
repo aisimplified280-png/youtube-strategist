@@ -335,6 +335,7 @@ class YoutubeDashboardTests(unittest.TestCase):
                 "jobId": "reach-job",
                 "startTimeAtOrAfter": youtube_dashboard._utc_midnight(catalogue_start),
                 "startTimeBefore": youtube_dashboard._utc_midnight(catalogue_end),
+                "pageSize": 100,
             },
         )
         self.assertIn("1 of 2 selected days", status)
