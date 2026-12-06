@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from core.llm import LLMError, LLMRouter, resolve_ai_profile
 
@@ -162,6 +162,56 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
                 router.generate("prompt")
         gemini.assert_called_once()
         groq.assert_not_called()
+
+
+    @patch("core.llm.AIUsageBudget")
+    def test_groq_json_validation_400_advances_to_next_ranked_provider(self, budget_class):
+        budget = budget_class.return_value
+        budget.enabled = True
+        budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
+        router = LLMRouter({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+                "tasks": {"channel_strategy": {"generation": {"max_output_tokens": 2600}}},
+            },
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": True,
+                "allow_private_data": True,
+            },
+        })
+        groq_error = Mock()
+        groq_error.status_code = 400
+        groq_error.text = (
+            '{"error":{"message":"Failed to generate JSON.","code":"json_validate_failed"}}'
+        )
+        groq_error.json.return_value = {
+            "error": {"message": "Failed to generate JSON.", "code": "json_validate_failed"}
+        }
+
+        with patch(
+            "core.llm.call_openrouter_api",
+            side_effect=[
+                LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
+                "ERNIE fallback response",
+            ],
+        ) as openrouter, patch("core.llm.requests.post", return_value=groq_error) as groq_post:
+            result = router.generate("short strategy prompt")
+
+        self.assertEqual(
+            result,
+            ("ERNIE fallback response", "OpenRouter", "baidu/ernie-5.5-flash-preview:free"),
+        )
+        self.assertEqual(openrouter.call_count, 2)
+        self.assertEqual(openrouter.call_args_list[0].args[1], "nvidia/nemotron-3.5-super-vl:free")
+        self.assertEqual(openrouter.call_args_list[1].args[1], "baidu/ernie-5.5-flash-preview:free")
+        groq_post.assert_called_once()
+        self.assertEqual(budget.reserve.call_count, 3)
+        self.assertEqual(budget.settle.call_count, 3)
 
     def test_nonrecoverable_gemini_error_does_not_consume_groq_fallback(self):
         router = LLMRouter({
