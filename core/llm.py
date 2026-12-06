@@ -269,6 +269,8 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
 def _record_ai_usage(
     task: str, provider: str, model: str, status: str, started: float,
     error: str = "", actual_tokens: int | None = None,
+    status_code: int | None = None, error_code: str = "",
+    recoverable: bool | None = None,
 ) -> None:
     """Emit safe provider telemetry; never persist prompts, responses, or credentials."""
     fields = {
@@ -280,6 +282,12 @@ def _record_ai_usage(
     }
     if error:
         fields["error_type"] = error[:80]
+    if status_code is not None:
+        fields["status_code"] = int(status_code)
+    if error_code:
+        fields["error_code"] = str(error_code)[:80]
+    if recoverable is not None:
+        fields["recoverable"] = bool(recoverable)
     if actual_tokens is not None:
         fields["actual_tokens"] = int(actual_tokens)
     logger.info("ai_usage %s", json.dumps(fields, separators=(",", ":")))
@@ -310,11 +318,19 @@ def _actual_token_count(usage: Any) -> int | None:
 
 class LLMError(Exception):
     """Base exception for LLM provider errors."""
-    def __init__(self, message: str, provider: str = "", status_code: Optional[int] = None, recoverable: bool = False):
+    def __init__(
+        self,
+        message: str,
+        provider: str = "",
+        status_code: Optional[int] = None,
+        recoverable: bool = False,
+        error_code: Optional[str] = None,
+    ):
         super().__init__(message)
         self.provider = provider
         self.status_code = status_code
         self.recoverable = recoverable
+        self.error_code = str(error_code or "").strip()
 
 
 def _clean_json_text(text: str) -> str:
@@ -412,9 +428,27 @@ def call_groq_api(
             pass
         raise LLMError("Groq returned an empty or invalid completion.", provider="groq", recoverable=True)
 
-    recoverable = response.status_code in {404, 408, 413, 429, 500, 502, 503, 504}
+    error_code = ""
+    try:
+        error_payload = response.json()
+        provider_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+        if isinstance(provider_error, dict):
+            error_code = str(provider_error.get("code") or provider_error.get("status") or "").strip()
+    except (TypeError, ValueError):
+        pass
+
+    # Groq can return HTTP 400 when a model's constrained JSON generation fails.
+    # That is a model-output failure, not a bad caller configuration: continue
+    # through the remaining task-ranked candidates rather than terminating early.
+    recoverable = (
+        response.status_code in {404, 408, 413, 429, 500, 502, 503, 504}
+        or (response.status_code == 400 and error_code == "json_validate_failed")
+    )
     msg = f"Groq HTTP {response.status_code}: {response.text[:200]}"
-    raise LLMError(msg, provider="groq", status_code=response.status_code, recoverable=recoverable)
+    raise LLMError(
+        msg, provider="groq", status_code=response.status_code,
+        recoverable=recoverable, error_code=error_code,
+    )
 
 def call_gemini_api(
     api_key: str,
@@ -480,9 +514,20 @@ def call_gemini_api(
             pass
         raise LLMError("Gemini returned an empty or invalid completion.", provider="gemini", recoverable=True)
 
+    error_code = ""
+    try:
+        error_payload = response.json()
+        provider_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+        if isinstance(provider_error, dict):
+            error_code = str(provider_error.get("status") or provider_error.get("code") or "").strip()
+    except (TypeError, ValueError):
+        pass
     recoverable = response.status_code in {404, 408, 429, 500, 502, 503, 504}
     msg = f"Gemini HTTP {response.status_code}: {response.text[:200]}"
-    raise LLMError(msg, provider="gemini", status_code=response.status_code, recoverable=recoverable)
+    raise LLMError(
+        msg, provider="gemini", status_code=response.status_code,
+        recoverable=recoverable, error_code=error_code,
+    )
 
 
 def call_openrouter_api(
@@ -562,9 +607,18 @@ def call_openrouter_api(
     message = f"OpenRouter HTTP {response.status_code}: {response.text[:180]}"
     if response.status_code == 402:
         message += " (free inference unavailable; no paid model or credit purchase will be attempted)"
+    error_code = ""
+    try:
+        error_payload = response.json()
+        provider_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+        if isinstance(provider_error, dict):
+            error_code = str(provider_error.get("code") or provider_error.get("status") or "").strip()
+    except (TypeError, ValueError):
+        pass
     raise LLMError(
         message, provider="openrouter",
         status_code=response.status_code, recoverable=recoverable,
+        error_code=error_code,
     )
 
 
@@ -750,7 +804,11 @@ class LLMRouter:
                     reported_error_usage = 0
                 self.usage_budget.settle(reservation, reported_error_usage)
                 reservation = None
-                _record_ai_usage(self.task, provider_name, model, "error", started, type(error).__name__)
+                _record_ai_usage(
+                    self.task, provider_name, model, "error", started,
+                    type(error).__name__, status_code=error.status_code,
+                    error_code=error.error_code, recoverable=error.recoverable,
+                )
                 errors.append(provider_name + " (" + model + "): " + str(error))
                 if not error.recoverable:
                     raise LLMError(
