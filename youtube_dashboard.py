@@ -421,6 +421,7 @@ def fetch_reach_metrics(
             jobId=job["id"],
             startTimeAtOrAfter=_utc_midnight(catalogue_start),
             startTimeBefore=_utc_midnight(catalogue_end),
+            pageSize=100,
         )
         reports = _reach_reports_for_window(report_catalogue, start_date, end_date)
     except connector.HttpError as error:
