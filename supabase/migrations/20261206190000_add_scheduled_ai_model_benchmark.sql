@@ -108,7 +108,18 @@ begin
      limit 1
      for update;
 
-    if not found then
+    if found and (
+        now() >= v_campaign.ends_at
+        or v_campaign.sessions_started >= v_campaign.max_sessions
+    ) then
+        update public.ai_model_benchmark_campaigns
+           set status = 'completed',
+               finished_at = coalesce(finished_at, now())
+         where id = v_campaign.id;
+        v_campaign := null;
+    end if;
+
+    if v_campaign.id is null then
         if not p_start_campaign then
             return jsonb_build_object('available', false, 'reason', 'no_active_campaign');
         end if;
@@ -122,14 +133,6 @@ begin
             p_registry_version, p_dataset_id
         )
         returning * into v_campaign;
-    end if;
-
-    if now() >= v_campaign.ends_at or v_campaign.sessions_started >= v_campaign.max_sessions then
-        update public.ai_model_benchmark_campaigns
-           set status = 'completed',
-               finished_at = coalesce(finished_at, now())
-         where id = v_campaign.id;
-        return jsonb_build_object('available', false, 'reason', 'campaign_complete');
     end if;
 
     update public.ai_model_benchmark_sessions
