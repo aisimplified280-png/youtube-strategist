@@ -182,7 +182,6 @@ def render_scheduled_model_benchmark(secrets):
                             f"Quality review saved: {saved.get('score_total', 0)}/40 "
                             f"({saved.get('score_average', 0)}/5)."
                         )
-                        st.rerun()
                     except Exception as error:
                         st.error(f"Could not save owner review: {type(error).__name__}: {str(error)[:220]}")
 
@@ -676,8 +675,8 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-    render_scheduled_model_benchmark(secrets)
     render_live_model_benchmark(secrets)
+    render_scheduled_model_benchmark(secrets)
 
     # 7. Non-sensitive Diagnostics
     with st.expander("System Diagnostics & Health Check"):
