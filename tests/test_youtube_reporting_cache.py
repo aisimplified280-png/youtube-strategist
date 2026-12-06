@@ -150,12 +150,13 @@ class ReportingJobCacheTests(unittest.TestCase):
         reporting = FakeReporting([])
         reporting.jobs().list = Mock(side_effect=error)
 
-        with self.assertRaises(RuntimeError):
-            find_active_reporting_job(reporting, "channel_basic_a3")
-        with self.assertRaises(RuntimeError):
-            find_active_reporting_job(reporting, "channel_reach_basic_a1")
+        with patch("core.youtube_reporting_cache.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                find_active_reporting_job(reporting, "channel_basic_a3")
+            with self.assertRaises(RuntimeError):
+                find_active_reporting_job(reporting, "channel_reach_basic_a1")
 
-        self.assertEqual(reporting.jobs().list.call_count, 1)
+        self.assertEqual(reporting.jobs().list.call_count, 2)
 
 
 if __name__ == "__main__":
