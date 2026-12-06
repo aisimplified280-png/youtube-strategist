@@ -54,6 +54,12 @@ create table if not exists public.ai_model_benchmark_batch_results (
     actual_tokens integer check (actual_tokens is null or actual_tokens >= 0),
     error_type text not null default '',
     error_message text not null default '',
+    human_scores jsonb not null default '{}'::jsonb,
+    hard_failures jsonb not null default '[]'::jsonb,
+    score_average numeric(3,2) check (score_average is null or (score_average >= 0 and score_average <= 5)),
+    score_total integer check (score_total is null or (score_total >= 0 and score_total <= 40)),
+    passed boolean,
+    reviewed_at timestamptz,
     created_at timestamptz not null default now(),
     unique (session_id, task, provider)
 );
