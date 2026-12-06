@@ -341,6 +341,45 @@ class YoutubeDashboardTests(unittest.TestCase):
         self.assertIn("1 of 2 selected days", status)
         self.assertIn("incomplete", status)
 
+    def test_overlapping_reach_windows_reuse_report_catalogue_and_download(self):
+        report_day = datetime.now(timezone.utc).date() - timedelta(days=1)
+        csv_rows = (
+            "date,video_id,video_thumbnail_impressions,"
+            "video_thumbnail_impressions_ctr\n"
+            f"{report_day.isoformat()},video-1,120,5\n"
+        ).encode()
+        reporting = FakeReachReporting(reports=[{
+            "downloadUrl": "https://reports.example/reach-shared.csv",
+            "startTime": f"{report_day.isoformat()}T00:00:00Z",
+            "endTime": f"{report_day.isoformat()}T23:59:59Z",
+        }])
+        download = FakeDownloadSession({
+            "https://reports.example/reach-shared.csv": csv_rows,
+        })
+
+        first, _ = youtube_dashboard.fetch_reach_metrics(
+            reporting,
+            object(),
+            ["video-1"],
+            report_day,
+            report_day,
+            download_session=download,
+        )
+        second, _ = youtube_dashboard.fetch_reach_metrics(
+            reporting,
+            object(),
+            ["video-1"],
+            report_day - timedelta(days=1),
+            report_day,
+            download_session=download,
+        )
+
+        self.assertEqual(first["video-1"]["impressions"], 120)
+        self.assertEqual(second["video-1"]["impressions"], 120)
+        self.assertEqual(len(reporting.job_resource.reports_resource.list_calls), 1)
+        self.assertEqual(len(download.urls), 1)
+
+
     def test_reporting_api_missing_ctr_is_metric_specific(self):
         report_day = datetime.now(timezone.utc).date() - timedelta(days=1)
         reporting = FakeReachReporting(reports=[{
