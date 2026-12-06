@@ -87,7 +87,7 @@ class ReportingJobCacheTests(unittest.TestCase):
         reporting = FakeReporting([{
             "reports": [{"id": "report-1"}, {"id": "report-2"}]
         }])
-        resource = reporting.jobs().reports()
+        resource = reporting.jobs()
 
         first = list_reporting_items(
             resource, "reports", cache_owner=reporting,
@@ -106,7 +106,7 @@ class ReportingJobCacheTests(unittest.TestCase):
             {"reports": [{"id": "report-dec-1"}]},
             {"reports": [{"id": "report-dec-2"}]},
         ])
-        resource = reporting.jobs().reports()
+        resource = reporting.jobs()
 
         first = list_reporting_items(
             resource, "reports", cache_owner=reporting,
@@ -126,7 +126,7 @@ class ReportingJobCacheTests(unittest.TestCase):
         reporting = FakeReporting([
             {"reports": [{"id": "report-after-retry"}]},
         ])
-        resource = reporting.jobs().reports()
+        resource = reporting.jobs()
         request = Mock()
         request.execute.side_effect = [error, {"reports": [{"id": "report-after-retry"}]}]
         resource.list = Mock(return_value=request)
