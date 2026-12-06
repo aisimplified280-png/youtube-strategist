@@ -14,7 +14,7 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 
 import youtube_analytics_connector as connector
-from core.youtube_reporting_cache import find_active_reporting_job
+from core.youtube_reporting_cache import find_active_reporting_job, list_reporting_items
 
 CORE_METRICS = (
     "views",
@@ -136,18 +136,21 @@ def _metric_values(rows):
     }
 
 
-def _reporting_list_pages(resource, item_key, **parameters):
-    items = []
-    page_token = None
-    while True:
-        page_parameters = dict(parameters)
-        if page_token:
-            page_parameters["pageToken"] = page_token
-        response = resource.list(**page_parameters).execute()
-        items.extend(response.get(item_key, []))
-        page_token = response.get("nextPageToken")
-        if not page_token:
-            return items
+def _reporting_list_pages(
+    resource,
+    item_key,
+    *,
+    cache_owner=None,
+    cache_namespace: str = "list",
+    **parameters,
+):
+    return list_reporting_items(
+        resource,
+        item_key,
+        cache_owner=cache_owner,
+        cache_namespace=cache_namespace,
+        **parameters,
+    )
 
 
 def _get_reach_report_job(reporting):
@@ -159,6 +162,8 @@ def _get_reach_report_job(reporting):
     report_types = _reporting_list_pages(
         reporting.reportTypes(),
         "reportTypes",
+        cache_owner=reporting,
+        cache_namespace="report_types",
     )
     if REACH_REPORT_TYPE_ID not in {
         item.get("id") for item in report_types
@@ -358,6 +363,8 @@ def fetch_reach_metrics(
         reports = _reporting_list_pages(
             reporting.jobs().reports(),
             "reports",
+            cache_owner=reporting,
+            cache_namespace=f"reports:{job['id']}",
             jobId=job["id"],
             startTimeAtOrAfter=_utc_midnight(start_date),
             startTimeBefore=_utc_midnight(end_exclusive),
