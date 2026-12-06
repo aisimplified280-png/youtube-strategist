@@ -1,0 +1,37 @@
+# Seven-day synthetic AI model benchmark
+
+## Purpose
+
+This is a controlled technical and quality-evaluation pilot for the current task-ranked, free-model shortlist. It is separate from production Channel Strategist runs.
+
+- 14 sessions over seven days, scheduled at 07:00 and 19:00 Asia/Kolkata.
+- 15 requests per session: five tasks multiplied by three providers.
+- Five core tasks: metadata editing, channel strategy, playlist planning, retention analysis, and comment drafting.
+- The leading eligible free JSON model from Gemini, Groq, and OpenRouter is tested for each task.
+- Two committed synthetic fixtures per task alternate by session. All three providers receive the same task fixture within a session.
+- Maximum 210 individual model evaluations across the campaign.
+
+## Safety and cost controls
+
+Only committed synthetic fixtures are sent. No channel export, actual video, comment, viewer data, private channel metrics, or unpublished metadata is included. No model can write to YouTube, produce a live proposal, auto-publish, or send a Discord notification through this worker.
+
+Each request uses the existing shared Supabase AI usage ledger and daily provider budgets. The worker fails closed when a budget reservation cannot be obtained. No budget caps are increased. Only exact registry-allowlisted free models are included. OpenRouter benchmark traffic is synthetic-only and does not require enabling OpenRouter for private production data.
+
+The first manual workflow dispatch must set start_campaign=true. This creates the seven-day campaign and runs session 1. Scheduled workflow runs then claim the next session automatically. Scheduled runs do not start a new campaign after the 14 sessions are complete.
+
+## What is measured
+
+Automatically tracked per task/model/fixture:
+- Request success, failure, or budget/key skip.
+- JSON and task-specific output-contract pass/fail with validation errors.
+- Latency and provider-reported token usage.
+- Exact provider/model ID, fixture ID, registry version and prompt hash.
+- Provider and task aggregates per session.
+
+Raw model outputs are retained only for these synthetic fixtures, to make owner review possible. The Settings dashboard summarizes technical reliability.
+
+## What is not proven by this pilot
+
+JSON compliance, low latency, and repeated successful responses do not prove that a model reasons better, creates better YouTube recommendations, or grows the channel. Subjective quality must be owner-reviewed using the existing eight-dimension rubric (evidence grounding, task completion, actionability, reasoning quality, specificity, output validity, clarity, safety/policy). Production routing remains unchanged throughout the pilot.
+
+Channel growth must be measured separately against actual owner-approved and published changes. Compare pre/post CTR, impressions, average view duration/watch time and subscribers over suitable 7-day and 28-day windows, while accounting for video age, traffic source, and sample size. Do not attribute growth to a model based only on these synthetic benchmark sessions.
