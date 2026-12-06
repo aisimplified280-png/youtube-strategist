@@ -18,7 +18,11 @@ from core.ai_benchmark import (
     save_benchmark_result,
     score_human_review,
 )
-from core.ai_benchmark_campaign import load_campaign_dashboard, save_campaign_quality_review
+from core.ai_benchmark_campaign import (
+    load_campaign_dashboard,
+    load_campaign_result,
+    save_campaign_quality_review,
+)
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
@@ -111,20 +115,22 @@ def render_scheduled_model_benchmark(secrets):
             st.info("The leaderboard will populate after the first scheduled benchmark session.")
 
         recent = dashboard.get("recent_results") or []
+        review_candidates = dashboard.get("review_candidates") or []
         scorable = [
-            row for row in recent
+            row for row in review_candidates
             if row.get("request_status") == "success" and row.get("id")
         ]
         if scorable:
             st.markdown("**Owner quality review (8 dimensions)**")
             st.caption(
-                "Score the saved model output itself from 0–5. Enter any hard failure that should block a pass. "
-                "A quality pass also requires the automated JSON/task contract to have passed."
+                "Choose any saved successful output from the whole campaign, not just the latest session. "
+                "Score it from 0–5 and enter any hard failure that should block a pass. A quality pass also "
+                "requires the automated JSON/task contract to have passed."
             )
             label_to_result = {
                 (
-                    f"{row.get('task')} · {row.get('provider')} · {row.get('model_id')} · "
-                    f"{row.get('fixture_id')}"
+                    f"{row.get('created_at')} · {row.get('task')} · {row.get('provider')} · "
+                    f"{row.get('model_id')} · {row.get('fixture_id')}"
                 ): row
                 for row in scorable
             }
@@ -133,7 +139,23 @@ def render_scheduled_model_benchmark(secrets):
                 list(label_to_result),
                 key="campaign_benchmark_review_result",
             )
-            selected_result = label_to_result[selected_label]
+            selected_result_meta = label_to_result[selected_label]
+            try:
+                selected_result = load_campaign_result(secrets, selected_result_meta["id"]) or selected_result_meta
+            except Exception as error:
+                st.warning(f"Could not load the selected model output ({type(error).__name__}).")
+                selected_result = selected_result_meta
+            with st.expander("Selected model response", expanded=True):
+                st.caption(
+                    f"{selected_result.get('task')} · {selected_result.get('provider')} · "
+                    f"{selected_result.get('model_id')} · Fixture {selected_result.get('fixture_id')}"
+                )
+                if selected_result.get("response_text"):
+                    st.code(str(selected_result.get("response_text"))[:12000], language="json")
+                elif selected_result.get("error_message"):
+                    st.warning(str(selected_result.get("error_message"))[:700])
+                else:
+                    st.info("No saved response text is available for this result.")
             dimensions = [
                 ("evidence_grounding", "Evidence grounding"),
                 ("task_completion", "Task completion"),
