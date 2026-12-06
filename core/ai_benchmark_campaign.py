@@ -106,11 +106,11 @@ def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> lis
             grouped[task].append(dict(case))
 
     plan: list[dict[str, Any]] = []
-    variant_index = (max(1, int(session_number)) - 1) % 2
+    variant_index = (max(1, int(session_number)) - 1) % 5
     for task in CORE_TASKS:
         cases = sorted(grouped[task], key=lambda item: str(item.get("id") or ""))
-        if len(cases) < 2:
-            raise ValueError(f"The seven-day benchmark requires two synthetic fixtures for task '{task}'.")
+        if len(cases) < 5:
+            raise ValueError(f"The seven-day benchmark requires five synthetic fixtures for task '{task}'.")
         case = cases[variant_index]
         for provider in PROVIDERS:
             candidates = get_task_model_candidates(task, provider, require_json=True)
