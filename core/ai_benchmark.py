@@ -32,7 +32,7 @@ REQUIRED_RESPONSE_KEYS = (
 TASK_OUTPUT_INSTRUCTIONS = {
     "metadata_editor": (
         "task_output must contain title_angles (exactly three objects, each with an angle description and a title). "
-        "The three titles must be distinct and stay faithful to the supplied Python dictionaries beginner topic."
+        "The three titles must be distinct and stay faithful to the supplied video topic and target audience."
     ),
     "channel_strategy": (
         "task_output must contain diagnosis (string), metrics_compared (array of evidence-backed metric comparisons), "
