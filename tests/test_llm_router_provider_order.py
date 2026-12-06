@@ -183,7 +183,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
                 "enabled": True,
                 "allow_private_data": True,
             },
-        })
+        }, task="channel_strategy")
         groq_error = Mock()
         groq_error.status_code = 400
         groq_error.text = (
