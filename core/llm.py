@@ -317,7 +317,7 @@ def _actual_token_count(usage: Any) -> int | None:
 
 
 class LLMError(Exception):
-    """Base exception for LLM provider errors."""
+    """Base exception for LLM provider errors with safe structured diagnostics."""
     def __init__(
         self,
         message: str,
@@ -325,12 +325,16 @@ class LLMError(Exception):
         status_code: Optional[int] = None,
         recoverable: bool = False,
         error_code: Optional[str] = None,
+        metadata: Optional[Mapping[str, Any]] = None,
+        response_headers: Optional[Mapping[str, Any]] = None,
     ):
         super().__init__(message)
         self.provider = provider
         self.status_code = status_code
         self.recoverable = recoverable
         self.error_code = str(error_code or "").strip()
+        self.metadata = dict(metadata or {})
+        self.response_headers = dict(response_headers or {})
 
 
 def _clean_json_text(text: str) -> str:
@@ -604,21 +608,53 @@ def call_openrouter_api(
     # recoverable only by trying another already-configured free provider.
     # The router never changes this model ID or enables paid routing.
     recoverable = response.status_code in {402, 404, 408, 413, 429, 500, 502, 503, 504}
-    message = f"OpenRouter HTTP {response.status_code}: {response.text[:180]}"
-    if response.status_code == 402:
-        message += " (free inference unavailable; no paid model or credit purchase will be attempted)"
     error_code = ""
+    diagnostic_metadata: dict[str, Any] = {}
+    response_headers: dict[str, Any] = {}
+    provider_message = ""
     try:
         error_payload = response.json()
         provider_error = error_payload.get("error") if isinstance(error_payload, dict) else None
         if isinstance(provider_error, dict):
             error_code = str(provider_error.get("code") or provider_error.get("status") or "").strip()
+            provider_message = str(provider_error.get("message") or "").strip()
+            raw_metadata = provider_error.get("metadata")
+            if isinstance(raw_metadata, dict):
+                for key in ("limit_source", "provider_name", "remedy_hint", "reason"):
+                    value = raw_metadata.get(key)
+                    if value is not None:
+                        diagnostic_metadata[key] = str(value)[:300]
+                nested_headers = raw_metadata.get("headers")
+                if isinstance(nested_headers, dict):
+                    for key in ("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
+                        if nested_headers.get(key) is not None:
+                            diagnostic_metadata[key.lower().replace("-", "_")] = str(nested_headers[key])[:80]
     except (TypeError, ValueError):
-        pass
+        provider_message = str(response.text or "").strip()
+
+    for header_name in ("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
+        value = response.headers.get(header_name)
+        if value is not None:
+            response_headers[header_name.lower().replace("-", "_")] = str(value)[:80]
+
+    detail = provider_message or f"request rejected (HTTP {response.status_code})"
+    message = f"OpenRouter HTTP {response.status_code}: {detail[:260]}"
+    limit_source = diagnostic_metadata.get("limit_source")
+    provider_name = diagnostic_metadata.get("provider_name")
+    if limit_source:
+        message += f" [limit_source={limit_source}]"
+    if provider_name:
+        message += f" [upstream_provider={provider_name}]"
+    if response.status_code == 402:
+        message += " (free inference unavailable; no paid model or credit purchase will be attempted)"
     raise LLMError(
-        message, provider="openrouter",
-        status_code=response.status_code, recoverable=recoverable,
+        message,
+        provider="openrouter",
+        status_code=response.status_code,
+        recoverable=recoverable,
         error_code=error_code,
+        metadata=diagnostic_metadata,
+        response_headers=response_headers,
     )
 
 
