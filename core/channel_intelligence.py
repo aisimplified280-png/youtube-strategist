@@ -14,7 +14,11 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from core.youtube_reporting_cache import find_active_reporting_job, list_reporting_items
+from core.youtube_reporting_cache import (
+    find_active_reporting_job,
+    list_reporting_items,
+    remember_reporting_job,
+)
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -148,6 +152,7 @@ def _get_activity_report_job(reporting):
             "name": "AI Simplified Lab daily video activity intelligence",
         }
     ).execute()
+    remember_reporting_job(reporting, job)
     return job, True
 
 
