@@ -23,11 +23,99 @@ from core.ai_benchmark_campaign import (
     load_campaign_result,
     save_campaign_quality_review,
 )
+from core.openrouter_diagnostics import (
+    load_latest_openrouter_access_checks,
+    run_openrouter_model_access_sweep,
+)
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
 
 
+
+
+def render_openrouter_model_access_diagnostics(secrets):
+    """Owner-triggered sequential smoke test for every registered OpenRouter free model."""
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("### OpenRouter Free-Model Access Check")
+        st.caption(
+            "Checks the live public catalogue, verifies zero prompt/completion pricing, then sends the same "
+            "short synthetic prompt to each registered free model one at a time. No YouTube or channel data is sent."
+        )
+        st.warning(
+            "One click can use up to 11 OpenRouter free requests. It runs only when you press the button, "
+            "uses the shared AI usage budget, and stops if OpenRouter's account-wide free limit is reached. "
+            "No paid model or credit fallback is attempted."
+        )
+        openrouter = secrets.get("openrouter", {}) or {}
+        api_key = str(openrouter.get("api_key") or secrets.get("OPENROUTER_API_KEY") or "").strip()
+        if not api_key:
+            st.info("Add OPENROUTER_API_KEY to Streamlit Secrets before running this check.")
+            return
+
+        if st.button(
+            "Check all registered OpenRouter free models",
+            key="run_openrouter_access_sweep",
+            type="secondary",
+        ):
+            try:
+                with st.spinner("Checking the live catalogue and testing each free model sequentially..."):
+                    result = run_openrouter_model_access_sweep(secrets)
+                st.session_state["openrouter_access_sweep_results"] = result.get("results") or []
+                st.session_state["openrouter_access_sweep_summary"] = result
+            except Exception as error:
+                st.error(f"OpenRouter access check could not run: {type(error).__name__}: {str(error)[:300]}")
+
+        rows = st.session_state.get("openrouter_access_sweep_results") or []
+        summary = st.session_state.get("openrouter_access_sweep_summary")
+        if not rows:
+            rows = load_latest_openrouter_access_checks(secrets)
+
+        if summary:
+            metric_columns = st.columns(4)
+            metric_columns[0].metric("Models in registry", summary.get("models_registered", 0))
+            metric_columns[1].metric("Listed in live catalogue", summary.get("catalog_listed", 0))
+            metric_columns[2].metric("Working now", summary.get("working", 0))
+            metric_columns[3].metric(
+                "Upstream throttled",
+                summary.get("upstream_rate_limited", 0),
+            )
+            st.caption(
+                f"Account-wide rate limits: {summary.get('account_limited', 0)} · "
+                f"Not tested due to budget: {summary.get('not_tested', 0)} · "
+                f"Elapsed: {summary.get('elapsed_seconds', 0)} seconds"
+            )
+        elif rows:
+            st.caption("Showing the most recently saved OpenRouter access-check batch.")
+
+        if rows:
+            st.dataframe(
+                [
+                    {
+                        "Model": row.get("model_name") or row.get("model_id"),
+                        "Live catalogue": "Listed" if row.get("catalog_listed") else "Not listed",
+                        "Free price": "Yes" if row.get("free_price") else "No",
+                        "JSON eligible": "Yes" if row.get("supports_json") else "No",
+                        "Access result": row.get("status"),
+                        "HTTP": row.get("http_status") or "—",
+                        "Upstream provider": row.get("provider_name") or "—",
+                        "Limit source": row.get("limit_source") or "—",
+                        "Latency (ms)": row.get("latency_ms") or "—",
+                        "Error": str(row.get("error_message") or "")[:180],
+                    }
+                    for row in rows
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption(
+                "A model marked 'upstream_rate_limited' is listed and was attempted, but its serving provider "
+                "was temporarily out of capacity. 'working' means that exact model ID returned a completion "
+                "during this check. Re-run later to see whether transient failures have cleared."
+            )
+        else:
+            st.info("No access-check results yet. Run the check above to verify the current free-model catalogue and access.")
 
 
 def render_scheduled_model_benchmark(secrets):
@@ -697,6 +785,7 @@ def render_settings(secrets=None, subject=None, youtube_creds=None, memory_creds
 
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
+    render_openrouter_model_access_diagnostics(secrets)
     render_live_model_benchmark(secrets)
     render_scheduled_model_benchmark(secrets)
 
