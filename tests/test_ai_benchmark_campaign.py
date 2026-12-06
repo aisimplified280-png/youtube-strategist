@@ -33,33 +33,41 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
             self.assertTrue(candidates)
             self.assertEqual(item["model_id"], candidates[0])
 
-    def test_sessions_alternate_identical_fixture_variants_across_providers(self):
-        first = build_benchmark_plan(self.dataset, 1)
-        second = build_benchmark_plan(self.dataset, 2)
-        third = build_benchmark_plan(self.dataset, 3)
+    def test_five_scenarios_rotate_before_repeating(self):
+        plans = [build_benchmark_plan(self.dataset, number) for number in range(1, 15)]
         for task in CORE_TASKS:
-            first_ids = {item["case"]["id"] for item in first if item["task"] == task}
-            second_ids = {item["case"]["id"] for item in second if item["task"] == task}
-            third_ids = {item["case"]["id"] for item in third if item["task"] == task}
-            self.assertEqual(len(first_ids), 1)
-            self.assertEqual(len(second_ids), 1)
-            self.assertNotEqual(first_ids, second_ids)
-            self.assertEqual(first_ids, third_ids)
+            scenario_by_session = [
+                {item["case"]["id"] for item in plan if item["task"] == task}
+                for plan in plans
+            ]
+            self.assertTrue(all(len(ids) == 1 for ids in scenario_by_session))
+            self.assertEqual(len(set().union(*scenario_by_session[:5])), 5)
+            self.assertEqual(scenario_by_session[0], scenario_by_session[5])
+            self.assertEqual(scenario_by_session[3], scenario_by_session[13])
+
+    def test_all_providers_receive_the_same_fixture_for_each_task_and_session(self):
+        for session_number in range(1, 15):
+            plan = build_benchmark_plan(self.dataset, session_number)
+            for task in CORE_TASKS:
+                fixture_ids = {
+                    item["case"]["id"] for item in plan if item["task"] == task
+                }
+                self.assertEqual(len(fixture_ids), 1)
 
     def test_campaign_is_limited_to_fourteen_sessions(self):
         self.assertEqual(MAX_SESSIONS, 14)
 
-    def test_every_task_has_two_committed_synthetic_fixture_variants(self):
+    def test_every_task_has_five_committed_synthetic_fixture_variants(self):
         ids = {case["id"] for case in self.dataset["cases"]}
         fixture_ids = {
-            "metadata_editor": ("metadata-001", "metadata-002"),
-            "channel_strategy": ("strategy-001", "strategy-002"),
-            "playlist": ("playlist-001", "playlist-002"),
-            "retention": ("retention-001", "retention-002"),
-            "comments": ("comments-001", "comments-002"),
+            "metadata_editor": tuple(f"metadata-{index:03d}" for index in range(1, 6)),
+            "channel_strategy": ("strategy-001", "strategy-002", "strategy-003", "strategy-004", "strategy-005"),
+            "playlist": tuple(f"playlist-{index:03d}" for index in range(1, 6)),
+            "retention": tuple(f"retention-{index:03d}" for index in range(1, 6)),
+            "comments": tuple(f"comments-{index:03d}" for index in range(1, 6)),
         }
         for task, expected_ids in fixture_ids.items():
-            self.assertEqual(task in CORE_TASKS, True)
+            self.assertIn(task, CORE_TASKS)
             for fixture_id in expected_ids:
                 self.assertIn(fixture_id, ids)
 
