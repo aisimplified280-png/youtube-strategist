@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import httplib2
 from googleapiclient.errors import HttpError
@@ -293,20 +293,21 @@ class YoutubeDashboardTests(unittest.TestCase):
         self.assertEqual(demographics_status, "Available")
 
     def test_reporting_api_reach_metrics_aggregate_daily_rows(self):
-        start_date = date(2025, 1, 2)
-        end_date = date(2025, 1, 3)
+        today = datetime.now(timezone.utc).date()
+        start_date = today - timedelta(days=2)
+        end_date = today - timedelta(days=1)
         csv_rows = (
             "date,video_id,video_thumbnail_impressions,"
             "video_thumbnail_impressions_ctr\n"
-            "2025-01-02,video-1,100,4\n"
-            "2025-01-03,video-1,300,8\n"
-            "2025-01-03,other-video,999,20\n"
+            f"{start_date.isoformat()},video-1,100,4\n"
+            f"{end_date.isoformat()},video-1,300,8\n"
+            f"{end_date.isoformat()},other-video,999,20\n"
         ).encode()
         reports = [
             {
                 "downloadUrl": "https://reports.example/reach.csv",
-                "startTime": "2025-01-02T00:00:00Z",
-                "endTime": "2025-01-03T00:00:00Z",
+                "startTime": f"{start_date.isoformat()}T00:00:00Z",
+                "endTime": f"{end_date.isoformat()}T00:00:00Z",
             },
         ]
         reporting = FakeReachReporting(reports=reports)
@@ -326,27 +327,30 @@ class YoutubeDashboardTests(unittest.TestCase):
         self.assertEqual(metrics["video-1"]["impressions"], 400)
         self.assertEqual(metrics["video-1"]["ctr"], 7)
         self.assertEqual(len(reporting.job_resource.created_jobs), 0)
+        catalogue_end = today + timedelta(days=1)
+        catalogue_start = catalogue_end - timedelta(days=youtube_dashboard.REPORT_CATALOG_LOOKBACK_DAYS)
         self.assertEqual(
             reporting.job_resource.reports_resource.list_calls[0],
             {
                 "jobId": "reach-job",
-                "startTimeAtOrAfter": "2025-01-02T00:00:00Z",
-                "startTimeBefore": "2025-01-04T00:00:00Z",
+                "startTimeAtOrAfter": youtube_dashboard._utc_midnight(catalogue_start),
+                "startTimeBefore": youtube_dashboard._utc_midnight(catalogue_end),
             },
         )
         self.assertIn("1 of 2 selected days", status)
         self.assertIn("incomplete", status)
 
     def test_reporting_api_missing_ctr_is_metric_specific(self):
+        report_day = datetime.now(timezone.utc).date() - timedelta(days=1)
         reporting = FakeReachReporting(reports=[{
             "downloadUrl": "https://reports.example/no-ctr.csv",
-            "startTime": "2025-01-02T00:00:00Z",
-            "endTime": "2025-01-03T00:00:00Z",
+            "startTime": f"{report_day.isoformat()}T00:00:00Z",
+            "endTime": f"{report_day.isoformat()}T23:59:59Z",
         }])
         download = FakeDownloadSession({
             "https://reports.example/no-ctr.csv": (
                 "date,video_id,video_thumbnail_impressions\n"
-                "2025-01-02,video-1,17\n"
+                f"{report_day.isoformat()},video-1,17\n"
             ).encode(),
         })
 
@@ -354,8 +358,8 @@ class YoutubeDashboardTests(unittest.TestCase):
             reporting,
             object(),
             ["video-1"],
-            date(2025, 1, 2),
-            date(2025, 1, 2),
+            report_day,
+            report_day,
             download_session=download,
         )
 
