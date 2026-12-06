@@ -187,22 +187,22 @@ def render_scheduled_model_benchmark(secrets):
                         st.error(f"Could not save owner review: {type(error).__name__}: {str(error)[:220]}")
 
         if recent:
-            with st.expander("Inspect recent synthetic model outputs", expanded=False):
-                for row in recent:
-                    label = (
-                        f"{row.get('task')} · {row.get('provider')} · {row.get('model_id')} · "
-                        f"{row.get('request_status')}"
+            st.markdown("**Recent synthetic model outputs**")
+            for row in recent:
+                label = (
+                    f"{row.get('task')} · {row.get('provider')} · {row.get('model_id')} · "
+                    f"{row.get('request_status')}"
+                )
+                with st.expander(label):
+                    st.caption(
+                        f"Fixture: {row.get('fixture_id')} · Schema/task contract: "
+                        f"{'Passed' if row.get('schema_pass') is True else 'Failed' if row.get('schema_pass') is False else 'Not run'} · "
+                        f"Latency: {row.get('latency_ms') or '—'} ms · Tokens: {row.get('actual_tokens') or '—'}"
                     )
-                    with st.expander(label):
-                        st.caption(
-                            f"Fixture: {row.get('fixture_id')} · Schema/task contract: "
-                            f"{'Passed' if row.get('schema_pass') is True else 'Failed' if row.get('schema_pass') is False else 'Not run'} · "
-                            f"Latency: {row.get('latency_ms') or '—'} ms · Tokens: {row.get('actual_tokens') or '—'}"
-                        )
-                        if row.get("error_message"):
-                            st.warning(str(row.get("error_message"))[:700])
-                        if row.get("response_text"):
-                            st.code(str(row.get("response_text"))[:12000], language="json")
+                    if row.get("error_message"):
+                        st.warning(str(row.get("error_message"))[:700])
+                    if row.get("response_text"):
+                        st.code(str(row.get("response_text"))[:12000], language="json")
 
         st.caption(
             "What this proves: reliability, JSON/task-contract compliance, latency and token use on fixed synthetic cases. "
