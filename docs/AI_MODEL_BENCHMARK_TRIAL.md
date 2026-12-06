@@ -8,7 +8,7 @@ This is a controlled technical and quality-evaluation pilot for the current task
 - 15 requests per session: five tasks multiplied by three providers.
 - Five core tasks: metadata editing, channel strategy, playlist planning, retention analysis, and comment drafting.
 - The leading eligible free JSON model from Gemini, Groq, and OpenRouter is tested for each task.
-- Two committed synthetic fixtures per task alternate by session. All three providers receive the same task fixture within a session.
+- Five committed synthetic fixtures per task rotate by session. All three providers receive the same task fixture within a session; each fixture is tested two or three times per model during the campaign.
 - Maximum 210 individual model evaluations across the campaign.
 
 ## Safety and cost controls
