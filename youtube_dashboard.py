@@ -2,9 +2,12 @@
 
 import csv
 import gzip
+import hashlib
 import io
 import math
 import re
+import threading
+import time as time_module
 from datetime import date, datetime, time, timedelta, timezone
 from statistics import median
 
@@ -51,6 +54,11 @@ REACH_REPORT_JOB_NAME = "AI Simplified Lab dashboard video reach"
 REACH_IMPRESSIONS_COLUMN = "video_thumbnail_impressions"
 REACH_CTR_COLUMN = "video_thumbnail_impressions_ctr"
 REACH_DIMENSION_COLUMNS = ("date", "video_id")
+REPORT_CATALOG_LOOKBACK_DAYS = 60
+_REACH_CSV_CACHE: dict[str, tuple[float, str]] = {}
+_REACH_CSV_CACHE_LOCK = threading.RLock()
+_REACH_CSV_CACHE_TTL_SECONDS = 300
+_REACH_CSV_CACHE_MAX_ITEMS = 80
 TOPIC_TERMS = (
     (
         "prompt caching",
@@ -204,12 +212,53 @@ def _reach_report_coverage(reports, start_date, end_date):
 
 
 def _download_report_csv(session, download_url):
-    response = session.get(download_url, timeout=60)
-    response.raise_for_status()
-    content = response.content
-    if content.startswith(b"\x1f\x8b"):
-        content = gzip.decompress(content)
-    return content.decode("utf-8-sig")
+    """Download each immutable daily report at most once per process cache window."""
+    cache_key = hashlib.sha256(str(download_url).encode("utf-8")).hexdigest()
+    now = time_module.monotonic()
+    with _REACH_CSV_CACHE_LOCK:
+        cached = _REACH_CSV_CACHE.get(cache_key)
+        if cached and now < cached[0]:
+            return cached[1]
+        if cached:
+            _REACH_CSV_CACHE.pop(cache_key, None)
+
+        response = session.get(download_url, timeout=60)
+        response.raise_for_status()
+        payload = response.content
+        if payload.startswith(b"\x1f\x8b"):
+            payload = gzip.decompress(payload)
+        content = payload.decode("utf-8-sig")
+        if len(_REACH_CSV_CACHE) >= _REACH_CSV_CACHE_MAX_ITEMS:
+            oldest_key = next(iter(_REACH_CSV_CACHE))
+            _REACH_CSV_CACHE.pop(oldest_key, None)
+        _REACH_CSV_CACHE[cache_key] = (
+            now + _REACH_CSV_CACHE_TTL_SECONDS,
+            content,
+        )
+        return content
+
+
+def _report_start_date(report):
+    start_time = report.get("startTime")
+    if not isinstance(start_time, str):
+        return None
+    try:
+        return datetime.fromisoformat(start_time.replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def _reach_reports_for_window(reports, start_date, end_date):
+    """Filter a shared report catalogue locally to one requested evaluation window."""
+    selected = []
+    for report in reports:
+        report_day = _report_start_date(report)
+        if report_day is None:
+            # Unknown report periods cannot safely be treated as coverage for a window.
+            continue
+        if start_date <= report_day <= end_date:
+            selected.append(report)
+    return selected
 
 
 def _parse_reach_rows(content, start_date, end_date, video_ids):
@@ -358,17 +407,22 @@ def fetch_reach_metrics(
         )
         return _unavailable_reach_metrics(video_ids, reason), reason
 
-    end_exclusive = end_date + timedelta(days=1)
+    # jobs.reports.list returns report files for a single 24-hour reporting
+    # period. A common 60-day catalogue lets the worker reuse the same listing
+    # across the many overlapping baseline/post windows in the learning loop.
+    catalogue_end = datetime.now(timezone.utc).date() + timedelta(days=1)
+    catalogue_start = catalogue_end - timedelta(days=REPORT_CATALOG_LOOKBACK_DAYS)
     try:
-        reports = _reporting_list_pages(
+        report_catalogue = _reporting_list_pages(
             reporting.jobs().reports(),
             "reports",
             cache_owner=reporting,
-            cache_namespace=f"reports:{job['id']}",
+            cache_namespace=f"reports:{job['id']}:last-{REPORT_CATALOG_LOOKBACK_DAYS}-days",
             jobId=job["id"],
-            startTimeAtOrAfter=_utc_midnight(start_date),
-            startTimeBefore=_utc_midnight(end_exclusive),
+            startTimeAtOrAfter=_utc_midnight(catalogue_start),
+            startTimeBefore=_utc_midnight(catalogue_end),
         )
+        reports = _reach_reports_for_window(report_catalogue, start_date, end_date)
     except connector.HttpError as error:
         status = getattr(error.resp, "status", "unknown")
         reason = f"Unavailable: reach report listing failed (HTTP {status})."
