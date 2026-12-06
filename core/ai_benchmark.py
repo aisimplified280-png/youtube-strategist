@@ -387,7 +387,7 @@ def run_synthetic_benchmark(
         raise ValueError("Only unchanged, committed synthetic benchmark fixtures may be sent.")
     model_record = get_model_record(provider_key, model_name)
     if model_name not in get_free_model_ids(provider_key, router_eligible_only=True) or model_record is None:
-        raise ValueError("Selected model is not a registered general-purpose free model.")
+        raise ValueError("Selected model is not allowlisted as a registered general-purpose free model.")
     supports_json_mode = bool(model_record.get("supports_json", False))
 
     prompt = build_benchmark_prompt(case)
