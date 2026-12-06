@@ -17,7 +17,11 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 
 import youtube_analytics_connector as connector
-from core.youtube_reporting_cache import find_active_reporting_job, list_reporting_items
+from core.youtube_reporting_cache import (
+    find_active_reporting_job,
+    list_reporting_items,
+    remember_reporting_job,
+)
 
 CORE_METRICS = (
     "views",
@@ -184,6 +188,7 @@ def _get_reach_report_job(reporting):
             "name": REACH_REPORT_JOB_NAME,
         }
     ).execute()
+    remember_reporting_job(reporting, job)
     return job, True
 
 
