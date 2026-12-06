@@ -297,6 +297,17 @@ def get_task_model_candidates(
     ]
 
 
+def get_all_free_benchmark_models(provider: str) -> list[str]:
+    """Return every registered free general-purpose model, including text-only JSON output.
+
+    This is exhaustive benchmark coverage, not a production routing preference list.
+    Models explicitly marked router_eligible=False (for example, specialist-only
+    safety models) are excluded from general task benchmarking.
+    """
+    provider_key = str(provider or "").strip().lower()
+    return sorted(get_free_model_ids(provider_key, router_eligible_only=True))
+
+
 def get_model_registry_snapshot() -> dict[str, Any]:
     """Return a serializable copy suitable for diagnostics or UI display."""
     return {

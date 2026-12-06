@@ -119,13 +119,15 @@ def render_openrouter_model_access_diagnostics(secrets):
 
 
 def render_scheduled_model_benchmark(secrets):
-    """Show technical results from the isolated seven-day synthetic benchmark campaign."""
+    """Show coverage and quality results from the fourteen-day synthetic model campaign."""
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
     with st.container(border=True):
-        st.markdown("### 7. Seven-Day Cross-Provider Benchmark")
+        st.markdown("### 7. Fourteen-Day All Free-Model Task Benchmark")
         st.caption(
-            "A separate, synthetic-only evaluation of the leading free Gemini, Groq and OpenRouter candidate "
-            "for each core task. This never creates channel proposals or changes production routing."
+            "A synthetic-only rotation through every registered general-purpose free model across Gemini, Groq and OpenRouter, on every core task. "
+            "Models without native JSON mode are tested with the same JSON instruction and validated against the same output contract. "
+            "Each run tests one model per provider/task using the same fixture for all providers. Specialist safety-only models are excluded. "
+            "This never creates channel proposals or changes production routing."
         )
         try:
             dashboard = load_campaign_dashboard(secrets)
@@ -161,14 +163,44 @@ def render_scheduled_model_benchmark(secrets):
             f"Ends: {campaign.get('ends_at') or '—'} · Registry: {campaign.get('registry_version') or '—'}"
         )
         metric_cols = st.columns(4)
-        metric_cols[0].metric("Sessions started", f"{total_started}/14")
+        max_sessions = int(campaign.get("max_sessions") or 28)
+        metric_cols[0].metric("Sessions started", f"{total_started}/{max_sessions}")
         metric_cols[1].metric("Sessions completed", completed_sessions)
         metric_cols[2].metric("Model evaluations", f"{captured}/{expected or total_started * 15}")
         metric_cols[3].metric("Failed / skipped", f"{failed} / {skipped}")
         st.caption(
             f"Session states: {completed_sessions} completed · {partial_sessions} partial · "
-            f"{failed_sessions} failed. The target is 14 sessions across seven days."
+            f"{failed_sessions} failed. The target is {max_sessions} sessions across fourteen days, with 15 evaluations per session."
         )
+
+        coverage = dashboard.get("model_coverage") or []
+        eligible_pairs = int(dashboard.get("eligible_model_task_pairs") or 0)
+        attempted_pairs = int(dashboard.get("attempted_model_task_pairs") or 0)
+        st.markdown("**Coverage of all general-purpose free-model/task combinations**")
+        st.caption(
+            f"{attempted_pairs}/{eligible_pairs} distinct model/task combinations attempted "
+            f"({float(dashboard.get('model_task_coverage_rate') or 0) * 100:.1f}%). "
+            "Rate-limited and empty-response attempts still count as tested and remain visible as failures."
+        )
+        if coverage:
+            st.dataframe(
+                [
+                    {
+                        "Task": row.get("task"),
+                        "Provider": row.get("provider"),
+                        "Eligible models": row.get("eligible_models"),
+                        "Attempted": row.get("attempted_models"),
+                        "Remaining": row.get("remaining_models"),
+                        "Coverage": (
+                            f"{float(row['coverage_rate']) * 100:.0f}%"
+                            if row.get("coverage_rate") is not None else "—"
+                        ),
+                    }
+                    for row in coverage
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
 
         leaderboard = dashboard.get("leaderboard") or []
         st.markdown("**Technical leaderboard by task and model**")
@@ -180,7 +212,11 @@ def render_scheduled_model_benchmark(secrets):
                         "Provider": row.get("provider"),
                         "Model": row.get("model"),
                         "Runs": row.get("runs"),
-                        "Request success": f"{row.get('success_rate', 0) * 100:.0f}%",
+                        "Request success": (
+                            f"{row['success_rate'] * 100:.0f}%"
+                            if row.get("success_rate") is not None else "—"
+                        ),
+                        "Skipped": row.get("skipped", 0),
                         "JSON / task pass": (
                             f"{row['contract_pass_rate'] * 100:.0f}%"
                             if row.get("contract_pass_rate") is not None else "—"

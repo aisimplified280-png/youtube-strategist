@@ -1,4 +1,4 @@
-name: Seven-day AI model benchmark
+name: Fourteen-day all free-model task benchmark
 
 on:
   # Twice daily at 07:00 and 19:00 Asia/Kolkata.
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       start_campaign:
-        description: "Set true only to start a new seven-day campaign (first run only)"
+        description: "Set true only to start a new fourteen-day campaign (first run only)"
         type: boolean
         required: false
         default: false

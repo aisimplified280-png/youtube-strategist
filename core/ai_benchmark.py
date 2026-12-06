@@ -359,7 +359,7 @@ def run_synthetic_benchmark(
     import time
     from datetime import datetime, timezone
 
-    from core.ai_model_registry import REGISTRY_VERSION, is_model_eligible
+    from core.ai_model_registry import REGISTRY_VERSION, get_free_model_ids, get_model_record
     from core.ai_usage import AIUsageBudget, AIUsageBudgetError
     from core.llm import (
         LLMError,
@@ -385,8 +385,10 @@ def run_synthetic_benchmark(
         or dict(case) != canonical_case
     ):
         raise ValueError("Only unchanged, committed synthetic benchmark fixtures may be sent.")
-    if not is_model_eligible(provider_key, model_name, task, require_json=True):
-        raise ValueError("Selected model is not allowlisted for this task and JSON response format.")
+    model_record = get_model_record(provider_key, model_name)
+    if model_name not in get_free_model_ids(provider_key, router_eligible_only=True) or model_record is None:
+        raise ValueError("Selected model is not allowlisted as a registered general-purpose free model.")
+    supports_json_mode = bool(model_record.get("supports_json", False))
 
     prompt = build_benchmark_prompt(case)
     if len(prompt) > 24_000:
@@ -414,7 +416,7 @@ def run_synthetic_benchmark(
                 thinking_level="MEDIUM" if task in {"channel_strategy", "retention"} else "LOW",
                 max_output_tokens=max_output_tokens,
                 temperature=0.15,
-                response_mime_type="application/json",
+                response_mime_type="application/json" if supports_json_mode else None,
             )
         elif provider_key == "groq":
             completion = call_groq_api(
@@ -424,7 +426,7 @@ def run_synthetic_benchmark(
                 max_completion_tokens=max_output_tokens,
                 temperature=0.15,
                 reasoning_effort="medium" if task in {"channel_strategy", "retention"} else "low",
-                json_mode=True,
+                json_mode=supports_json_mode,
             )
         else:
             # Synthetic-only benchmarking does not send private channel data.
@@ -435,7 +437,7 @@ def run_synthetic_benchmark(
                 prompt,
                 max_completion_tokens=max_output_tokens,
                 temperature=0.15,
-                json_mode=True,
+                json_mode=supports_json_mode,
             )
         usage = getattr(completion, "usage", {})
         actual_tokens = _actual_token_count(usage)
