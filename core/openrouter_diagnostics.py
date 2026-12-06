@@ -8,7 +8,6 @@ sending YouTube channel data or attempting any paid model.
 from __future__ import annotations
 
 import logging
-import statistics
 import time
 import uuid
 from datetime import datetime, timezone
@@ -31,6 +30,7 @@ ACCESS_CHECK_PROMPT = (
 MAX_OUTPUT_TOKENS = 64
 CATALOG_TIMEOUT_SECONDS = 15
 MODEL_TIMEOUT_SECONDS = 25
+MIN_SECONDS_BETWEEN_MODEL_REQUESTS = 4.0
 
 
 def _openrouter_key(config: Mapping[str, Any]) -> str:
@@ -146,6 +146,7 @@ def run_openrouter_model_access_sweep(
     catalogue_loader=None,
     completion_fn=None,
     budget_factory=AIUsageBudget,
+    sleep_fn=time.sleep,
 ) -> dict[str, Any]:
     """Check every exact registry-allowlisted free model sequentially against one probe.
 
@@ -170,6 +171,7 @@ def run_openrouter_model_access_sweep(
     started = time.perf_counter()
     stopped_for_budget = False
 
+    last_request_finished_at = 0.0
     for model_id in model_ids:
         record = get_model_record("openrouter", model_id) or {"id": model_id}
         catalog_model = catalogue.get(model_id)
@@ -191,6 +193,12 @@ def run_openrouter_model_access_sweep(
                 error_message="Current catalogue pricing is not zero for both prompt and completion.",
             ))
             continue
+
+        if last_request_finished_at:
+            elapsed_since_previous = time.monotonic() - last_request_finished_at
+            remaining_spacing = MIN_SECONDS_BETWEEN_MODEL_REQUESTS - elapsed_since_previous
+            if remaining_spacing > 0:
+                sleep_fn(remaining_spacing)
 
         try:
             reservation = budget.reserve(
@@ -277,6 +285,7 @@ def run_openrouter_model_access_sweep(
             ))
         finally:
             budget.settle(reservation, actual_tokens)
+            last_request_finished_at = time.monotonic()
 
         if stopped_for_budget:
             break
