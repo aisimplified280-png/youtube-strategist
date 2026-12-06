@@ -513,6 +513,17 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
+            "select": "created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,human_scores,score_average,passed",
+            "campaign_id": f"eq.{campaign_id}",
+            "order": "created_at.desc",
+            "limit": "500",
+        },
+    ) or []
+    recent_results = _rest_request(
+        "GET",
+        f"{url}/rest/v1/{RESULT_TABLE}",
+        service_key,
+        params={
             "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "campaign_id": f"eq.{campaign_id}",
             "order": "created_at.desc",
@@ -555,5 +566,5 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         "campaign": campaign,
         "sessions": sessions if isinstance(sessions, list) else [],
         "leaderboard": leaderboard,
-        "recent_results": results[:12] if isinstance(results, list) else [],
+        "recent_results": recent_results if isinstance(recent_results, list) else [],
     }
