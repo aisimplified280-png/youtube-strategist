@@ -74,7 +74,7 @@ class MetadataRagTests(unittest.TestCase):
     def test_invalid_video_id_rejected(self):
         with self.assertRaises(ValueError):
             prepare_video_metadata(
-                {**VIDEO, "video_id": "not-a-video"},
+                {**VIDEO, "video_id": "not-a-video!"},
                 owner_key=OWNER_KEY,
                 refreshed_at="2026-12-08T00:00:00Z",
             )
