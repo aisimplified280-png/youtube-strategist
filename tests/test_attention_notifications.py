@@ -1,5 +1,6 @@
 """Tests for durable Discord owner-attention alerts."""
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import attention_notifications as attention
@@ -26,6 +27,20 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         }])
         self.assertIn("Comment replies need your review", message["title"])
         self.assertIn("Can you explain the setup?", message["message"])
+        self.assertIn("never published automatically", message["message"])
+
+    def test_old_pending_comment_drafts_are_still_alerted_and_flagged_for_review(self):
+        old_date = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+        message = attention.build_comment_drafts_message([{
+            "video_id": "abcdefghijk",
+            "video_title": "Old video",
+            "comment_author_display_name": "Viewer",
+            "comment_text_snapshot": "Thanks for the tutorial",
+            "created_at": old_date,
+        }])
+        self.assertIn("1 pending comment-reply draft", message["message"])
+        self.assertIn("older draft: 14d", message["message"])
+        self.assertIn("Recheck older drafts", message["message"])
         self.assertIn("never published automatically", message["message"])
 
     def test_failure_message_warns_against_blind_retries(self):
