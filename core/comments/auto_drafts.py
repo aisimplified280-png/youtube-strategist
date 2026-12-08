@@ -79,7 +79,7 @@ def generate_safe_comment_reply_drafts(
                 sentiment not in {"positive", "neutral"}
                 or analysis.get("reply_recommendation") != "reply"
                 or analysis.get("needs_fact_check") is True
-                or confidence < 0.65
+                or confidence < 0.60
                 or not reply_text
                 or len(reply_text.split()) > 35
             ):
