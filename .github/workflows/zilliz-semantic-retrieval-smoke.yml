@@ -1,0 +1,56 @@
+name: Zilliz semantic retrieval smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      query_en:
+        description: "English semantic search query"
+        type: string
+        required: true
+        default: "AI tools and tutorials for students"
+      query_te:
+        description: "Telugu semantic search query"
+        type: string
+        required: true
+        default: "విద్యార్థుల కోసం AI tools మరియు tutorials"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zilliz-semantic-retrieval-smoke
+  cancel-in-progress: false
+
+jobs:
+  retrieval-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Cache local multilingual embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-multilingual-e5-small-v1
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run owner-scoped English and Telugu retrieval checks
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
+          ZILLIZ_CLOUD_URI: ${{ secrets.ZILLIZ_CLOUD_URI }}
+          ZILLIZ_CLOUD_TOKEN: ${{ secrets.ZILLIZ_CLOUD_TOKEN }}
+          FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
+          RAG_TEST_QUERY_EN: ${{ inputs.query_en }}
+          RAG_TEST_QUERY_TE: ${{ inputs.query_te }}
+          LOG_LEVEL: INFO
+        run: python scripts/test_zilliz_retrieval.py
