@@ -1,24 +1,20 @@
-name: Fourteen-day all free-model task benchmark
-
+name: Thirty-day evening all-free-model task benchmark
 on:
-  # Twice daily at 07:00 and 19:00 Asia/Kolkata.
+  # One isolated session at 19:00 Asia/Kolkata (13:30 UTC).
   schedule:
-    - cron: "30 1,13 * * *"
+    - cron: "30 13 * * *"
   workflow_dispatch:
     inputs:
       start_campaign:
-        description: "Set true only to start a new fourteen-day campaign (first run only)"
+        description: "Set true once after the 30-day benchmark migration is merged"
         type: boolean
         required: false
         default: false
-
 permissions:
   contents: read
-
 concurrency:
   group: ai-simplified-lab-model-benchmark
   cancel-in-progress: false
-
 jobs:
   benchmark:
     runs-on: ubuntu-latest
@@ -41,14 +37,10 @@ jobs:
       AI_BENCHMARK_START_CAMPAIGN: ${{ inputs.start_campaign || false }}
       LOG_LEVEL: "INFO"
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7.0.1
-      - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Run one isolated benchmark session
-        run: python ai_model_benchmark_worker.py
+      - run: pip install -r requirements.txt
+      - run: python ai_model_benchmark_worker.py
