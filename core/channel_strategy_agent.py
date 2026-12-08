@@ -1357,7 +1357,7 @@ def generate_strategy_report(
         try:
             configured_auto_threshold = float(min_confidence_auto_publish)
         except (TypeError, ValueError):
-            configured_auto_threshold = 0.85
+            configured_auto_threshold = 0.60
         configured_auto_threshold = max(0.50, min(configured_auto_threshold, 1.00))
         output_tokens = 2600 if cadence in {"weekly", "monthly"} else 2000
         thinking_level = "MEDIUM" if cadence in {"weekly", "monthly"} else "LOW"
@@ -1457,7 +1457,7 @@ def generate_strategy_report(
     try:
         configured_auto_threshold = float(min_confidence_auto_publish)
     except (TypeError, ValueError):
-        configured_auto_threshold = 0.85
+        configured_auto_threshold = 0.60
     configured_auto_threshold = max(0.50, min(configured_auto_threshold, 1.00))
 
     prompt = _build_compact_strategy_prompt(
