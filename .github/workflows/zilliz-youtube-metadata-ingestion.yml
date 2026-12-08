@@ -1,0 +1,50 @@
+name: Zilliz YouTube metadata ingestion
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_videos:
+        description: "Pilot size (the first phase is capped at 25 videos)"
+        type: number
+        required: true
+        default: 25
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zilliz-youtube-metadata-ingestion
+  cancel-in-progress: false
+
+jobs:
+  ingest-owner-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Cache local multilingual embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-multilingual-e5-small-v1
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Ingest latest owner-channel video metadata
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
+          ZILLIZ_CLOUD_URI: ${{ secrets.ZILLIZ_CLOUD_URI }}
+          ZILLIZ_CLOUD_TOKEN: ${{ secrets.ZILLIZ_CLOUD_TOKEN }}
+          FASTEMBED_CACHE_PATH: ~/.cache/fastembed
+          RAG_MAX_VIDEOS: ${{ inputs.max_videos || 25 }}
+          LOG_LEVEL: INFO
+        run: python scripts/ingest_channel_metadata_to_zilliz.py
