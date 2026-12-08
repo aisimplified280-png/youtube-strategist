@@ -347,7 +347,7 @@ class SupabasePersistentStore:
         if automation_mode not in {"paused", "shadow", "autonomous"}:
             raise ValueError("automation_mode must be 'paused', 'shadow', or 'autonomous'.")
         emergency_pause = bool(values.get("emergency_pause", False))
-        min_conf = float(values.get("min_confidence_auto_publish", 0.85))
+        min_conf = float(values.get("min_confidence_auto_publish", 0.60))
         min_conf = max(0.50, min(min_conf, 1.00))
         daily_cap = max(0, min(int(values.get("max_daily_minor_publishes", 3)), 10))
         weekly_cap = max(0, min(int(values.get("max_weekly_publishes", 5)), 20))
