@@ -24,7 +24,7 @@ SESSION_TABLE = "ai_model_benchmark_sessions"
 RESULT_TABLE = "ai_model_benchmark_batch_results"
 PROVIDERS = ("gemini", "groq", "openrouter")
 CORE_TASKS = ("metadata_editor", "channel_strategy", "playlist", "retention", "comments")
-MAX_SESSIONS = 28
+MAX_SESSIONS = 30
 MAX_OUTPUT_TOKENS = 800
 
 
@@ -110,7 +110,7 @@ def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> lis
     for task in CORE_TASKS:
         cases = sorted(grouped[task], key=lambda item: str(item.get("id") or ""))
         if len(cases) < 5:
-            raise ValueError(f"The fourteen-day benchmark requires five synthetic fixtures for task '{task}'.")
+            raise ValueError(f"The 30-day benchmark requires five synthetic fixtures for task '{task}'.")
         candidates_by_provider = {
             provider: get_all_free_benchmark_models(provider)
             for provider in PROVIDERS
