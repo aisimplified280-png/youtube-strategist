@@ -44,7 +44,7 @@ jobs:
           YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
           ZILLIZ_CLOUD_URI: ${{ secrets.ZILLIZ_CLOUD_URI }}
           ZILLIZ_CLOUD_TOKEN: ${{ secrets.ZILLIZ_CLOUD_TOKEN }}
-          FASTEMBED_CACHE_PATH: ~/.cache/fastembed
+          FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
           RAG_MAX_VIDEOS: ${{ inputs.max_videos || 25 }}
           LOG_LEVEL: INFO
         run: python scripts/ingest_channel_metadata_to_zilliz.py
