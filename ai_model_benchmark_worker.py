@@ -1,4 +1,4 @@
-"""GitHub Actions entry point for the fourteen-day synthetic model benchmark."""
+"""GitHub Actions entry point for the thirty-day synthetic model benchmark."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def main() -> int:
         "Model benchmark session %s/%s status=%s succeeded=%s failed=%s skipped=%s "
         "schema_pass_rate=%s tokens=%s",
         outcome.get("session_number"),
-        outcome.get("max_sessions") or 28,
+        outcome.get("max_sessions") or 30,
         outcome.get("status"),
         summary.get("succeeded"),
         summary.get("failed"),
