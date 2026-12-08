@@ -96,7 +96,7 @@ def _parse_analysis(raw: str) -> dict | None:
     elif needs_fact_check:
         recommendation = "verify_first"
         reply = _safe_reply_for_category(category, fact_check=True)
-    elif confidence < 0.65:
+    elif confidence < 0.60:
         # Do not invent confidence in a draft. A low-confidence classification
         # should leave the owner with no suggested text until they inspect it.
         recommendation = "verify_first"
