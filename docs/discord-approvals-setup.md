@@ -29,7 +29,7 @@ The daily, weekly and monthly Channel Strategist workflows already send notifica
 The five-minute background worker additionally scans saved owner queues and sends deduplicated alerts for:
 
 - New full Metadata Editor drafts.
-- Recent comment-reply drafts that still require manual approval.
+- All pending comment-reply drafts that still require manual approval, including older drafts until they are resolved. Older drafts are flagged for a fresh human check in Comments Inbox.
 - Metadata or comment publishing failures, stale proposals, unverified writes, and replies held by YouTube moderation.
 
 A notification marker is attached to the existing owner-scoped record and tied to its approval digest. Editing a draft changes its digest and can trigger a fresh alert; unchanged records do not ping Discord every five minutes. Notification delivery is best-effort and never changes the publishing worker's outcome.
