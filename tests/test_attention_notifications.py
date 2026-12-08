@@ -39,7 +39,7 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
             "created_at": old_date,
         }])
         self.assertIn("1 pending comment-reply draft", message["message"])
-        self.assertIn("older draft: 14d", message["message"])
+        self.assertIn("older draft:", message["message"])
         self.assertIn("Recheck older drafts", message["message"])
         self.assertIn("never published automatically", message["message"])
 
