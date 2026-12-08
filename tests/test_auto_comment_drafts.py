@@ -46,7 +46,7 @@ class AutoCommentDraftTests(unittest.TestCase):
     ):
         scan.return_value = {"items": self.threads, "scanned_count": 3, "max_age_days": 7}
         analyze.side_effect = [
-            {"sentiment": "positive", "confidence": 0.92, "reply_recommendation": "reply",
+            {"sentiment": "positive", "confidence": 0.60, "reply_recommendation": "reply",
              "needs_fact_check": False, "suggested_reply": "Thanks for watching!"},
             {"sentiment": "neutral", "confidence": 0.88, "reply_recommendation": "reply",
              "needs_fact_check": False, "suggested_reply": "Which step should I explain?"},
