@@ -66,7 +66,21 @@ def _deterministic_precheck(
         return False, "Exact live source tags are malformed."
     quote = str(candidate.get("factual_evidence") or "").strip()
     source_fields = [source.get("title") or "", source.get("description") or "", *source_tags]
-    if not quote or not any(isinstance(field, str) and quote in field for field in source_fields):
+    # Accept a model-added field label and balanced outer quotes, but never fuzzy-match.
+    normalized_quote = quote
+    for label in ("title:", "description:", "tag:"):
+        if normalized_quote.lower().startswith(label):
+            normalized_quote = normalized_quote[len(label):].strip()
+            break
+    if (
+        len(normalized_quote) >= 2
+        and normalized_quote[0] == normalized_quote[-1]
+        and normalized_quote[0] in {'"', "'", "`"}
+    ):
+        normalized_quote = normalized_quote[1:-1].strip()
+    if not normalized_quote or not any(
+        isinstance(field, str) and normalized_quote in field for field in source_fields
+    ):
         return False, "The strategist's factual evidence is not an exact quote from one live metadata field."
     title = str(proposed.get("title") or "")
     description = str(proposed.get("description") or "")

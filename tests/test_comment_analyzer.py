@@ -56,6 +56,14 @@ class CommentAnalyzerTests(unittest.TestCase):
         self.assertEqual(result["reply_recommendation"], "verify_first")
         self.assertEqual(result["suggested_reply"], "")
 
+    def test_sixty_percent_confidence_can_propose_a_safe_reply(self):
+        result = _parse_analysis(json.dumps(valid_analysis(
+            confidence=0.60,
+            suggested_reply="Thanks for watching!",
+        )))
+        self.assertEqual(result["reply_recommendation"], "reply")
+        self.assertEqual(result["suggested_reply"], "Thanks for watching!")
+
     def test_empty_ai_reply_gets_safe_category_suggestion(self):
         result = _parse_analysis(json.dumps(valid_analysis(suggested_reply="")))
         self.assertEqual(result["reply_recommendation"], "reply")

@@ -41,7 +41,7 @@ class StrategyActivityPolicySummaryTests(unittest.TestCase):
             "min_confidence_auto_publish": "invalid",
         })
         self.assertEqual(summary["mode"], "shadow")
-        self.assertEqual(summary["threshold"], 0.85)
+        self.assertEqual(summary["threshold"], 0.60)
         self.assertEqual(summary["state"], "Shadow mode")
 
 

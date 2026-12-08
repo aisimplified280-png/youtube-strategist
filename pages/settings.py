@@ -119,10 +119,10 @@ def render_openrouter_model_access_diagnostics(secrets):
 
 
 def render_scheduled_model_benchmark(secrets):
-    """Show coverage and quality results from the fourteen-day synthetic model campaign."""
+    """Show coverage and quality results from the 30-day evening synthetic model campaign."""
     st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
     with st.container(border=True):
-        st.markdown("### 7. Fourteen-Day All Free-Model Task Benchmark")
+        st.markdown("### 7. Thirty-Day Evening All Free-Model Task Benchmark")
         st.caption(
             "A synthetic-only rotation through every registered general-purpose free model across Gemini, Groq and OpenRouter, on every core task. "
             "Models without native JSON mode are tested with the same JSON instruction and validated against the same output contract. "
@@ -141,7 +141,7 @@ def render_scheduled_model_benchmark(secrets):
         campaign = dashboard.get("campaign")
         if not campaign:
             st.info(
-                "No benchmark campaign has been started. After the PR is merged, run the new "
+                "No benchmark campaign has been started. After the PR is merged and the benchmark migration is applied, run the new "
                 "GitHub Actions workflow once with Start campaign enabled."
             )
             return
@@ -163,14 +163,14 @@ def render_scheduled_model_benchmark(secrets):
             f"Ends: {campaign.get('ends_at') or '—'} · Registry: {campaign.get('registry_version') or '—'}"
         )
         metric_cols = st.columns(4)
-        max_sessions = int(campaign.get("max_sessions") or 28)
+        max_sessions = int(campaign.get("max_sessions") or 30)
         metric_cols[0].metric("Sessions started", f"{total_started}/{max_sessions}")
         metric_cols[1].metric("Sessions completed", completed_sessions)
         metric_cols[2].metric("Model evaluations", f"{captured}/{expected or total_started * 15}")
         metric_cols[3].metric("Failed / skipped", f"{failed} / {skipped}")
         st.caption(
             f"Session states: {completed_sessions} completed · {partial_sessions} partial · "
-            f"{failed_sessions} failed. The target is {max_sessions} sessions across fourteen days, with 15 evaluations per session."
+            f"{failed_sessions} failed. The target is {max_sessions} sessions across 30 days, with 15 evaluations per session, scheduled for 19:00 IST each evening."
         )
 
         coverage = dashboard.get("model_coverage") or []

@@ -24,9 +24,9 @@ def _automation_policy_summary(settings: dict) -> dict:
     if mode not in {"paused", "shadow", "autonomous"}:
         mode = "shadow"
     try:
-        threshold = float(source.get("min_confidence_auto_publish", 0.85))
+        threshold = float(source.get("min_confidence_auto_publish", 0.60))
     except (TypeError, ValueError):
-        threshold = 0.85
+        threshold = 0.60
     threshold = max(0.50, min(threshold, 1.00))
     paused = bool(source.get("emergency_pause", False))
     if paused:
@@ -849,7 +849,7 @@ def render_strategy_activity(store, youtube=None):
                     confidence_numeric = float(confidence_value)
                 except (TypeError, ValueError):
                     confidence_numeric = None
-                threshold = float(settings.get("min_confidence_auto_publish", 0.85))
+                threshold = float(settings.get("min_confidence_auto_publish", 0.60))
                 if action.get("diagnosis") == "metadata_quality":
                     st.info("Review-only metadata audit: this proposal is intentionally excluded from autonomous publishing.")
                 elif confidence_numeric is not None and confidence_numeric < threshold:
@@ -1212,9 +1212,9 @@ def render_strategy_activity(store, youtube=None):
 
         min_confidence = st.slider(
             "Minimum confidence for autonomous publishing",
-            min_value=0.70,
+            min_value=0.60,
             max_value=0.95,
-            value=max(0.70, min(float(settings.get("min_confidence_auto_publish", 0.85)), 0.95)),
+            value=max(0.60, min(float(settings.get("min_confidence_auto_publish", 0.60)), 0.95)),
             step=0.01,
             key="strategy_min_confidence_slider",
         )

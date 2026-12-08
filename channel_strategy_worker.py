@@ -294,7 +294,7 @@ def _metadata_candidates(snapshot: dict, strategy_report: dict, limit: int = 3) 
             item.get("diagnosis") == "metadata_quality"
             and item.get("decision") == "review"
             and confidence is not None
-            and 0.65 <= confidence <= 0.84
+            and 0.60 <= confidence <= 0.84
             and valid_fields
             and factual_evidence_is_verbatim
             and bool(source.get("title"))
@@ -727,10 +727,10 @@ def _process_candidate(
         "reason": "Not eligible for independent autonomous review.",
     }
     try:
-        min_confidence = float(settings.get("min_confidence_auto_publish", 0.85))
+        min_confidence = float(settings.get("min_confidence_auto_publish", 0.60))
         strategist_confidence = float(candidate.get("confidence"))
     except (TypeError, ValueError):
-        min_confidence = 0.85
+        min_confidence = 0.60
         strategist_confidence = 0.0
 
     mode = str(
@@ -1285,7 +1285,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 fallback_models=fallback_models,
                 cadence=cadence,
                 learning_feedback=learning_feedback,
-                min_confidence_auto_publish=float(settings.get("min_confidence_auto_publish", 0.85)),
+                min_confidence_auto_publish=float(settings.get("min_confidence_auto_publish", 0.60)),
                 timeout_seconds=int(os.getenv("STRATEGY_LLM_TIMEOUT_SECONDS", "60")),
                 progress_callback=persist_gemini_progress,
                 groq_api_key=groq_api_key,

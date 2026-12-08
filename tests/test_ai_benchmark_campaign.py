@@ -83,8 +83,8 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
                     self.assertGreaterEqual(counts.get(model_id, 0), 2)
                     self.assertGreaterEqual(len(fixtures.get(model_id, set())), 2)
 
-    def test_campaign_is_limited_to_twenty_eight_sessions(self):
-        self.assertEqual(MAX_SESSIONS, 28)
+    def test_campaign_is_limited_to_thirty_daily_sessions(self):
+        self.assertEqual(MAX_SESSIONS, 30)
 
     def test_every_task_has_five_committed_synthetic_fixture_variants(self):
         ids = {case["id"] for case in self.dataset["cases"]}
