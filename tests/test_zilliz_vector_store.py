@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from core.zilliz_vector_store import (
+    COLLECTION_TTL_SECONDS,
     ZillizConfigurationError,
     create_zilliz_client,
     ensure_knowledge_collection,
