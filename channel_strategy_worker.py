@@ -727,10 +727,10 @@ def _process_candidate(
         "reason": "Not eligible for independent autonomous review.",
     }
     try:
-        min_confidence = float(settings.get("min_confidence_auto_publish", 0.85))
+        min_confidence = float(settings.get("min_confidence_auto_publish", 0.60))
         strategist_confidence = float(candidate.get("confidence"))
     except (TypeError, ValueError):
-        min_confidence = 0.85
+        min_confidence = 0.60
         strategist_confidence = 0.0
 
     mode = str(
