@@ -14,6 +14,7 @@ import requests
 
 from discord_notifications import send_discord_message
 
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("discord-owner-attention")
 DEFAULT_APP_URL = "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app/"
 NOTIFIED_KEY = "discord_attention_notified_digest"
@@ -66,19 +67,34 @@ def build_pending_metadata_message(rows: list[dict], app_url: str = DEFAULT_APP_
     }
 
 
+def _draft_age_days(row: dict) -> int | None:
+    raw = str(row.get("created_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return max(0, (datetime.now(timezone.utc) - created.astimezone(timezone.utc)).days)
+
+
 def build_comment_drafts_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
-    lines = [f"{len(rows)} recent comment-reply draft(s) are waiting for manual approval."]
+    lines = [f"{len(rows)} pending comment-reply draft(s) are waiting for manual approval."]
     for row in rows[:5]:
         title = _safe_text(row.get("video_title") or row.get("video_id") or "Video", 70)
         author = _safe_text(row.get("comment_author_display_name") or "Viewer", 50)
         excerpt = _safe_text(row.get("comment_text_snapshot") or "", 145)
-        lines.append(f"• {title} — {author}: {excerpt or 'New comment'}")
+        age_days = _draft_age_days(row)
+        age_note = f" [older draft: {age_days}d; recheck thread]" if age_days is not None and age_days > 7 else ""
+        lines.append(f"• {title} — {author}: {excerpt or 'New comment'}{age_note}")
         link = _format_video_link(row)
         if link:
             lines.append(f"  {link}")
     if len(rows) > 5:
         lines.append(f"• Plus {len(rows) - 5} more reply draft(s).")
-    lines.append("Open Comments Inbox to review/edit. Replies are never published automatically.")
+    lines.append("Open Comments Inbox to review/edit. Recheck older drafts against the current thread before approval. Replies are never published automatically.")
     return {
         "title": "Comment replies need your review",
         "message": "\n".join(lines),
@@ -158,7 +174,6 @@ def _resolve_owner_key(base_url: str, service_key: str) -> str:
 
 def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     now = datetime.now(timezone.utc)
-    seven_days_ago = (now - timedelta(days=7)).isoformat()
     thirty_days_ago = (now - timedelta(days=30)).isoformat()
 
     metadata_pending_rows = _supabase_request(base_url, service_key, "metadata_editor_audits", {
@@ -194,7 +209,6 @@ def _load_attention_rows(base_url: str, service_key: str, owner_key: str) -> tup
     comment_pending_rows = _supabase_request(base_url, service_key, "comment_reply_drafts", {
         "owner_key": f"eq.{owner_key}",
         "status": "eq.pending_review",
-        "created_at": f"gte.{seven_days_ago}",
         "select": "id,owner_key,video_id,video_title,comment_author_display_name,comment_text_snapshot,approval_digest,status,result,error,created_at,updated_at",
         "order": "created_at.asc",
         "limit": "100",
