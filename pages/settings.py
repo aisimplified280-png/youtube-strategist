@@ -141,7 +141,7 @@ def render_scheduled_model_benchmark(secrets):
         campaign = dashboard.get("campaign")
         if not campaign:
             st.info(
-                "No benchmark campaign has been started. After the PR is merged, run the new "
+                "No benchmark campaign has been started. After the PR is merged and the benchmark migration is applied, run the new "
                 "GitHub Actions workflow once with Start campaign enabled."
             )
             return
