@@ -1,4 +1,4 @@
-"""GitHub Actions entry point for the seven-day synthetic model benchmark."""
+"""GitHub Actions entry point for the fourteen-day synthetic model benchmark."""
 
 from __future__ import annotations
 
@@ -31,9 +31,10 @@ def main() -> int:
 
     summary = outcome.get("summary") or {}
     log.info(
-        "Model benchmark session %s/14 status=%s succeeded=%s failed=%s skipped=%s "
+        "Model benchmark session %s/%s status=%s succeeded=%s failed=%s skipped=%s "
         "schema_pass_rate=%s tokens=%s",
         outcome.get("session_number"),
+        outcome.get("max_sessions") or 28,
         outcome.get("status"),
         summary.get("succeeded"),
         summary.get("failed"),
@@ -43,7 +44,7 @@ def main() -> int:
     )
     for item in outcome.get("attempts") or []:
         log.info(
-            "benchmark task=%s provider=%s model=%s status=%s schema_pass=%s latency_ms=%s tokens=%s error_type=%s",
+            "benchmark task=%s provider=%s model=%s status=%s schema_pass=%s latency_ms=%s tokens=%s error_type=%s error=%s",
             item.get("task"),
             item.get("provider"),
             item.get("model_id"),
@@ -52,6 +53,7 @@ def main() -> int:
             item.get("latency_ms"),
             item.get("actual_tokens"),
             item.get("error_type") or "none",
+            str(item.get("error_message") or "none")[:700],
         )
 
     if outcome.get("status") != "completed":
