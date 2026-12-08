@@ -12,6 +12,9 @@ from typing import Any
 DEFAULT_COLLECTION = "youtube_channel_knowledge"
 DEFAULT_VECTOR_DIMENSION = 384
 DEFAULT_TIMEOUT_SECONDS = 10
+# Leave a one-day safety margin inside YouTube's 30-calendar-day refresh/delete
+# window for other authorized, non-statistical data.
+COLLECTION_TTL_SECONDS = 29 * 24 * 60 * 60
 
 
 class ZillizConfigurationError(RuntimeError):
@@ -62,12 +65,13 @@ def ensure_knowledge_collection(
     collection_name: str = DEFAULT_COLLECTION,
     dimension: int = DEFAULT_VECTOR_DIMENSION,
 ) -> dict:
-    """Create the initial collection if absent; never drop or overwrite data."""
+    """Create/validate the collection and enforce automatic metadata expiry."""
     name = str(collection_name or "").strip()
     dims = int(dimension)
     if not name or dims < 1 or dims > 4096:
         raise ValueError("A collection name and vector dimension between 1 and 4096 are required.")
 
+    created = False
     if client.has_collection(collection_name=name):
         description = client.describe_collection(collection_name=name)
         fields = description.get("fields", []) if isinstance(description, dict) else []
@@ -82,38 +86,59 @@ def ensure_knowledge_collection(
                     f"Existing collection '{name}' uses embedding dimension {existing_dim}; "
                     f"requested dimension is {dims}. No changes were made."
                 )
-        return {"collection": name, "created": False, "dimension": dims}
+    else:
+        from pymilvus import DataType
 
-    from pymilvus import DataType
+        schema = client.create_schema(auto_id=False, enable_dynamic_field=True)
+        schema.add_field(
+            field_name="chunk_id", datatype=DataType.VARCHAR,
+            is_primary=True, max_length=128,
+        )
+        schema.add_field(
+            field_name="text", datatype=DataType.VARCHAR, max_length=8192,
+        )
+        schema.add_field(
+            field_name="source_type", datatype=DataType.VARCHAR, max_length=64,
+        )
+        schema.add_field(
+            field_name="source_id", datatype=DataType.VARCHAR, max_length=256,
+        )
+        schema.add_field(
+            field_name="embedding", datatype=DataType.FLOAT_VECTOR, dim=dims,
+        )
+        index_params = client.prepare_index_params()
+        index_params.add_index(
+            field_name="embedding", index_type="AUTOINDEX", metric_type="COSINE"
+        )
+        client.create_collection(
+            collection_name=name,
+            schema=schema,
+            index_params=index_params,
+            consistency_level="Bounded",
+            properties={"collection.ttl.seconds": str(COLLECTION_TTL_SECONDS)},
+        )
+        created = True
 
-    schema = client.create_schema(auto_id=False, enable_dynamic_field=True)
-    schema.add_field(
-        field_name="chunk_id", datatype=DataType.VARCHAR,
-        is_primary=True, max_length=128,
-    )
-    schema.add_field(
-        field_name="text", datatype=DataType.VARCHAR, max_length=8192,
-    )
-    schema.add_field(
-        field_name="source_type", datatype=DataType.VARCHAR, max_length=64,
-    )
-    schema.add_field(
-        field_name="source_id", datatype=DataType.VARCHAR, max_length=256,
-    )
-    schema.add_field(
-        field_name="embedding", datatype=DataType.FLOAT_VECTOR, dim=dims,
-    )
-    index_params = client.prepare_index_params()
-    index_params.add_index(
-        field_name="embedding", index_type="AUTOINDEX", metric_type="COSINE"
-    )
-    client.create_collection(
-        collection_name=name,
-        schema=schema,
-        index_params=index_params,
-        consistency_level="Bounded",
-    )
-    return {"collection": name, "created": True, "dimension": dims}
+    # The collection was originally bootstrapped without TTL. Apply the same
+    # managed-collection expiry setting to it before any new data is written.
+    if not created:
+        try:
+            client.alter_collection_properties(
+                collection_name=name,
+                properties={"collection.ttl.seconds": str(COLLECTION_TTL_SECONDS)},
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "Zilliz did not accept the required 29-day collection TTL. "
+                "Ingestion is blocked to avoid retaining YouTube metadata without automatic expiry."
+            ) from exc
+
+    return {
+        "collection": name,
+        "created": created,
+        "dimension": dims,
+        "ttl_seconds": COLLECTION_TTL_SECONDS,
+    }
 
 
 def check_zilliz_connection(*, collection_name: str = DEFAULT_COLLECTION) -> dict:
@@ -130,6 +155,7 @@ def check_zilliz_connection(*, collection_name: str = DEFAULT_COLLECTION) -> dic
             "collection": collection["collection"],
             "collection_created": collection["created"],
             "collection_count": len(collections or []),
+            "ttl_seconds": collection["ttl_seconds"],
             "latency_ms": round((time.monotonic() - started) * 1000),
         }
     finally:
