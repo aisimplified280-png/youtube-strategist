@@ -1,0 +1,60 @@
+name: Daily safe comment-reply draft generation
+on:
+  # Once daily at 19:15 Asia/Kolkata (13:45 UTC).
+  schedule:
+    - cron: "45 13 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: youtube-strategist-comment-drafts
+  cancel-in-progress: false
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Generate safe review-only drafts
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_STRATEGIST_STATE_SECRET: ${{ secrets.YOUTUBE_STRATEGIST_STATE_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_ENABLED: ${{ secrets.OPENROUTER_ENABLED }}
+          OPENROUTER_ALLOW_PRIVATE_DATA: ${{ secrets.OPENROUTER_ALLOW_PRIVATE_DATA }}
+          AI_PROVIDER: "gemini"
+          AI_ALLOW_MODEL_FALLBACKS: "true"
+          AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"
+          AI_USAGE_BUDGET_ENABLED: "true"
+          AI_USAGE_BUDGET_FAIL_CLOSED: "true"
+          AI_USAGE_BUDGET_TIMEZONE: "Asia/Kolkata"
+          AI_DAILY_BUDGET_GEMINI_REQUESTS: "60"
+          AI_DAILY_BUDGET_GEMINI_TOKENS: "80000"
+          AI_DAILY_BUDGET_GROQ_REQUESTS: "30"
+          AI_DAILY_BUDGET_GROQ_TOKENS: "40000"
+          AI_DAILY_BUDGET_OPENROUTER_REQUESTS: "45"
+          AI_DAILY_BUDGET_OPENROUTER_TOKENS: "1000000"
+          COMMENT_DRAFTS_PER_RUN: "5"
+          COMMENT_DRAFT_SCAN_LIMIT: "300"
+          LOG_LEVEL: "INFO"
+        run: python comment_reply_worker.py
+      - name: Send pending review alerts to Discord
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          STRATEGIST_APP_URL: "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app/"
+          WORKFLOW_CONCLUSION: ${{ job.status }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: python attention_notifications.py
