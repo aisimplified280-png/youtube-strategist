@@ -1,4 +1,4 @@
-"""GitHub Actions entry point for the fourteen-day synthetic model benchmark."""
+"""GitHub Actions entry point for the 30-day evening synthetic model benchmark."""
 
 from __future__ import annotations
 
