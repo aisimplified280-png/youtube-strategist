@@ -203,15 +203,10 @@ def _generate_latest_unanswered_reply_drafts(youtube, store, secrets: dict, *, l
 def _render_pending_replies(youtube, store):
     st.subheader("Pending reply drafts")
     st.caption(
-        "Only unapproved drafts from the last seven days are shown. Publishing uses 50 YouTube "
-        "Data API quota units and every reply still requires your approval."
+        "All pending reply drafts remain visible until resolved. Drafts older than seven days are flagged "
+        "for a fresh human check. Publishing uses 50 YouTube Data API quota units and always requires your approval."
     )
-    created_after = (
-        datetime.now(timezone.utc) - timedelta(days=MAX_PENDING_REPLY_AGE_DAYS)
-    ).isoformat()
-    drafts = store.list_comment_reply_drafts(
-        status="pending_review", limit=20, created_after=created_after
-    )
+    drafts = store.list_comment_reply_drafts(status="pending_review", limit=100)
     if not drafts:
         st.caption("No replies are waiting for your approval.")
         return
@@ -222,6 +217,20 @@ def _render_pending_replies(youtube, store):
                 f"{draft.get('video_title') or 'Video'} · "
                 f"{draft.get('comment_author_display_name') or 'Viewer'}"
             )
+            created_at = str(draft.get("created_at") or "").strip()
+            if created_at:
+                try:
+                    created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    age_days = max(0, (datetime.now(timezone.utc) - created.astimezone(timezone.utc)).days)
+                    if age_days > MAX_PENDING_REPLY_AGE_DAYS:
+                        st.warning(
+                            f"This reply draft is {age_days} days old. Recheck the current YouTube thread "
+                            "and confirm the reply is still appropriate before approving."
+                        )
+                except ValueError:
+                    st.warning("Draft age could not be verified. Recheck the current YouTube thread before approving.")
             st.write(draft.get("comment_text_snapshot") or "")
             st.markdown("**Proposed reply**")
             with st.form(f"comment_pending_reply_form_{draft_id}"):

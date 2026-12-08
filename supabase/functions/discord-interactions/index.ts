@@ -450,7 +450,6 @@ function queueCount(rows: any[]): string {
 
 async function loadOwnerAttentionSnapshot(ownerKey: string): Promise<OwnerAttentionSnapshot> {
   const now = Date.now();
-  const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
   const thirtyDaysAgo = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
   const owner = { owner_key: `eq.${ownerKey}` };
   const [runs, strategyPending, metadataPending, commentPending, strategyIssues, metadataIssues, commentIssues] =
@@ -470,7 +469,7 @@ async function loadOwnerAttentionSnapshot(ownerKey: string): Promise<OwnerAttent
         order: "created_at.asc", limit: "100",
       }).toString()}`),
       supabaseRequest(`comment_reply_drafts?${new URLSearchParams({
-        ...owner, status: "eq.pending_review", created_at: `gte.${sevenDaysAgo}`,
+        ...owner, status: "eq.pending_review",
         select: "id,video_id,video_title,comment_author_display_name,comment_text_snapshot,created_at",
         order: "created_at.asc", limit: "100",
       }).toString()}`),

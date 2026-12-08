@@ -72,7 +72,7 @@ After YouTube approval, the derived-metrics flag can be changed to `true` in the
 
 The owner-only Discord application exposes `/approvals` for proposal-bound metadata approvals, `/status` for read-only run/queue health, and `/attention` for a read-only summary of pending reviews and recent issues.
 
-Daily, weekly and monthly Strategist workflows send review-required, schedule-recommendation, publish, shadow-mode, and worker-failure alerts to a private Discord channel. The five-minute background worker also scans for saved Metadata Editor drafts, recent manual comment-reply drafts, and publishing/verification issues. Notifications are deduplicated against the exact approval digest; editing a proposal can trigger a fresh alert.
+Daily, weekly and monthly Strategist workflows send review-required, schedule-recommendation, publish, shadow-mode, and worker-failure alerts to a private Discord channel. The five-minute background worker also scans for saved Metadata Editor drafts, all pending manual comment-reply drafts, and publishing/verification issues. Notifications are deduplicated against the exact approval digest; editing a proposal can trigger a fresh alert.
 
 Comment replies still require manual approval in Comments Inbox and cannot be published from a Discord button. Playlist Intelligence plans and Retention Intelligence results are currently session-scoped, so they do not yet create durable Discord attention items. Notification delivery errors never change the publishing worker's result.
 
