@@ -1265,7 +1265,7 @@ def _build_compact_strategy_prompt(
     *,
     cadence: str = "daily",
     learning_feedback: str = "",
-    min_confidence_auto_publish: float = 0.85,
+    min_confidence_auto_publish: float = 0.60,
     provider: str = "gemini",
 ) -> str:
     """Fit provider-specific input budgets while retaining the highest-value evidence."""
@@ -1304,7 +1304,7 @@ def _build_groq_fallback_prompt(
     prompt: str,
     snapshot: Dict[str, Any],
     *,
-    min_confidence_auto_publish: float = 0.85,
+    min_confidence_auto_publish: float = 0.60,
     learning_feedback: str = "",
 ) -> str:
     """Build an independent, compact Groq prompt rather than reusing Gemini instructions."""
@@ -1325,7 +1325,7 @@ def generate_strategy_report(
     timeout_seconds: int = 150,
     cadence: str = "daily",
     learning_feedback: str = "",
-    min_confidence_auto_publish: float = 0.85,
+    min_confidence_auto_publish: float = 0.60,
     progress_callback=None,
     groq_api_key: str = "",
     groq_model: str = DEFAULT_GROQ_STRATEGY_MODEL,
@@ -1357,7 +1357,7 @@ def generate_strategy_report(
         try:
             configured_auto_threshold = float(min_confidence_auto_publish)
         except (TypeError, ValueError):
-            configured_auto_threshold = 0.85
+            configured_auto_threshold = 0.60
         configured_auto_threshold = max(0.50, min(configured_auto_threshold, 1.00))
         output_tokens = 2600 if cadence in {"weekly", "monthly"} else 2000
         thinking_level = "MEDIUM" if cadence in {"weekly", "monthly"} else "LOW"
@@ -1882,7 +1882,7 @@ def evaluate_autonomous_policy(
     - When automation_mode is 'paused': all actions hold for review.
     - When automation_mode is 'shadow': records shadow_published without calling YouTube API.
     - When automation_mode is 'autonomous':
-        auto_publish requires decision == 'auto_publish', confidence >= min_confidence_auto_publish (default 0.85),
+        auto_publish requires decision == 'auto_publish', confidence >= min_confidence_auto_publish (default 0.60),
         cooldown satisfied (7-day baseline), and daily/cadence caps respected.
     - Confidence between 0.65 and 0.84 -> pending_review.
     - Confidence < 0.65 -> no_change.
@@ -1949,7 +1949,7 @@ def evaluate_autonomous_policy(
     if decision not in {"auto_publish", "review", "no_change"}:
         return "pending_review", f"Invalid Gemini decision '{decision_raw}'. Fail-closed: held for manual review.", changed
 
-    min_confidence = float(settings.get("min_confidence_auto_publish", 0.85))
+    min_confidence = float(settings.get("min_confidence_auto_publish", 0.60))
     rationale = str(candidate_decision.get("rationale") or candidate_decision.get("reason") or "").strip()
 
     # no_change is never published
