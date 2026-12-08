@@ -222,3 +222,11 @@ python -m unittest discover tests
 ## Licence
 
 MIT. Use it, change it, ship it.
+
+
+## Scheduled free-model benchmark and comment review
+
+- The synthetic benchmark runs one 15-request session each evening at **19:00 Asia/Kolkata** for a 30-day campaign. Each session samples one model per provider for each of five tasks (five calls per configured provider); eligible free models rotate round-robin across sessions. No paid models are included, and benchmark results do not change production model routing.
+- After applying the 30-day benchmark migration, start the new campaign once from GitHub Actions → **Thirty-day evening all-free-model task benchmark** → Run workflow, with `start_campaign=true`. Scheduled runs do not create a campaign automatically.
+- A separate daily job at **19:15 Asia/Kolkata** scans recent unanswered comments and can stage up to five high-confidence, safe positive/neutral reply drafts. Low-confidence, negative, spam/abusive, and fact-check-required comments are not auto-drafted.
+- Comment drafts are stored as `pending_review`, surfaced in Comments Inbox, and sent through the existing Discord attention notification flow. **No comment reply is ever published by this automation**; the owner must review, edit if needed, and explicitly approve each reply in the app.
