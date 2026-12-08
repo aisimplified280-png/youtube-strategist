@@ -28,7 +28,7 @@ class CreatorOverviewTests(unittest.TestCase):
         comment_query = self.store.list_comment_reply_drafts.call_args.kwargs
         self.assertEqual(comment_query["status"], "pending_review")
         self.assertEqual(comment_query["limit"], 6)
-        self.assertIn("created_after", comment_query)
+        self.assertNotIn("created_after", comment_query)
 
     def test_partial_store_failure_does_not_hide_other_queues(self):
         self.store.list_strategy_actions.side_effect = RuntimeError("temporarily unavailable")
