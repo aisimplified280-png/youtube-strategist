@@ -319,7 +319,7 @@ class SupabasePersistentStore:
             # Ensure defaults for newly added fields if existing row lacks them
             row.setdefault("automation_mode", "shadow")
             row.setdefault("emergency_pause", False)
-            row.setdefault("min_confidence_auto_publish", 0.85)
+            row.setdefault("min_confidence_auto_publish", 0.60)
             row.setdefault("max_weekly_publishes", 5)
             row.setdefault("max_monthly_publishes", 10)
             return row
@@ -328,7 +328,7 @@ class SupabasePersistentStore:
             "owner_key": owner,
             "automation_mode": "shadow",
             "emergency_pause": False,
-            "min_confidence_auto_publish": 0.85,
+            "min_confidence_auto_publish": 0.60,
             "auto_minor_enabled": True,
             "max_daily_minor_publishes": 3,
             "max_weekly_publishes": 5,
