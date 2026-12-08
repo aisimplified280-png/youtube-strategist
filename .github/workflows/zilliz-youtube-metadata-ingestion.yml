@@ -1,6 +1,10 @@
 name: Zilliz YouTube metadata ingestion
 
 on:
+  # Refresh current owner-channel metadata weekly, before the collection TTL expires.
+  # 20:30 UTC Sunday = 02:00 Monday Asia/Kolkata.
+  schedule:
+    - cron: "30 20 * * 0"
   workflow_dispatch:
     inputs:
       max_videos:
@@ -45,6 +49,6 @@ jobs:
           ZILLIZ_CLOUD_URI: ${{ secrets.ZILLIZ_CLOUD_URI }}
           ZILLIZ_CLOUD_TOKEN: ${{ secrets.ZILLIZ_CLOUD_TOKEN }}
           FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
-          RAG_MAX_VIDEOS: ${{ inputs.max_videos || 25 }}
+          RAG_MAX_VIDEOS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.max_videos || 25 }}
           LOG_LEVEL: INFO
         run: python scripts/ingest_channel_metadata_to_zilliz.py
