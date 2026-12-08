@@ -1225,7 +1225,7 @@ Rules:
 - fields_to_modify must list only fields actually proposed. Metadata-quality decisions must remain review.
 - Use diagnosis labels only: packaging, metadata_quality, retention, distribution, conversion.
 - The configured autonomous-publish confidence threshold is {threshold:.2f}. Decision values: auto_publish (confidence >= {threshold:.2f}), review, no_change.
-- auto_publish is permitted only for clear evidence-backed packaging issues at confidence >= {threshold:.2f}; review requires confidence >= 0.65 or a specific creator decision; otherwise no_change.
+- auto_publish is permitted only for clear evidence-backed packaging issues at confidence >= {threshold:.2f}; review requires confidence >= 0.60 or a specific creator decision; otherwise no_change.
 - Do not inflate confidence. A separate gatekeeper and owner policy remain authoritative.
 - Return keys: executive_summary, patterns, growth_actions, content_ideas, metadata_candidates. Limit arrays to 5 each; use exact video IDs.
 """
@@ -1265,7 +1265,7 @@ def _build_compact_strategy_prompt(
     *,
     cadence: str = "daily",
     learning_feedback: str = "",
-    min_confidence_auto_publish: float = 0.85,
+    min_confidence_auto_publish: float = 0.60,
     provider: str = "gemini",
 ) -> str:
     """Fit provider-specific input budgets while retaining the highest-value evidence."""
@@ -1304,7 +1304,7 @@ def _build_groq_fallback_prompt(
     prompt: str,
     snapshot: Dict[str, Any],
     *,
-    min_confidence_auto_publish: float = 0.85,
+    min_confidence_auto_publish: float = 0.60,
     learning_feedback: str = "",
 ) -> str:
     """Build an independent, compact Groq prompt rather than reusing Gemini instructions."""
@@ -1325,7 +1325,7 @@ def generate_strategy_report(
     timeout_seconds: int = 150,
     cadence: str = "daily",
     learning_feedback: str = "",
-    min_confidence_auto_publish: float = 0.85,
+    min_confidence_auto_publish: float = 0.60,
     progress_callback=None,
     groq_api_key: str = "",
     groq_model: str = DEFAULT_GROQ_STRATEGY_MODEL,
@@ -1882,10 +1882,10 @@ def evaluate_autonomous_policy(
     - When automation_mode is 'paused': all actions hold for review.
     - When automation_mode is 'shadow': records shadow_published without calling YouTube API.
     - When automation_mode is 'autonomous':
-        auto_publish requires decision == 'auto_publish', confidence >= min_confidence_auto_publish (default 0.85),
+        auto_publish requires decision == 'auto_publish', confidence >= min_confidence_auto_publish (default 0.60),
         cooldown satisfied (7-day baseline), and daily/cadence caps respected.
-    - Confidence between 0.65 and 0.84 -> pending_review.
-    - Confidence < 0.65 -> no_change.
+    - Confidence between 0.60 and the configured auto-publish threshold -> pending_review.
+    - Confidence < 0.60 -> no_change.
     """
     changed = [
         field for field in ("title", "description", "tags")
@@ -1949,7 +1949,7 @@ def evaluate_autonomous_policy(
     if decision not in {"auto_publish", "review", "no_change"}:
         return "pending_review", f"Invalid Gemini decision '{decision_raw}'. Fail-closed: held for manual review.", changed
 
-    min_confidence = float(settings.get("min_confidence_auto_publish", 0.85))
+    min_confidence = float(settings.get("min_confidence_auto_publish", 0.60))
     rationale = str(candidate_decision.get("rationale") or candidate_decision.get("reason") or "").strip()
 
     # no_change is never published
@@ -1957,8 +1957,8 @@ def evaluate_autonomous_policy(
         return "no_change", f"Model decision is 'no_change' (confidence {confidence:.2f}): {rationale}", changed
 
     # Low confidence floor
-    if confidence < 0.65:
-        return "no_change", f"Confidence ({confidence:.2f}) is below 0.65 floor; no change warranted: {rationale}", changed
+    if confidence < 0.60:
+        return "no_change", f"Confidence ({confidence:.2f}) is below 0.60 floor; no change warranted: {rationale}", changed
 
     # review is never published
     if decision == "review":
