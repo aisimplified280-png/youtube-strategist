@@ -19,8 +19,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from googleapiclient.discovery import build
-
 import youtube_analytics_connector as connector
 from core.persistent_store import SupabasePersistentStore
 from core.rag_embeddings import EMBEDDING_MODEL_NAME
@@ -80,7 +78,7 @@ def _list_upload_ids(youtube) -> tuple[list[str], bool]:
         if not page_token:
             return video_ids, True
     # Do not prune any older vector documents when the inventory scan was capped.
-    return video_ids, False
+    return video_ids[:MAX_CATALOGUE_ITEMS], False
 
 
 def _fetch_video_metadata(youtube, video_ids: list[str]) -> list[dict]:
@@ -92,9 +90,10 @@ def _fetch_video_metadata(youtube, video_ids: list[str]) -> list[dict]:
         ).execute()
         for item in response.get("items") or []:
             snippet = item.get("snippet") or {}
-            if item.get("id") != "" and snippet.get("channelId") == connector.CHANNEL_ID:
+            video_id = str(item.get("id") or "")
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) and snippet.get("channelId") == connector.CHANNEL_ID:
                 rows.append({
-                    "video_id": str(item.get("id") or ""),
+                    "video_id": video_id,
                     "title": snippet.get("title") or "",
                     "description": snippet.get("description") or "",
                     "tags": snippet.get("tags") or [],
