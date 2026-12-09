@@ -747,9 +747,9 @@ def format_learning_feedback_for_prompt(
 
     if not eligible_results:
         return (
-            "Empirical Learning from Past Automated Optimizations on this Channel:\\n"
+            "Empirical Learning from Past Automated Optimizations on this Channel:\n"
             "No owner-scoped, currently published strategy actions could be matched "
-            "to the stored evaluation history. Do not infer a strategy winner.\\n"
+            "to the stored evaluation history. Do not infer a strategy winner.\n"
         )
 
     outcome_counts = {
@@ -791,8 +791,8 @@ def format_learning_feedback_for_prompt(
         )
         summary.append(
             "- Inconclusive means insufficient or conflicting evidence, not success "
-            "and not failure. Do not generalize from these edits or raise confidence "
-            "because an inconclusive result exists."
+            "and not failure. It is not proof of causation. Do not generalize from "
+            "these edits or raise confidence because an inconclusive result exists."
         )
 
     if outcome_counts["no_change"]:
@@ -865,17 +865,17 @@ def format_learning_feedback_for_prompt(
             break
 
     return (
-        "Empirical Learning from Past Automated Optimizations on this Channel:\\n"
-        "Channel Strategy empirical evaluation guardrails:\\n"
-        + "\\n".join(summary)
+        "Empirical Learning from Past Automated Optimizations on this Channel:\n"
+        "Channel Strategy empirical evaluation guardrails:\n"
+        + "\n".join(summary)
         + (
-            "\\nStrategy-family outcome rollups (grouped by diagnosis and exact changed fields):\\n"
-            + "\\n".join(family_lines)
+            "\nStrategy-family outcome rollups (grouped by diagnosis and exact changed fields):\n"
+            + "\n".join(family_lines)
             if family_lines else ""
         )
-        + ("\\nConclusive action-level examples:\\n" + "\\n".join(examples) if examples else "")
-        + "\\nOnly sample-qualified, action-level outcomes may guide future proposals. "
-        "Do not treat repeated windows as independent evidence, and do not claim causation.\\n"
+        + ("\nConclusive action-level examples:\n" + "\n".join(examples) if examples else "")
+        + "\nOnly sample-qualified, action-level outcomes may guide future proposals. "
+        "Do not treat repeated windows as independent evidence, and do not claim causation.\n"
     )
 
 
