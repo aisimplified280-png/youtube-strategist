@@ -29,7 +29,9 @@ class GrowthEvidenceCoverageTests(unittest.TestCase):
         self.assertEqual(result["no_rows"], 2)
         self.assertEqual(result["unavailable"], 2)
         self.assertEqual(result["shortlisted_video_count"], 1)
-        self.assertNotIn("rows", str(result))
+        summary_text = str(result)
+        self.assertNotIn("viewerPercentage", summary_text)
+        self.assertNotIn("'views':", summary_text)
         self.assertEqual(result["reports"][-1]["video_id"], "abcdefghijk")
 
     def test_limits_video_coverage_to_three_and_ignores_unknown_shapes(self):
