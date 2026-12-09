@@ -392,19 +392,63 @@ def _resolve_video(youtube, reference):
     return matches[0]
 
 
-def _query_analytics(analytics, start_date, end_date, metrics, *, video_id=None,
-                     video_ids=None, dimensions=None, max_results=200):
+def _query_analytics(
+    analytics,
+    start_date,
+    end_date,
+    metrics,
+    *,
+    video_id=None,
+    video_ids=None,
+    dimensions=None,
+    max_results=200,
+    traffic_source_type=None,
+    sort=None,
+):
+    """Run a validated Analytics report query, including bounded traffic detail."""
+    if video_id and video_ids:
+        raise ValueError("Use either video_id or video_ids, not both.")
+    try:
+        result_limit = int(max_results)
+    except (TypeError, ValueError):
+        raise ValueError("max_results must be a positive integer.")
+    if result_limit < 1:
+        raise ValueError("max_results must be a positive integer.")
+
+    if traffic_source_type is not None:
+        if dimensions != "insightTrafficSourceDetail":
+            raise ValueError(
+                "traffic_source_type is only supported with insightTrafficSourceDetail."
+            )
+        if traffic_source_type != "YT_SEARCH":
+            raise ValueError("Only YT_SEARCH traffic-source details are supported.")
+    if dimensions == "insightTrafficSourceDetail":
+        if traffic_source_type is None:
+            raise ValueError(
+                "traffic_source_type is required for insightTrafficSourceDetail."
+            )
+        if result_limit > 25:
+            raise ValueError(
+                "insightTrafficSourceDetail max_results cannot exceed 25."
+            )
+        if sort not in {"-views", "-estimatedMinutesWatched"}:
+            raise ValueError(
+                "insightTrafficSourceDetail requires sort=-views or "
+                "sort=-estimatedMinutesWatched."
+            )
+    elif sort is not None:
+        raise ValueError("sort is only supported by insightTrafficSourceDetail in this helper.")
+
     params = {
         "ids": "channel==MINE",
         "startDate": start_date,
         "endDate": end_date,
         "metrics": metrics,
-        "maxResults": max_results,
+        "maxResults": result_limit,
     }
-    if video_id and video_ids:
-        raise ValueError("Use either video_id or video_ids, not both.")
+    filters = []
     if video_id:
-        params["filters"] = f"video=={video_id}"
+        filters.append(f"video=={video_id}")
     elif video_ids:
         clean_ids = list(dict.fromkeys(
             value for value in video_ids
@@ -412,9 +456,15 @@ def _query_analytics(analytics, start_date, end_date, metrics, *, video_id=None,
         ))
         if not clean_ids or len(clean_ids) > 500:
             raise ValueError("video_ids must contain between 1 and 500 valid YouTube video IDs.")
-        params["filters"] = f"video=={','.join(clean_ids)}"
+        filters.append(f"video=={','.join(clean_ids)}")
+    if traffic_source_type:
+        filters.append(f"insightTrafficSourceType=={traffic_source_type}")
+    if filters:
+        params["filters"] = ";".join(filters)
     if dimensions:
         params["dimensions"] = dimensions
+    if sort:
+        params["sort"] = sort
     response = analytics.reports().query(**params).execute()
     headers = [column["name"] for column in response.get("columnHeaders", [])]
     rows = [
