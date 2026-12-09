@@ -589,6 +589,11 @@ def _directional_action_families(
     """Return only families with enough independent outcomes for a directional hint."""
     directional = set()
     for family, counts in family_stats.items():
+        diagnosis, _action_type, fields = family
+        # Without a known diagnosis and actual changed fields, the examples
+        # cannot be considered members of a comparable strategy family.
+        if diagnosis == "unknown" or not fields:
+            continue
         conclusive = counts["improved"] + counts["declined"] + counts["no_change"]
         if counts["actions"] < minimum_actions or conclusive < minimum_conclusive:
             continue
@@ -701,7 +706,10 @@ def format_learning_feedback_for_prompt(
     missing_ids = [
         str(item.get("action_id"))
         for item in action_results
-        if str(item.get("action_id") or "") not in actions_by_id
+        if (
+            str(item.get("action_id") or "") not in actions_by_id
+            and item.get("action_outcome") in {"improved", "declined"}
+        )
     ]
     if len(missing_ids) <= 10:
         for action_id in missing_ids:
@@ -718,6 +726,20 @@ def format_learning_feedback_for_prompt(
         action = actions_by_id.get(str(result.get("action_id") or ""))
         if not action:
             unmapped_actions += 1
+            # Without the action's diagnosis/metadata diff, a positive or
+            # negative label cannot be assigned to a strategy family. Retain
+            # existing inconclusive evidence in the channel count only.
+            if result.get("action_outcome") in {"improved", "declined", "no_change"}:
+                result["action_outcome"] = "inconclusive"
+                result["action_diagnostics"] = {
+                    "reason_code": "missing_action_metadata",
+                    "reason": (
+                        "The action metadata needed to identify its strategy family "
+                        "was unavailable; this result is excluded from directional learning."
+                    ),
+                    "eligible_signals": [],
+                }
+            eligible_results.append(result)
             continue
         if not _is_learning_eligible_action(action):
             continue
