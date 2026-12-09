@@ -832,7 +832,8 @@ def _process_candidate(
             "confidence": candidate.get("confidence"),
             "diagnosis": candidate.get("diagnosis"),
             "reason": policy_reason,
-            "evidence": {"reasons": candidate.get("reasons") or [], "changed_fields": changed_fields},
+            "evidence": {"reasons": candidate.get("reasons") or [],
+                "creator_content_type": candidate.get("trusted_creator_content_type") or "UNSPECIFIED", "changed_fields": changed_fields},
             "before_metadata": before_full,
             "proposed_metadata": proposed_full,
             "error": policy_reason[:1500],
@@ -860,6 +861,7 @@ def _process_candidate(
             "reason": policy_reason,
             "evidence": {
                 "reasons": candidate.get("reasons") or [],
+                "creator_content_type": candidate.get("trusted_creator_content_type") or "UNSPECIFIED",
                 "views": candidate.get("views"),
                 "impressions": candidate.get("impressions"),
                 "ctr_percent": candidate.get("ctr_percent"),
@@ -898,6 +900,7 @@ def _process_candidate(
             "reason": policy_reason,
             "evidence": {
                 "reasons": candidate.get("reasons") or [],
+                "creator_content_type": candidate.get("trusted_creator_content_type") or "UNSPECIFIED",
                 "views": candidate.get("views"),
                 "impressions": candidate.get("impressions"),
                 "ctr_percent": candidate.get("ctr_percent"),
@@ -934,6 +937,7 @@ def _process_candidate(
         "reason": policy_reason,
         "evidence": {
             "reasons": candidate.get("reasons") or [],
+                "creator_content_type": candidate.get("trusted_creator_content_type") or "UNSPECIFIED",
             "views": candidate.get("views"),
             "impressions": candidate.get("impressions"),
             "ctr_percent": candidate.get("ctr_percent"),
@@ -1361,7 +1365,20 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                     }
                     for candidate in candidates
                 ]
+            # Persist the format only from the deterministic Analytics snapshot.
+            # Model-returned labels are not trusted for cross-format learning.
+            trusted_content_types = {
+                str(video.get("video_id") or ""): str(
+                    video.get("creator_content_type") or "UNSPECIFIED"
+                ).strip().upper()
+                for video in (snapshot.get("video_rows") or [])
+                if isinstance(video, dict) and video.get("video_id")
+            }
             for index, candidate in enumerate(candidates):
+                candidate = dict(candidate)
+                candidate["trusted_creator_content_type"] = trusted_content_types.get(
+                    str(candidate.get("video_id") or ""), "UNSPECIFIED"
+                )
                 row = rows[index] if index < len(rows) else {
                     "video_id": candidate["video_id"],
                     "status": "failed",

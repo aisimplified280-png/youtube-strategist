@@ -1307,11 +1307,35 @@ def render_strategy_activity(store, youtube=None):
                 })
             st.dataframe(action_rows, use_container_width=True, hide_index=True)
 
+        if summary["formats"]:
+            st.markdown("#### Outcomes by confirmed video format")
+            format_labels = {
+                "SHORTS": "Shorts",
+                "VIDEO_ON_DEMAND": "Long-form",
+                "LIVE_STREAM": "Live stream",
+                "STORY": "Story",
+                "UNCONFIRMED": "Unconfirmed",
+            }
+            format_rows = [
+                {
+                    "Format": format_labels.get(item["creator_content_type"], item["creator_content_type"]),
+                    "Distinct actions": item["actions"],
+                    "Improved": item["improved"],
+                    "Declined": item["declined"],
+                    "Stable": item["no_change"],
+                    "Inconclusive": item["inconclusive"],
+                    "Learning signal": _pretty_status(item["learning_signal"]),
+                }
+                for item in summary["formats"]
+            ]
+            st.dataframe(format_rows, use_container_width=True, hide_index=True)
+
         if summary["families"]:
-            st.markdown("#### Results by strategy family")
+            st.markdown("#### Learning signals by format and strategy family")
             family_rows = []
             for item in summary["families"]:
                 family_rows.append({
+                    "Format": format_labels.get(item["creator_content_type"], item["creator_content_type"]),
                     "Diagnosis": item["diagnosis"].replace("_", " ").title(),
                     "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
                     "Distinct actions": item["actions"],
@@ -1319,11 +1343,15 @@ def render_strategy_activity(store, youtube=None):
                     "Declined": item["declined"],
                     "No change": item["no_change"],
                     "Inconclusive": item["inconclusive"],
+                    "Learning signal": _pretty_status(item["learning_signal"]),
                 })
             st.dataframe(family_rows, use_container_width=True, hide_index=True)
             st.caption(
-                "Family counts are descriptive until the learning loop's minimum independent-action "
-                "and conclusive-outcome thresholds are met. They do not prove causation."
+                "Format cohorts are kept separate using YouTube Analytics creatorContentType. "
+                "A directional signal requires at least 5 distinct published actions, at least "
+                "3 conclusive outcomes, and a 75% outcome share. Older actions without a trusted "
+                "format remain Unconfirmed and are never guessed from duration. These patterns "
+                "are learning hints, not proof that a metadata change caused the result."
             )
 
     elif active_section == "Settings":
