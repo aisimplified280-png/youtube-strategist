@@ -79,6 +79,23 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
         self.assertIn("growth_area", instructions)
         self.assertIn("The system assigns final priority from evidence", instructions)
         self.assertIn("Do not calculate custom ratios, cohorts, or scores from these new reports", instructions)
+        self.assertIn("cite the exact report name", instructions)
+        self.assertIn("Separate the observed report fact", instructions)
+        self.assertIn("no_rows means no report rows were returned (not zero)", instructions)
+        self.assertIn("Existing validated metrics remain the only priority source", instructions)
+        self.assertIn("never expands eligible video IDs", instructions)
+
+    def test_growth_evidence_contract_is_shared_with_groq(self):
+        instructions = _strategy_prompt_instructions(
+            cadence="daily",
+            min_confidence_auto_publish=0.60,
+            learning_feedback="",
+            provider="groq",
+            include_growth_evidence=True,
+        )
+        self.assertIn("cite the exact report name", instructions)
+        self.assertIn("unavailable means no conclusion can be drawn", instructions)
+        self.assertIn("Do not calculate custom ratios, cohorts, or scores", instructions)
 
 
 if __name__ == "__main__":
