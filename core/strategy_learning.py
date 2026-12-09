@@ -71,45 +71,170 @@ def compute_metric_deltas(
     return deltas
 
 
+def _sample_meets(value: Any, minimum: float) -> bool:
+    return _number(value) and value >= minimum
+
+
+def classify_evaluation_with_diagnostics(
+    baseline: Dict[str, Any],
+    post: Dict[str, Any],
+    deltas: Dict[str, Any],
+) -> Tuple[str, Dict[str, Any]]:
+    """Classify an action only when its comparison has a defensible sample.
+
+    Reach/CTR requires at least 50 impressions in both matched windows.
+    View growth requires at least 10 views in both windows. Retention may be
+    evaluated independently only with at least 20 views in both windows.
+    Missing values are never treated as zero.
+    """
+    base_imp = baseline.get("impressions")
+    post_imp = post.get("impressions")
+    base_views = baseline.get("views")
+    post_views = post.get("views")
+
+    ctr_delta = deltas.get("ctr_delta_absolute")
+    views_growth = deltas.get("views_growth_percent")
+    avp_delta = deltas.get("avp_delta_absolute")
+
+    ctr_eligible = (
+        _sample_meets(base_imp, 50)
+        and _sample_meets(post_imp, 50)
+        and _number(ctr_delta)
+    )
+    views_eligible = (
+        _sample_meets(base_views, 10)
+        and _sample_meets(post_views, 10)
+        and _number(views_growth)
+    )
+    retention_eligible = (
+        _sample_meets(base_views, 20)
+        and _sample_meets(post_views, 20)
+        and _number(avp_delta)
+    )
+
+    positive_signals: List[str] = []
+    negative_signals: List[str] = []
+    eligible_signals: List[str] = []
+
+    if ctr_eligible:
+        eligible_signals.append("ctr")
+        if ctr_delta >= 0.3:
+            positive_signals.append("ctr")
+        elif ctr_delta <= -0.5:
+            negative_signals.append("ctr")
+
+    if views_eligible:
+        eligible_signals.append("views")
+        if views_growth >= 15.0:
+            positive_signals.append("views")
+        elif views_growth <= -20.0:
+            negative_signals.append("views")
+
+    if retention_eligible:
+        eligible_signals.append("retention")
+        if avp_delta >= 5.0:
+            positive_signals.append("retention")
+        elif avp_delta <= -5.0:
+            negative_signals.append("retention")
+
+    if positive_signals and negative_signals:
+        outcome = "inconclusive"
+        reason_code = "mixed_performance_signals"
+        reason = (
+            "Eligible metrics conflict: positive signal(s) "
+            + ", ".join(positive_signals)
+            + " and negative signal(s) "
+            + ", ".join(negative_signals)
+            + ". The result is not attributed as a success or failure."
+        )
+    elif negative_signals:
+        outcome = "declined"
+        reason_code = "performance_declined"
+        reason = "Sufficiently sampled metric(s) declined: " + ", ".join(negative_signals) + "."
+    elif positive_signals:
+        outcome = "improved"
+        reason_code = "performance_improved"
+        reason = "Sufficiently sampled metric(s) improved: " + ", ".join(positive_signals) + "."
+    elif eligible_signals:
+        outcome = "no_change"
+        reason_code = "stable_with_sufficient_sample"
+        reason = (
+            "At least one metric met its minimum sample requirement, and no measured "
+            "signal crossed the improvement or decline threshold."
+        )
+    else:
+        outcome = "inconclusive"
+        reach_values_present = _number(base_imp) and _number(post_imp)
+        view_values_present = _number(base_views) and _number(post_views)
+        reach_insufficient = not (
+            _sample_meets(base_imp, 50) and _sample_meets(post_imp, 50)
+        )
+        views_insufficient = not (
+            _sample_meets(base_views, 10) and _sample_meets(post_views, 10)
+        )
+
+        if reach_insufficient and views_insufficient:
+            reason_code = "insufficient_reach_and_view_sample"
+            reason = (
+                "Neither comparison met its minimum sample: CTR needs at least 50 "
+                "impressions in both windows; view growth needs at least 10 views "
+                "in both windows."
+            )
+        elif reach_insufficient:
+            reason_code = (
+                "missing_impression_comparison"
+                if not reach_values_present
+                else "insufficient_impression_sample"
+            )
+            reason = (
+                "CTR could not be judged because both windows need at least 50 "
+                "reported impressions."
+            )
+        elif views_insufficient:
+            reason_code = (
+                "missing_view_comparison"
+                if not view_values_present
+                else "insufficient_view_sample"
+            )
+            reason = (
+                "View growth could not be judged because both windows need at least "
+                "10 reported views."
+            )
+        else:
+            reason_code = "insufficient_comparable_metrics"
+            reason = (
+                "The available metrics did not produce a sufficiently sampled "
+                "comparison for CTR, views, or retention."
+            )
+
+    diagnostics = {
+        "reason_code": reason_code,
+        "reason": reason,
+        "eligible_signals": eligible_signals,
+        "positive_signals": positive_signals,
+        "negative_signals": negative_signals,
+        "thresholds": {
+            "impressions_per_window_for_ctr": 50,
+            "views_per_window_for_view_growth": 10,
+            "views_per_window_for_retention": 20,
+            "ctr_improved_delta_points": 0.3,
+            "ctr_declined_delta_points": -0.5,
+            "views_improved_growth_percent": 15.0,
+            "views_declined_growth_percent": -20.0,
+            "retention_improved_delta_points": 5.0,
+            "retention_declined_delta_points": -5.0,
+        },
+    }
+    return outcome, diagnostics
+
+
 def classify_evaluation_outcome(
     baseline: Dict[str, Any],
     post: Dict[str, Any],
     deltas: Dict[str, Any],
 ) -> str:
-    """Classify optimization outcome into: improved, no_change, declined, or inconclusive.
-
-    - improved: CTR delta >= +0.3% absolute OR views growth >= +15% with non-negative CTR delta.
-    - declined: CTR delta <= -0.5% absolute OR views growth <= -20%.
-    - inconclusive: impressions < 50 in post window or metric data unavailable.
-    - no_change: metrics remain within normal variance band.
-    """
-    post_imp = post.get("impressions")
-    if not _number(post_imp) or post_imp < 50:
-        # Without at least 50 post-impressions, sample size is insufficient to judge
-        if not _number(post.get("views")) or post.get("views", 0) < 10:
-            return "inconclusive"
-
-    ctr_delta = deltas.get("ctr_delta_absolute")
-    views_growth = deltas.get("views_growth_percent")
-
-    # If CTR improved significantly
-    if _number(ctr_delta) and ctr_delta >= 0.3:
-        return "improved"
-
-    # If views grew significantly without CTR dropping significantly
-    if _number(views_growth) and views_growth >= 15.0:
-        if ctr_delta is None or ctr_delta >= -0.2:
-            return "improved"
-
-    # If CTR suffered
-    if _number(ctr_delta) and ctr_delta <= -0.5:
-        return "declined"
-
-    # If views dropped significantly
-    if _number(views_growth) and views_growth <= -20.0:
-        return "declined"
-
-    return "no_change"
+    """Compatibility wrapper returning only the classified outcome."""
+    return classify_evaluation_with_diagnostics(baseline, post, deltas)[0]
 
 
 def evaluate_action_performance(
@@ -203,7 +328,12 @@ def evaluate_action_performance(
     }
 
     deltas = compute_metric_deltas(baseline_data, post_data)
-    outcome = classify_evaluation_outcome(baseline_data, post_data, deltas)
+    outcome, diagnostics = classify_evaluation_with_diagnostics(
+        baseline_data, post_data, deltas
+    )
+    # Reason codes live in the existing JSON evaluation payload; no table,
+    # schema, or additional YouTube Analytics fields are required.
+    deltas["evaluation_diagnostics"] = diagnostics
 
     return {
         "action_id": action.get("id"),
@@ -257,62 +387,142 @@ def record_channel_evaluations(
     return recorded
 
 
+def _classify_stored_evaluation(
+    evaluation: Dict[str, Any],
+) -> Tuple[str, Dict[str, Any]]:
+    """Re-score stored evidence using current minimum-sample guardrails."""
+    baseline = evaluation.get("baseline_metrics") or {}
+    post = evaluation.get("post_metrics") or {}
+    stored_deltas = evaluation.get("metric_deltas") or {}
+    numeric_deltas = {
+        key: value for key, value in stored_deltas.items()
+        if key != "evaluation_diagnostics"
+    }
+
+    if baseline or post:
+        return classify_evaluation_with_diagnostics(baseline, post, numeric_deltas)
+
+    # Older records without metric payloads retain their stored outcome, but
+    # are never promoted into a success/failure example without supporting data.
+    diagnostics = stored_deltas.get("evaluation_diagnostics") or {
+        "reason_code": "missing_stored_metrics",
+        "reason": "The stored evaluation does not contain comparable metric values.",
+        "eligible_signals": [],
+    }
+    stored_outcome = evaluation.get("outcome")
+    if stored_outcome not in {"improved", "declined", "no_change", "inconclusive"}:
+        stored_outcome = "inconclusive"
+    return stored_outcome, diagnostics
+
+
 def format_learning_feedback_for_prompt(
     store,
     owner_key: str,
     limit: int = 6,
 ) -> str:
-    """Format past optimization results as structured learning guidance for Gemini."""
+    """Format evidence-calibrated outcomes and sample limitations for Gemini."""
     try:
-        evals = store.list_action_evaluations(limit=limit * 2)
+        # Review the owner's bounded history so the summary is not dominated by
+        # a handful of the newest records. The store enforces owner scoping and
+        # caps this request at 100 rows.
+        evals = store.list_action_evaluations(limit=100)
     except Exception:
         return ""
 
     if not evals:
         return ""
 
-    lines = []
-    actions_cache = {}
-    for ev in evals:
-        outcome = ev.get("outcome")
+    classified = []
+    outcome_counts = {
+        "improved": 0,
+        "declined": 0,
+        "no_change": 0,
+        "inconclusive": 0,
+    }
+    reason_counts: Dict[str, int] = {}
+
+    for evaluation in evals:
+        outcome, diagnostics = _classify_stored_evaluation(evaluation)
+        outcome_counts[outcome] += 1
+        if outcome == "inconclusive":
+            reason_code = str(diagnostics.get("reason_code") or "unspecified")
+            reason_counts[reason_code] = reason_counts.get(reason_code, 0) + 1
+        classified.append((evaluation, outcome, diagnostics))
+
+    summary = [
+        "Evaluation coverage from stored channel optimization tests:",
+        (
+            f"- Reviewed {len(evals)} test window(s): "
+            f"{outcome_counts['improved']} improved, "
+            f"{outcome_counts['declined']} declined, "
+            f"{outcome_counts['no_change']} stable, "
+            f"{outcome_counts['inconclusive']} inconclusive."
+        ),
+    ]
+
+    if reason_counts:
+        leading_reason = max(reason_counts.items(), key=lambda item: item[1])
+        summary.append(
+            f"- Most common inconclusive reason: {leading_reason[0]} "
+            f"({leading_reason[1]} test window(s))."
+        )
+        summary.append(
+            "- Inconclusive means insufficient or conflicting evidence, not success "
+            "and not failure. Do not generalize from these tests or raise confidence "
+            "because an inconclusive test exists."
+        )
+
+    if outcome_counts["no_change"]:
+        summary.append(
+            "- Stable results are neutral evidence; do not present them as a growth win."
+        )
+
+    examples = []
+    actions_cache: Dict[str, Dict[str, Any]] = {}
+    for evaluation, outcome, diagnostics in classified:
         if outcome not in {"improved", "declined"}:
             continue
-        action_id = ev.get("action_id")
+
+        action_id = evaluation.get("action_id")
         action = actions_cache.get(action_id)
-        if not action:
+        if action is None:
             try:
                 action = store.get_strategy_action(action_id) or {}
-                actions_cache[action_id] = action
             except Exception:
                 action = {}
+            actions_cache[action_id] = action
 
-        title = action.get("video_title") or f"Video {ev.get('video_id')}"
-        days = ev.get("observation_days")
-        deltas = ev.get("metric_deltas") or {}
-        ctr_d = deltas.get("ctr_delta_absolute")
-        ctr_str = f"{ctr_d:+.2f}% CTR" if _number(ctr_d) else ""
-        views_g = deltas.get("views_growth_percent")
-        views_str = f"{views_g:+.1f}% views" if _number(views_g) else ""
-        delta_summary = ", ".join(filter(None, [ctr_str, views_str])) or outcome
+        title = action.get("video_title") or "an earlier video"
+        days = evaluation.get("observation_days")
+        deltas = evaluation.get("metric_deltas") or {}
+        ctr_delta = deltas.get("ctr_delta_absolute")
+        views_growth = deltas.get("views_growth_percent")
+        delta_summary = ", ".join(filter(None, [
+            f"{ctr_delta:+.2f} percentage points CTR" if _number(ctr_delta) else "",
+            f"{views_growth:+.1f}% views" if _number(views_growth) else "",
+        ])) or outcome
+        tested_title = (action.get("proposed_metadata") or {}).get("title") or "(not recorded)"
+        reason_code = diagnostics.get("reason_code") or "classified_with_sample_guardrails"
 
-        proposed = action.get("proposed_metadata") or {}
-        prop_title = proposed.get("title") or ""
-
-        lines.append(
-            f"- Video '{title}' ({days}-day post test: {outcome.upper()} [{delta_summary}]): "
-            f"Tested title: '{prop_title}'. Learn from this outcome: "
-            + ("replicate this clarity and packaging formula." if outcome == "improved" else "avoid this phrasing style or misleading framing.")
+        examples.append(
+            f"- Video '{title}' ({days}-day test: {outcome.upper()}; "
+            f"{delta_summary}; reason: {reason_code}). Tested title: "
+            f"'{tested_title}'. "
+            + (
+                "Use this as a channel-specific positive example only where the current evidence is comparable."
+                if outcome == "improved"
+                else "Avoid repeating the tested approach without a materially different, evidence-based rationale."
+            )
         )
-        if len(lines) >= limit:
+        if len(examples) >= max(1, min(int(limit), 10)):
             break
 
-    if not lines:
-        return ""
-
     return (
-        "Empirical Learning from Past Automated Optimizations on this Channel:\n"
-        + "\n".join(lines)
-        + "\nUse these real channel outcomes as evidence to calibrate your current proposal angles and confidence.\n"
+        "Channel Strategy empirical evaluation guardrails:\n"
+        + "\n".join(summary)
+        + ("\nConclusive examples:\n" + "\n".join(examples) if examples else "")
+        + "\nOnly improved/declined outcomes with adequate samples may guide future proposals. "
+        "Use inconclusive and stable results as limits on confidence, not proof of causation.\n"
     )
 
 
