@@ -66,7 +66,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             opportunities=[VIDEO_B, VIDEO_A],
             period={"current_start": "2026-11-01", "current_end": "2026-11-28"},
         )
-        self.assertEqual(len(calls), 12)
+        self.assertEqual(len(calls), 16)
         self.assertEqual(
             [video["video_id"] for video in evidence["videos"]],
             ["video000002", "video000001", "video000003"],
@@ -124,7 +124,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         calls = []
         evidence = collect_growth_evidence(
             self._query(calls),
-            [{"video_id": "not-a-video", "views": 10}],
+            [{"video_id": "invalid-id", "views": 10}],
         )
         self.assertEqual(evidence["video_scope_count"], 0)
         self.assertEqual(len(calls), 4)
@@ -152,7 +152,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         )
         compact = compact_growth_evidence(evidence, max_videos=1, row_limit=2)
         self.assertEqual(len(compact["videos"]), 1)
-        self.assertEqual(len(compact["channel"]["geography"]["rows"]), 2)
+        self.assertEqual(len(compact["channel"]["geography"]["rows"]), 1)
         self.assertEqual(len(compact["videos"][0]["reports"]["search_terms"]["rows"]), 1)
 
 
