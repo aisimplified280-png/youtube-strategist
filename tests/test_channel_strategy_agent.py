@@ -167,6 +167,53 @@ class ChannelStrategyClassificationTests(unittest.TestCase):
         current = {"title": "AI tools", "description": "Learn Gemini", "tags": ["AI"]}
         self.assertEqual(classify_metadata_change(current, current)[0], "none")
 
+class GrowthEvidencePromptTests(unittest.TestCase):
+    def test_growth_evidence_is_included_in_compact_strategy_package(self):
+        snapshot = {
+            "growth_evidence": {
+                "status": "available",
+                "period": {"current_start": "2026-11-01", "current_end": "2026-11-28"},
+                "video_scope_count": 1,
+                "videos": [{
+                    "video_id": "video000001",
+                    "title": "AI tools tutorial",
+                    "creator_content_type": "VIDEO_ON_DEMAND",
+                    "reports": {
+                        "search_terms": {
+                            "status": "available",
+                            "rows": [{"insightTrafficSourceDetail": "gemini ai tools", "views": 12}],
+                            "note": "Some search terms may be suppressed.",
+                        },
+                    },
+                }],
+                "channel": {},
+            },
+        }
+        compact = strategy_agent._build_compact_strategy_evidence(
+            snapshot,
+            opportunity_count=2,
+            unscored_count=0,
+            description_chars=80,
+            trend_count=0,
+        )
+        self.assertEqual(compact["growth_evidence"]["video_scope_count"], 1)
+        self.assertEqual(
+            compact["growth_evidence"]["videos"][0]["reports"]["search_terms"]["rows"][0]["insightTrafficSourceDetail"],
+            "gemini ai tools",
+        )
+
+    def test_growth_evidence_cannot_authorize_metadata_or_custom_scoring(self):
+        instructions = strategy_agent._strategy_prompt_instructions(
+            cadence="daily",
+            min_confidence_auto_publish=0.60,
+            learning_feedback="",
+            provider="gemini",
+            include_growth_evidence=True,
+        )
+        self.assertIn("never expands eligible video IDs", instructions)
+        self.assertIn("Do not calculate custom ratios, cohorts, or scores", instructions)
+
+
 class GeminiStructuredResponseTests(unittest.TestCase):
     def test_extracts_visible_json_text_and_skips_thought_parts(self):
         payload = {

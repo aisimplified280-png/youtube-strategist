@@ -721,5 +721,86 @@ class MetadataConnectorTests(unittest.TestCase):
             })
 
 
+class AnalyticsQueryParameterTests(unittest.TestCase):
+    class Reports:
+        def __init__(self):
+            self.calls = []
+
+        def query(self, **kwargs):
+            self.calls.append(kwargs)
+            return FakeRequest(lambda: {
+                "columnHeaders": [{"name": "views"}],
+                "rows": [[12]],
+            })
+
+    class Analytics:
+        def __init__(self):
+            self._reports = AnalyticsQueryParameterTests.Reports()
+
+        def reports(self):
+            return self._reports
+
+    def test_search_detail_combines_video_and_source_filters_with_required_sort(self):
+        analytics = self.Analytics()
+        rows = connector._query_analytics(
+            analytics,
+            "2026-11-01",
+            "2026-11-28",
+            "views,estimatedMinutesWatched",
+            video_id="video000001",
+            dimensions="insightTrafficSourceDetail",
+            traffic_source_type="YT_SEARCH",
+            max_results=25,
+            sort="-views",
+        )
+        self.assertEqual(rows, [{"views": 12}])
+        params = analytics._reports.calls[0]
+        self.assertEqual(
+            params["filters"],
+            "video==video000001;insightTrafficSourceType==YT_SEARCH",
+        )
+        self.assertEqual(params["dimensions"], "insightTrafficSourceDetail")
+        self.assertEqual(params["maxResults"], 25)
+        self.assertEqual(params["sort"], "-views")
+
+    def test_search_detail_rejects_more_than_25_rows(self):
+        with self.assertRaisesRegex(ValueError, "25"):
+            connector._query_analytics(
+                self.Analytics(),
+                "2026-11-01",
+                "2026-11-28",
+                "views",
+                video_id="video000001",
+                dimensions="insightTrafficSourceDetail",
+                traffic_source_type="YT_SEARCH",
+                max_results=26,
+                sort="-views",
+            )
+
+    def test_search_detail_requires_source_filter_and_supported_sort(self):
+        with self.assertRaisesRegex(ValueError, "traffic_source_type"):
+            connector._query_analytics(
+                self.Analytics(),
+                "2026-11-01",
+                "2026-11-28",
+                "views",
+                dimensions="insightTrafficSourceDetail",
+                max_results=25,
+                sort="-views",
+            )
+        with self.assertRaisesRegex(ValueError, "sort"):
+            connector._query_analytics(
+                self.Analytics(),
+                "2026-11-01",
+                "2026-11-28",
+                "views",
+                video_id="video000001",
+                dimensions="insightTrafficSourceDetail",
+                traffic_source_type="YT_SEARCH",
+                max_results=25,
+                sort="views",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
