@@ -82,6 +82,7 @@ def _load_activity_snapshot(store, active_section: str = "Overview") -> dict:
     if section == "Learning":
         data["evaluations"] = store.list_action_evaluations(limit=100)
         data["learning_actions"] = store.list_strategy_actions(limit=100)
+        data["runs"] = store.list_strategy_runs(limit=30)
 
     st.session_state[key] = {"loaded_at": now, "data": data}
     return data
@@ -1216,6 +1217,53 @@ def render_strategy_activity(store, youtube=None):
                         st.rerun()
 
     elif active_section == "Learning":
+        st.markdown("### Audience & discovery evidence coverage")
+        coverage_run = next(
+            (
+                run for run in runs
+                if isinstance((run.get("metrics_snapshot") or {}).get("growth_evidence_coverage"), dict)
+            ),
+            None,
+        )
+        coverage = (
+            (coverage_run.get("metrics_snapshot") or {}).get("growth_evidence_coverage") or {}
+            if coverage_run else {}
+        )
+        if not coverage:
+            st.info(
+                "No coverage summary has been recorded yet. The next strategist run will record "
+                "report availability without saving raw Analytics rows or making extra API calls."
+            )
+        else:
+            st.caption(
+                f"Latest recorded coverage · {_short_timestamp(coverage_run.get('started_at') or coverage_run.get('created_at'))} · "
+                f"{coverage.get('scope') or 'bounded report scope'}"
+            )
+            evidence_cols = st.columns(4)
+            evidence_cols[0].metric("Reports available", int(coverage.get("available") or 0))
+            evidence_cols[1].metric("No rows", int(coverage.get("no_rows") or 0))
+            evidence_cols[2].metric("Unavailable", int(coverage.get("unavailable") or 0))
+            evidence_cols[3].metric("Unknown / missing", int(coverage.get("unknown") or 0))
+            st.caption(
+                f"{int(coverage.get('report_count') or 0)} report checks across "
+                f"{int(coverage.get('shortlisted_video_count') or 0)} shortlisted videos plus channel reports. "
+                "No rows are not zero; unavailable reports are not negative performance."
+            )
+            report_rows = [
+                {
+                    "Scope": item.get("scope", "").title(),
+                    "Video": item.get("video_title") or "Channel",
+                    "Report": item.get("report", "").replace("_", " ").title(),
+                    "Availability": item.get("status", "unknown").replace("_", " ").title(),
+                }
+                for item in (coverage.get("reports") or [])
+                if isinstance(item, dict)
+            ]
+            if report_rows:
+                st.dataframe(report_rows, use_container_width=True, hide_index=True)
+            st.caption(str(coverage.get("interpretation") or ""))
+
+        st.divider()
         st.markdown("### Growth experiment measurement")
         st.caption(
             "Each published metadata edit counts once, even when it has 7-, 14- and 28-day "
