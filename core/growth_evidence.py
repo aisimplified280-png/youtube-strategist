@@ -29,13 +29,13 @@ _CHANNEL_REPORTS = (
         "geography",
         "views,estimatedMinutesWatched",
         "country",
-        15,
+        200,
     ),
     (
         "devices",
         "views,estimatedMinutesWatched",
         "deviceType",
-        10,
+        50,
     ),
     (
         "subscriber_status",
@@ -117,6 +117,17 @@ def _collect_report(
         status = f"unavailable: {type(error).__name__}"
 
     normalized_status = _safe_status(status, rows)
+    if rows:
+        primary_metric = "viewerPercentage" if metrics == "viewerPercentage" else "views"
+        rows.sort(
+            key=lambda row: (
+                row.get(primary_metric)
+                if isinstance(row.get(primary_metric), (int, float))
+                and not isinstance(row.get(primary_metric), bool)
+                else -1
+            ),
+            reverse=True,
+        )
     note = (
         _PRIVACY_NOTE
         if normalized_status == "no_rows"
@@ -283,21 +294,35 @@ def _compact_report(report: Any, row_limit: int) -> dict[str, Any]:
     }
 
 
-def compact_growth_evidence(evidence: Any) -> dict[str, Any]:
-    """Keep prompt context compact and prevent report rows expanding unboundedly."""
+def compact_growth_evidence(
+    evidence: Any,
+    *,
+    max_videos: int = 3,
+    row_limit: int = 6,
+) -> dict[str, Any]:
+    """Keep prompt context compact and scale it down for strict model input budgets."""
     if not isinstance(evidence, dict):
         return {}
+    try:
+        video_limit = max(0, min(int(max_videos), 3))
+    except (TypeError, ValueError):
+        video_limit = 3
+    try:
+        rows_per_report = max(1, min(int(row_limit), 6))
+    except (TypeError, ValueError):
+        rows_per_report = 6
     channel = evidence.get("channel") if isinstance(evidence.get("channel"), dict) else {}
+    channel_limit = min(8, rows_per_report + 2)
     compact_channel = {
-        "audience_demographics": _compact_report(channel.get("audience_demographics"), 8),
-        "geography": _compact_report(channel.get("geography"), 8),
-        "devices": _compact_report(channel.get("devices"), 6),
-        "subscriber_status": _compact_report(channel.get("subscriber_status"), 4),
+        "audience_demographics": _compact_report(channel.get("audience_demographics"), channel_limit),
+        "geography": _compact_report(channel.get("geography"), channel_limit),
+        "devices": _compact_report(channel.get("devices"), rows_per_report),
+        "subscriber_status": _compact_report(channel.get("subscriber_status"), min(4, rows_per_report)),
     }
     compact_videos = []
     videos = evidence.get("videos")
     if isinstance(videos, list):
-        for video in videos[:3]:
+        for video in videos[:video_limit]:
             if not isinstance(video, dict):
                 continue
             reports = video.get("reports") if isinstance(video.get("reports"), dict) else {}
@@ -306,12 +331,16 @@ def compact_growth_evidence(evidence: Any) -> dict[str, Any]:
                 "title": str(video.get("title") or "")[:120],
                 "creator_content_type": str(video.get("creator_content_type") or "")[:40],
                 "reports": {
-                    "traffic_sources": _compact_report(reports.get("traffic_sources"), 6),
-                    "search_terms": _compact_report(reports.get("search_terms"), 6),
-                    "audience_demographics": _compact_report(reports.get("audience_demographics"), 6),
-                    "subscriber_status": _compact_report(reports.get("subscriber_status"), 4),
+                    "traffic_sources": _compact_report(reports.get("traffic_sources"), rows_per_report),
+                    "search_terms": _compact_report(reports.get("search_terms"), rows_per_report),
+                    "audience_demographics": _compact_report(reports.get("audience_demographics"), rows_per_report),
+                    "subscriber_status": _compact_report(reports.get("subscriber_status"), min(4, rows_per_report)),
                 },
             })
+    try:
+        scope_count = max(0, min(int(evidence.get("video_scope_count") or 0), 3))
+    except (TypeError, ValueError):
+        scope_count = len(compact_videos)
     return {
         "status": str(evidence.get("status") or "no_data")[:24],
         "period": {
@@ -319,7 +348,7 @@ def compact_growth_evidence(evidence: Any) -> dict[str, Any]:
             for key, value in (evidence.get("period") or {}).items()
             if key in {"current_start", "current_end"}
         } if isinstance(evidence.get("period"), dict) else {},
-        "video_scope_count": min(3, max(0, int(evidence.get("video_scope_count") or 0))),
+        "video_scope_count": scope_count,
         "videos": compact_videos,
         "channel": compact_channel,
         "collection_note": str(evidence.get("collection_note") or "")[:240],
