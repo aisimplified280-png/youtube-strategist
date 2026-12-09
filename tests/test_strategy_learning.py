@@ -344,18 +344,30 @@ class ActionLevelLearningTests(unittest.TestCase):
 
         self.assertEqual(
             _action_learning_family(title_only),
-            ("packaging", "metadata_optimization", ("title",)),
+            ("UNCONFIRMED", "packaging", "metadata_optimization", ("title",)),
         )
         self.assertEqual(
             _action_learning_family(title_and_description),
-            ("packaging", "metadata_optimization", ("title", "description")),
+            ("UNCONFIRMED", "packaging", "metadata_optimization", ("title", "description")),
         )
+
+    def test_action_learning_family_includes_only_trusted_creator_content_type(self):
+        shorts = published_action("shorts")
+        shorts["evidence"] = {"creator_content_type": "SHORTS"}
+        long_form = published_action("long")
+        long_form["evidence"] = {"creator_content_type": "VIDEO_ON_DEMAND"}
+        unknown = published_action("unknown")
+        unknown["evidence"] = {"creator_content_type": "MIXED"}
+
+        self.assertEqual(_action_learning_family(shorts)[0], "SHORTS")
+        self.assertEqual(_action_learning_family(long_form)[0], "VIDEO_ON_DEMAND")
+        self.assertEqual(_action_learning_family(unknown)[0], "UNCONFIRMED")
 
     def test_tag_reordering_does_not_create_a_false_tags_strategy_family(self):
         action = published_action("a-tags", fields=())
         action["proposed_metadata"]["tags"] = ["TOOLS", "ai"]
         self.assertEqual(
-            _action_learning_family(action)[2],
+            _action_learning_family(action)[3],
             (),
         )
 
@@ -459,6 +471,36 @@ class ActionLevelLearningTests(unittest.TestCase):
 
 
 class LearningFeedbackTests(unittest.TestCase):
+    def test_prompt_learning_keeps_shorts_and_long_form_outcomes_separate(self):
+        evaluations = []
+        actions = []
+        for index in range(5):
+            short_id = f"short-{index}"
+            long_id = f"long-{index}"
+            evaluations.append(stored_evaluation(short_id, 14, "improved"))
+            evaluations.append(stored_evaluation(long_id, 14, "declined"))
+            short_action = published_action(short_id)
+            short_action["evidence"] = {"creator_content_type": "SHORTS"}
+            long_action = published_action(long_id)
+            long_action["evidence"] = {"creator_content_type": "VIDEO_ON_DEMAND"}
+            actions.extend([short_action, long_action])
+
+        class StoreStub:
+            def list_action_evaluations(self, *, limit):
+                return evaluations
+
+            def list_strategy_actions(self, *, limit):
+                return actions
+
+        feedback = format_learning_feedback_for_prompt(StoreStub(), "verified-owner")
+
+        self.assertIn("format=SHORTS / packaging / metadata_optimization / fields=title", feedback)
+        self.assertIn("format=VIDEO_ON_DEMAND / packaging / metadata_optimization / fields=title", feedback)
+        self.assertIn("Preliminary positive signal only", feedback)
+        self.assertIn("Preliminary negative signal only", feedback)
+        self.assertIn("format=SHORTS / packaging / fields=title", feedback)
+        self.assertIn("format=VIDEO_ON_DEMAND / packaging / fields=title", feedback)
+
     def test_feedback_explains_inconclusive_history_without_false_success_claims(self):
         baseline = {
             "impressions": 14,
