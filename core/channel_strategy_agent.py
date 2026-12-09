@@ -1014,6 +1014,7 @@ def _validate_growth_action_evidence_refs(
 ) -> List[Dict[str, Any]]:
     """Attach only exact, available audience/discovery rows cited by the model."""
     source = growth_evidence if isinstance(growth_evidence, dict) else {}
+    source_available = str(source.get("status") or "").strip().lower() == "available"
     channel = source.get("channel") if isinstance(source.get("channel"), dict) else {}
     videos = source.get("videos") if isinstance(source.get("videos"), list) else []
     video_by_id = {
@@ -1062,7 +1063,7 @@ def _validate_growth_action_evidence_refs(
             else:
                 invalid = True
                 break
-            if not isinstance(report, dict) or str(report.get("status") or "").lower() != "available":
+            if not source_available or not isinstance(report, dict) or str(report.get("status") or "").lower() != "available":
                 invalid = True
                 break
             rows = report.get("rows")
@@ -1407,10 +1408,10 @@ Return JSON with exactly these top-level keys:
             "- Respect each report status: available means returned rows may be described; no_rows means no report rows were returned (not zero); unavailable means no conclusion can be drawn. Never fill missing values with zero.\n"
             "- Use report evidence to suggest topics, discovery alignment, or audience-aware experiments, but do not use it to create performance diagnoses or alter deterministic priority tiers. Existing validated metrics remain the only priority source.\n"
             "- Growth evidence never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
-            "- For each growth_action using audience/discovery evidence, return audience_discovery_evidence_refs: up to 4 objects with exact scope (channel or video), exact report key, zero-based row_index, and video_id for video scope. Only reference rows in reports whose status is available.\\n"
-            "- Put the strategic interpretation separately in audience_discovery_interpretation. Never put invented observations or metric values there; the application attaches verified source rows.\\n"
-            "- The application validates every reference against the current snapshot. If a reference is absent or invalid, the audience/discovery interpretation is discarded and the action is marked unverified.\\n"
-            "- Keep performance facts from existing opportunity/channel metrics separate from audience/discovery context. Audience/discovery evidence cannot promote deterministic priority tiers.\\n"
+            "- For each growth_action using audience/discovery evidence, return audience_discovery_evidence_refs: up to 4 objects with exact scope (channel or video), exact report key, zero-based row_index, and video_id for video scope. Only reference rows in reports whose status is available.\n"
+            "- Put the strategic interpretation separately in audience_discovery_interpretation. Never put invented observations or metric values there; the application attaches verified source rows.\n"
+            "- The application validates every reference against the current snapshot. If a reference is absent or invalid, the audience/discovery interpretation is discarded and the action is marked unverified.\n"
+            "- Keep performance facts from existing opportunity/channel metrics separate from audience/discovery context. Audience/discovery evidence cannot promote deterministic priority tiers.\n"
             "- Do not calculate custom ratios, cohorts, or scores from these new reports; use only the supplied YouTube report values as descriptive context.\n"
         )
     learning = str(learning_feedback or "").strip()
