@@ -349,7 +349,7 @@ class LearningFeedbackTests(unittest.TestCase):
         self.assertIn("1 improved", feedback)
         self.assertIn("Sample-qualified video", feedback)
         self.assertIn("Evidence-based title", feedback)
-        self.assertIn("only improved/declined outcomes with adequate samples", feedback)
+        self.assertIn("only improved/declined outcomes with adequate samples", feedback.casefold())
 
 
 if __name__ == "__main__":
