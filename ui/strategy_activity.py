@@ -11,6 +11,7 @@ import streamlit as st
 import youtube_analytics_connector as connector
 from core.strategy_learning import rollback_strategy_action
 from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource, validate_schedule_recommendation
+from core.metadata_diff import build_metadata_diff
 
 
 def _pretty_status(value: str) -> str:
@@ -904,8 +905,38 @@ def render_strategy_activity(store, youtube=None):
                     )
                     st.caption("Tags: " + ", ".join(proposed.get("tags") or []))
 
-                changed_fields = evidence.get("changed_fields") or []
+                diff = build_metadata_diff(before, proposed)
+                changed_fields = diff["changed_fields"]
                 st.caption("Fields changing: " + (", ".join(changed_fields) or "None"))
+                with st.expander("Detailed metadata changes", expanded=True):
+                    if not changed_fields:
+                        st.info("No semantic metadata changes detected. Tag order or casing alone does not count as an optimization.")
+                    if "title" in changed_fields:
+                        st.markdown("**Title — before**")
+                        st.code(diff["title"]["before"] or "(empty)")
+                        st.markdown("**Title — proposed**")
+                        st.code(diff["title"]["after"] or "(empty)")
+                    if "description" in changed_fields:
+                        st.markdown("**Description — before**")
+                        st.text(diff["description"]["before"] or "(empty)")
+                        st.markdown("**Description — proposed**")
+                        st.text(diff["description"]["after"] or "(empty)")
+                    if "tags" in changed_fields:
+                        st.markdown("**Tags added**")
+                        st.write(diff["tags"]["added"] or "None")
+                        st.markdown("**Tags removed**")
+                        st.write(diff["tags"]["removed"] or "None")
+                    elif diff["tags"]["reordered_only"]:
+                        st.caption("Tags are the same set; only their order or casing differs. No tag optimization is counted.")
+                    st.markdown("**Hashtags in description — before**")
+                    st.write(diff["hashtags"]["before"] or "None")
+                    st.markdown("**Hashtags in description — proposed**")
+                    st.write(diff["hashtags"]["after"] or "None")
+                    if diff["hashtags"]["added"] or diff["hashtags"]["removed"]:
+                        st.caption(
+                            "Hashtags added: " + (", ".join(diff["hashtags"]["added"]) or "None")
+                            + " | removed: " + (", ".join(diff["hashtags"]["removed"]) or "None")
+                        )
                 reviewed = st.checkbox(
                     "I reviewed the exact before/after metadata and approve this update.",
                     value=False,
