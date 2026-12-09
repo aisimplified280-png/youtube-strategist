@@ -350,31 +350,50 @@ class TestLearningLoopAndRollback(TestCase):
 
     def test_format_learning_feedback_for_prompt(self):
         store = MagicMock()
+        baseline = {
+            "impressions": 100,
+            "ctr_percent": 2.0,
+            "views": 20,
+            "average_view_percentage": 40.0,
+        }
+        post = {
+            "impressions": 150,
+            "ctr_percent": 2.85,
+            "views": 25,
+            "average_view_percentage": 42.0,
+        }
         store.list_action_evaluations.return_value = [
             {
-                "action_id": "act-1",
+                "action_id": f"act-{index}",
                 "video_id": "kLK0N14PT1Y",
                 "observation_days": 14,
                 "outcome": "improved",
-                "baseline_metrics": {
-                    "impressions": 100,
-                    "ctr_percent": 2.0,
-                    "views": 20,
-                    "average_view_percentage": 40.0,
-                },
-                "post_metrics": {
-                    "impressions": 150,
-                    "ctr_percent": 2.85,
-                    "views": 25,
-                    "average_view_percentage": 42.0,
-                },
+                "baseline_metrics": baseline,
+                "post_metrics": post,
                 "metric_deltas": {"ctr_delta_absolute": 0.85, "views_growth_percent": 25.0},
             }
+            for index in range(5)
         ]
-        store.get_strategy_action.return_value = {
-            "video_title": "Why RAG Misses Answers",
-            "proposed_metadata": {"title": "Why RAG Fails in Production"},
-        }
+        store.list_strategy_actions.return_value = [
+            {
+                "id": f"act-{index}",
+                "status": "approved_published",
+                "diagnosis": "packaging",
+                "action_type": "metadata_optimization",
+                "video_title": "Why RAG Misses Answers",
+                "before_metadata": {
+                    "title": "Why RAG Misses Answers",
+                    "description": "Original description",
+                    "tags": [],
+                },
+                "proposed_metadata": {
+                    "title": "Why RAG Fails in Production",
+                    "description": "Original description",
+                    "tags": [],
+                },
+            }
+            for index in range(5)
+        ]
         feedback = format_learning_feedback_for_prompt(store, "owner-1")
         self.assertIn("Empirical Learning from Past Automated Optimizations", feedback)
         self.assertIn("Why RAG Misses Answers", feedback)
