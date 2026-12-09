@@ -208,6 +208,7 @@ class GrowthEvidencePromptTests(unittest.TestCase):
             min_confidence_auto_publish=0.60,
             learning_feedback="",
             provider="gemini",
+            include_growth_evidence=True,
         )
         self.assertIn("never expands eligible video IDs", instructions)
         self.assertIn("Do not calculate custom ratios, cohorts, or scores", instructions)
