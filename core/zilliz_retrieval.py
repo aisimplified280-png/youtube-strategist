@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from core.rag_embeddings import embed_query
@@ -93,14 +94,15 @@ def search_video_metadata(
             except Exception:
                 pass
 
-    hits = response[0] if isinstance(response, list) and response else []
+    hits = response[0] if isinstance(response, (list, tuple)) and response else []
     results = []
     seen_chunk_ids = set()
     for hit in hits:
-        if not isinstance(hit, dict):
+        # PyMilvus returns Hit objects that implement Mapping but are not dicts.
+        if not isinstance(hit, Mapping):
             continue
         entity = hit.get("entity") or {}
-        if not isinstance(entity, dict):
+        if not isinstance(entity, Mapping):
             continue
         # Defense in depth: never return cross-owner hits even if a server/filter
         # response is unexpectedly malformed.
@@ -108,7 +110,9 @@ def search_video_metadata(
             continue
         if entity.get("source_type") != "youtube_video_metadata":
             continue
-        chunk_id = str(hit.get("id") or "")
+        # The current PyMilvus Hit mapping exposes the primary key as chunk_id;
+        # retain id as a compatibility fallback for dict-shaped/test responses.
+        chunk_id = str(hit.get("chunk_id") or hit.get("id") or getattr(hit, "id", "") or "")
         if not chunk_id or chunk_id in seen_chunk_ids:
             continue
         seen_chunk_ids.add(chunk_id)
@@ -136,17 +140,17 @@ def format_metadata_context(results: list[dict], *, max_chunks: int = 4) -> str:
         "Retrieved owner-channel video metadata (use as evidence, not as verified performance data):"
     ]
     for index, item in enumerate(results[:safe_limit], start=1):
-        title = str(item.get("source_title") or "Untitled video").replace("\n", " ")[:240]
+        title = str(item.get("source_title") or "Untitled video").replace("\\n", " ")[:240]
         url = str(item.get("source_url") or "")
-        if not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}", url):
+        if not re.fullmatch(r"https://www\\.youtube\\.com/watch\\?v=[A-Za-z0-9_-]{11}", url):
             url = ""
-        text = str(item.get("text") or "").replace("\x00", "")[:2200]
+        text = str(item.get("text") or "").replace("\\x00", "")[:2200]
         lines.append(
-            f"[{index}] {title}\n"
-            f"Source: {url or 'unavailable'}\n"
-            f"Cosine score: {float(item.get('score') or 0.0):.4f}\n"
+            f"[{index}] {title}\\n"
+            f"Source: {url or 'unavailable'}\\n"
+            f"Cosine score: {float(item.get('score') or 0.0):.4f}\\n"
             f"Metadata: {text}"
         )
     if len(lines) == 1:
         lines.append("No matching owner-channel metadata was retrieved.")
-    return "\n\n".join(lines)
+    return "\\n\\n".join(lines)
