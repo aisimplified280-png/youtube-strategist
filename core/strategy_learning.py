@@ -434,17 +434,14 @@ def _classify_stored_evaluation(
     if baseline or post:
         return classify_evaluation_with_diagnostics(baseline, post, numeric_deltas)
 
-    # Older records without metric payloads retain their stored outcome, but
-    # are never promoted into a success/failure example without supporting data.
+    # Legacy rows without comparable metric payloads cannot prove improvement,
+    # decline, or stability. Never learn from an outcome label without evidence.
     diagnostics = stored_deltas.get("evaluation_diagnostics") or {
         "reason_code": "missing_stored_metrics",
         "reason": "The stored evaluation does not contain comparable metric values.",
         "eligible_signals": [],
     }
-    stored_outcome = evaluation.get("outcome")
-    if stored_outcome not in {"improved", "declined", "no_change", "inconclusive"}:
-        stored_outcome = "inconclusive"
-    return stored_outcome, diagnostics
+    return "inconclusive", diagnostics
 
 
 def format_learning_feedback_for_prompt(
