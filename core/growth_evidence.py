@@ -303,6 +303,8 @@ def compact_growth_evidence(
     """Keep prompt context compact and scale it down for strict model input budgets."""
     if not isinstance(evidence, dict):
         return {}
+    if str(evidence.get("status") or "no_data") != "available":
+        return {}
     try:
         video_limit = max(0, min(int(max_videos), 3))
     except (TypeError, ValueError):
