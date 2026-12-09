@@ -289,6 +289,29 @@ class LearningFeedbackTests(unittest.TestCase):
         self.assertIn("not success and not failure", feedback)
         self.assertIn("not proof of causation", feedback)
 
+    def test_legacy_success_label_without_metric_payload_is_not_used_as_learning(self):
+        evaluation = {
+            "action_id": "legacy-action-without-metrics",
+            "observation_days": 7,
+            "baseline_metrics": {},
+            "post_metrics": {},
+            "metric_deltas": {},
+            "outcome": "improved",
+        }
+
+        class StoreStub:
+            def list_action_evaluations(self, *, limit):
+                return [evaluation]
+
+            def get_strategy_action(self, action_id):
+                raise AssertionError("A legacy label without metric evidence is not a win.")
+
+        feedback = format_learning_feedback_for_prompt(StoreStub(), "verified-owner")
+
+        self.assertIn("1 inconclusive", feedback)
+        self.assertIn("missing_stored_metrics", feedback)
+        self.assertNotIn("Conclusive examples:", feedback)
+
     def test_feedback_uses_only_sample_qualified_improvement_examples(self):
         baseline = {
             "impressions": 100,
