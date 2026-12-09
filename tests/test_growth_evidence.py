@@ -143,6 +143,18 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         self.assertEqual(len(compact["channel"]["geography"]["rows"]), 8)
         self.assertNotIn("ignored", compact["channel"]["geography"]["rows"][0])
 
+    def test_strict_compaction_reduces_growth_rows_and_video_count(self):
+        calls = []
+        evidence = collect_growth_evidence(
+            self._query(calls),
+            [VIDEO_A, VIDEO_B, VIDEO_C],
+            opportunities=[VIDEO_A, VIDEO_B, VIDEO_C],
+        )
+        compact = compact_growth_evidence(evidence, max_videos=1, row_limit=2)
+        self.assertEqual(len(compact["videos"]), 1)
+        self.assertEqual(len(compact["channel"]["geography"]["rows"]), 2)
+        self.assertEqual(len(compact["videos"][0]["reports"]["search_terms"]["rows"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
