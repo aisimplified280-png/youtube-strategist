@@ -60,8 +60,8 @@ def build_metadata_diff(before: dict, proposed: dict) -> dict:
         "tags": {
             "before": [str(tag) for tag in old_tags],
             "after": [str(tag) for tag in new_tags],
-            "added": [new_map[key] for key in new_map.keys() - old_map.keys()],
-            "removed": [old_map[key] for key in old_map.keys() - new_map.keys()],
+            "added": [value for key, value in new_map.items() if key not in old_map],
+            "removed": [value for key, value in old_map.items() if key not in new_map],
             "reordered_only": bool(old_tags and new_tags and tags_equal(old_tags, new_tags)
                                    and old_tags != new_tags),
         },
