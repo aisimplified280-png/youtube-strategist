@@ -41,6 +41,8 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_ENABLED: ${{ secrets.OPENROUTER_ENABLED }}
           OPENROUTER_ALLOW_PRIVATE_DATA: ${{ secrets.OPENROUTER_ALLOW_PRIVATE_DATA }}
+          ZILLIZ_CLOUD_URI: ${{ secrets.ZILLIZ_CLOUD_URI }}
+          ZILLIZ_CLOUD_TOKEN: ${{ secrets.ZILLIZ_CLOUD_TOKEN }}
           AI_PROVIDER: "gemini"
           AI_ALLOW_MODEL_FALLBACKS: "true"
           AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"
