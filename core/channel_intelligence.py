@@ -357,6 +357,7 @@ def fetch_daily_video_activity(
     *,
     store=None,
     owner_key: str | None = None,
+    claimed_reports: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Download unprocessed channel_basic_a3 reports and aggregate daily video rows."""
     if reporting is None or credentials is None:
@@ -381,11 +382,51 @@ def fetch_daily_video_activity(
     session = AuthorizedSession(credentials)
     selected_ids = set(video_ids or [])
     raw_rows = []
+    ledger_available = bool(store and owner_key)
+    if ledger_available:
+        try:
+            offset = 0
+            while True:
+                params = {
+                    "select": "video_id,metric_date,views,watch_time_minutes,average_view_duration_seconds,average_view_percentage,likes,comments,shares,subscribers_gained,subscribers_lost",
+                    "owner_key": f"eq.{owner_key}",
+                    "metric_date": f"gte.{start_date.isoformat()}",
+                    "order": "metric_date.asc",
+                    "limit": "1000",
+                    "offset": str(offset),
+                }
+                if end_date:
+                    params["metric_date"] = f"gte.{start_date.isoformat()}"
+                    params["and"] = f"(metric_date.lte.{end_date.isoformat()})"
+                if selected_ids:
+                    params["video_id"] = "in.(" + ",".join(sorted(selected_ids)) + ")"
+                stored = store._request("GET", "channel_video_daily_metrics", params=params) or []
+                for item in stored:
+                    raw_rows.append({
+                        "video": item.get("video_id"),
+                        "day": item.get("metric_date"),
+                        "views": item.get("views"),
+                        "estimatedMinutesWatched": item.get("watch_time_minutes"),
+                        "averageViewDuration": item.get("average_view_duration_seconds"),
+                        "averageViewPercentage": item.get("average_view_percentage"),
+                        "likes": item.get("likes"),
+                        "comments": item.get("comments"),
+                        "shares": item.get("shares"),
+                        "subscribersGained": item.get("subscribers_gained"),
+                        "subscribersLost": item.get("subscribers_lost"),
+                    })
+                if len(stored) < 1000:
+                    break
+                offset += len(stored)
+        except Exception as error:
+            ledger_available = False
+            raw_rows = []
+            log.warning("Persisted Reporting API history unavailable; disabling report deduplication for this run (%s)", type(error).__name__)
     for report in reports:
         if not isinstance(report, dict) or not report.get("downloadUrl"):
             log.warning("Skipping malformed YouTube Reporting API report catalogue item.")
             continue
-        ledger_enabled = bool(store and owner_key and report.get("id"))
+        ledger_enabled = bool(ledger_available and report.get("id"))
         if ledger_enabled:
             try:
                 if not _claim_reporting_download(store, owner_key, report):
@@ -407,7 +448,9 @@ def fetch_daily_video_activity(
                 if not selected_ids or str(row.get("video_id") or "") in selected_ids
             ]
             raw_rows.extend(report_rows)
-            if ledger_enabled:
+            if ledger_enabled and claimed_reports is not None:
+                claimed_reports.append({"id": str(report["id"]), "row_count": len(report_rows)})
+            elif ledger_enabled:
                 _complete_reporting_download(store, owner_key, report, len(report_rows))
         except Exception:
             if ledger_enabled:
@@ -1061,10 +1104,11 @@ def collect_channel_intelligence(
     end_date = today - timedelta(days=3)
     start_date = end_date - timedelta(days=max(28, min(int(history_days), 60)) - 1)
     daily_error = None
+    claimed_reports: list[dict[str, Any]] = []
     try:
         raw_daily = fetch_daily_video_activity(
             reporting, credentials, start_date, end_date, video_ids=all_video_ids,
-            store=store, owner_key=owner_key,
+            store=store, owner_key=owner_key, claimed_reports=claimed_reports,
         )
     except Exception as error:
         # Intelligence collection must never block the existing strategist or its
@@ -1102,13 +1146,31 @@ def collect_channel_intelligence(
         }
         metadata_rows_to_persist = video_rows
 
-    persistence = persist_intelligence_history(
-        store, owner_key,
-        video_rows=metadata_rows_to_persist,
-        daily_rows=raw_daily,
-        scheduled_uploads=scheduled_uploads,
-        allow_extended_storage=derived_metrics_allowed,
-    )
+    try:
+        persistence = persist_intelligence_history(
+            store, owner_key,
+            video_rows=metadata_rows_to_persist,
+            daily_rows=raw_daily,
+            scheduled_uploads=scheduled_uploads,
+            allow_extended_storage=derived_metrics_allowed,
+        )
+        for completed in claimed_reports:
+            try:
+                _complete_reporting_download(
+                    store, owner_key, completed, completed.get("row_count", 0)
+                )
+            except Exception as ledger_error:
+                # A missing completion marker only causes a safe re-download after lease expiry.
+                log.warning("Unable to complete Reporting API download ledger report_id=%s error=%s",
+                            completed.get("id"), type(ledger_error).__name__)
+    except Exception:
+        for claimed in claimed_reports:
+            try:
+                _release_reporting_download(store, owner_key, claimed)
+            except Exception as ledger_error:
+                log.warning("Unable to release Reporting API download ledger report_id=%s error=%s",
+                            claimed.get("id"), type(ledger_error).__name__)
+        raise
     return {
         "timezone": timezone_name,
         "analytics_timezone": ANALYTICS_TIMEZONE,
