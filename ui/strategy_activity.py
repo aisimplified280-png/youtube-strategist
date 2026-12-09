@@ -10,6 +10,7 @@ import streamlit as st
 
 import youtube_analytics_connector as connector
 from core.strategy_learning import rollback_strategy_action
+from core.growth_experiment_measurement import summarize_growth_experiments
 from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource, validate_schedule_recommendation
 from core.metadata_diff import build_metadata_diff
 
@@ -79,7 +80,8 @@ def _load_activity_snapshot(store, active_section: str = "Overview") -> dict:
     if section == "Run & action history":
         data["recent_actions"] = store.list_strategy_actions(limit=40)
     if section == "Learning":
-        data["evaluations"] = store.list_action_evaluations(limit=50)
+        data["evaluations"] = store.list_action_evaluations(limit=100)
+        data["learning_actions"] = store.list_strategy_actions(limit=100)
 
     st.session_state[key] = {"loaded_at": now, "data": data}
     return data
@@ -452,6 +454,7 @@ def render_strategy_activity(store, youtube=None):
                 )
         recent_actions = snapshot.get("recent_actions") or []
         evaluations = snapshot.get("evaluations") or []
+        learning_actions = snapshot.get("learning_actions") or []
     except Exception as error:
         st.warning(f"Could not load strategist activity: {error}")
         return
@@ -1213,28 +1216,67 @@ def render_strategy_activity(store, youtube=None):
                         st.rerun()
 
     elif active_section == "Learning":
-        st.markdown("### Metadata performance feedback")
+        st.markdown("### Growth experiment measurement")
         st.caption(
-            "The worker compares eligible published changes against their baselines at 7, 14 "
-            "and 28 days. These observations help tune future Gemini decisions."
+            "Each published metadata edit counts once, even when it has 7-, 14- and 28-day "
+            "observations. Overlapping windows are not independent experiments."
         )
-        if not evaluations:
-            st.info("No post-publish evaluations are available yet.")
+        summary = summarize_growth_experiments(evaluations, learning_actions)
+        coverage_cols = st.columns(4)
+        coverage_cols[0].metric("Published actions evaluated", summary["eligible_actions"])
+        coverage_cols[1].metric("Improved", summary["outcomes"]["improved"])
+        coverage_cols[2].metric("Declined", summary["outcomes"]["declined"])
+        coverage_cols[3].metric("Inconclusive", summary["outcomes"]["inconclusive"])
+        st.caption(
+            f"{summary['observation_rows']} observation rows collapsed into "
+            f"{summary['distinct_actions']} distinct actions. "
+            f"{summary['excluded_actions']} non-live/rollback actions excluded; "
+            f"{summary['unmatched_actions']} evaluations lacked a matching action record."
+        )
+        if not summary["actions"]:
+            st.info(
+                "No eligible published actions with matching evaluation history are available yet. "
+                "New edits need time to reach an observation window and meet minimum sample sizes."
+            )
         else:
-            evaluation_rows = []
-            for item in evaluations:
-                deltas = item.get("metric_deltas") or {}
-                ctr_delta = deltas.get("ctr_delta_absolute")
-                views_delta = deltas.get("views_growth_percent")
-                evaluation_rows.append({
-                    "Video ID": item.get("video_id"),
-                    "Window": f"{item.get('observation_days')} days",
-                    "Outcome": str(item.get("outcome") or "inconclusive").title(),
+            action_rows = []
+            for item in summary["actions"]:
+                ctr_delta = item.get("ctr_delta_absolute")
+                views_delta = item.get("views_growth_percent")
+                avp_delta = item.get("average_view_percentage_delta")
+                action_rows.append({
+                    "Video ID": item["video_id"],
+                    "Diagnosis": item["diagnosis"].replace("_", " ").title(),
+                    "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
+                    "Outcome": item["outcome"].replace("_", " ").title(),
+                    "Window": f"{item['observation_days']} days" if item["observation_days"] else "N/A",
+                    "Windows observed": ", ".join(str(day) for day in item["observation_windows"]),
                     "CTR change": f"{ctr_delta:+.2f} pp" if isinstance(ctr_delta, (int, float)) else "N/A",
                     "Views change": f"{views_delta:+.1f}%" if isinstance(views_delta, (int, float)) else "N/A",
+                    "Retention change": f"{avp_delta:+.2f} pp" if isinstance(avp_delta, (int, float)) else "N/A",
+                    "Reason": item["reason"],
                     "Evaluated": _short_timestamp(item.get("evaluated_at")),
                 })
-            st.dataframe(evaluation_rows, use_container_width=True, hide_index=True)
+            st.dataframe(action_rows, use_container_width=True, hide_index=True)
+
+        if summary["families"]:
+            st.markdown("#### Results by strategy family")
+            family_rows = []
+            for item in summary["families"]:
+                family_rows.append({
+                    "Diagnosis": item["diagnosis"].replace("_", " ").title(),
+                    "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
+                    "Distinct actions": item["actions"],
+                    "Improved": item["improved"],
+                    "Declined": item["declined"],
+                    "No change": item["no_change"],
+                    "Inconclusive": item["inconclusive"],
+                })
+            st.dataframe(family_rows, use_container_width=True, hide_index=True)
+            st.caption(
+                "Family counts are descriptive until the learning loop's minimum independent-action "
+                "and conclusive-outcome thresholds are met. They do not prove causation."
+            )
 
     elif active_section == "Settings":
         st.markdown("### Automation policy")
