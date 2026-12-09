@@ -1229,7 +1229,8 @@ Rules:
 - Metadata-quality audits are review-only and require an objectively visible defect in that video's own supplied metadata.
 - Only propose metadata for exact video_id values in opportunities or unscored_short_duration_uploads. Use only that video's current_metadata. Do not infer video contents.
 - factual_evidence must be an exact, contiguous excerpt from one field (title, description, or a single tag) of the same video's current_metadata. If unsupported, choose no_change.
-- fields_to_modify must list only fields actually proposed. Metadata-quality decisions must remain review.
+- fields_to_modify must list only fields with semantic changes. Tag order, capitalization, or whitespace-only changes are not improvements and must never be proposed as tag changes.
+- Preserve relevant existing tags. Change tags only when adding or removing a genuinely useful, video-specific search phrase is justified by the supplied source; prefer no change over cosmetic reordering, generic keyword stuffing, unsupported synonyms, or speculative terms. Any added tag must be an exact phrase grounded in the video's supplied source text. Metadata-quality decisions must remain review.
 - Use diagnosis labels only: packaging, metadata_quality, retention, distribution, conversion.
 - The configured autonomous-publish confidence threshold is {threshold:.2f}. Decision values: auto_publish (confidence >= {threshold:.2f}), review, no_change.
 - auto_publish is permitted only for clear evidence-backed packaging issues at confidence >= {threshold:.2f}; review requires confidence >= 0.60 or a specific creator decision; otherwise no_change.
