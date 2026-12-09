@@ -18,6 +18,7 @@ import requests
 from core.ai_usage import AIUsageBudget, AIUsageBudgetError
 import youtube_analytics_connector as connector
 import youtube_dashboard
+from core.growth_evidence import collect_growth_evidence, compact_growth_evidence
 from core.metadata_diff import metadata_changed_fields
 from core.channel_intelligence import discover_scheduled_uploads
 
@@ -589,6 +590,19 @@ def collect_channel_snapshot(
         reverse=True,
     )[:5]
 
+    growth_evidence = collect_growth_evidence(
+        lambda metrics, **kwargs: _query_or_status(
+            analytics, start_date, end_date, metrics, **kwargs
+        ),
+        video_rows,
+        opportunities=ranked,
+        period={
+            "current_start": start_date.isoformat(),
+            "current_end": end_date.isoformat(),
+        },
+        max_videos=3,
+    )
+
     compact_video = lambda row: {
         key: row.get(key) for key in (
             "video_id", "title", "url", "format_group", "views", "lifetime_views",
@@ -634,6 +648,7 @@ def collect_channel_snapshot(
         "daily_trend": daily_rows,
         "traffic_sources_status": traffic_status,
         "traffic_sources": traffic_rows,
+        "growth_evidence": growth_evidence,
         "reach_status": reach_status,
         "video_analytics_statuses": analytics_statuses,
         "top_videos_by_views": [compact_video(row) for row in winners_by_views],
@@ -1172,6 +1187,7 @@ def _build_compact_strategy_evidence(
         "period_deltas_percent": snapshot.get("period_deltas_percent") or {},
         "traffic_sources_status": snapshot.get("traffic_sources_status"),
         "traffic_sources": (snapshot.get("traffic_sources") or [])[:5],
+        "growth_evidence": compact_growth_evidence(snapshot.get("growth_evidence") or {}),
         "reach_status": snapshot.get("reach_status"),
         "video_analytics_statuses": (snapshot.get("video_analytics_statuses") or [])[:3],
         "daily_trend_status": snapshot.get("daily_trend_status"),
@@ -1273,6 +1289,13 @@ Return JSON with exactly these top-level keys:
                 "content ideas, but must never establish current-video facts, authorize candidates, "
                 "or create metadata_candidates.\n"
             )
+    instructions += (
+        "\nGrowth-evidence interpretation rules:\n"
+        "- Search-term rows are YouTube Search referrers only; missing rows may be threshold-suppressed, not zero.\n"
+        "- Demographic and country rows are aggregate, potentially incomplete signals; never infer individual identities or unsupported audience traits.\n"
+        "- subscribedStatus rows describe views/watch time by subscriber status, not subscribers gained. Per-video subscribersGained/subscribersLost reflect watch-page activity; channel totals include other YouTube surfaces.\n"
+        "- Growth evidence is context for strategy only. It never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
+    )
     learning = str(learning_feedback or "").strip()
     learning_limit = 500 if cadence == "daily" else 900
     if learning:
