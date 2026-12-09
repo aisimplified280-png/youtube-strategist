@@ -82,9 +82,9 @@ def classify_evaluation_with_diagnostics(
 ) -> Tuple[str, Dict[str, Any]]:
     """Classify an action only when its comparison has a defensible sample.
 
-    Reach/CTR requires at least 50 impressions in both matched windows.
-    View growth requires at least 10 views in both windows. Retention may be
-    evaluated independently only with at least 20 views in both windows.
+    Reach and CTR require at least 50 impressions in both matched windows.
+    View growth requires at least 10 views in both windows. Retention and
+    subscriber-gain deltas require at least 20 views in both windows.
     Missing values are never treated as zero.
     """
     base_imp = baseline.get("impressions")
@@ -93,28 +93,39 @@ def classify_evaluation_with_diagnostics(
     post_views = post.get("views")
 
     ctr_delta = deltas.get("ctr_delta_absolute")
+    impressions_growth = deltas.get("impressions_growth_percent")
     views_growth = deltas.get("views_growth_percent")
     avp_delta = deltas.get("avp_delta_absolute")
+    subs_delta = deltas.get("subs_delta")
 
-    ctr_eligible = (
+    reach_eligible = (
         _sample_meets(base_imp, 50)
         and _sample_meets(post_imp, 50)
-        and _number(ctr_delta)
     )
+    ctr_eligible = reach_eligible and _number(ctr_delta)
+    impressions_eligible = reach_eligible and _number(impressions_growth)
     views_eligible = (
         _sample_meets(base_views, 10)
         and _sample_meets(post_views, 10)
         and _number(views_growth)
     )
-    retention_eligible = (
+    deep_view_sample = (
         _sample_meets(base_views, 20)
         and _sample_meets(post_views, 20)
-        and _number(avp_delta)
     )
+    retention_eligible = deep_view_sample and _number(avp_delta)
+    subscribers_eligible = deep_view_sample and _number(subs_delta)
 
     positive_signals: List[str] = []
     negative_signals: List[str] = []
     eligible_signals: List[str] = []
+
+    if impressions_eligible:
+        eligible_signals.append("impressions")
+        if impressions_growth >= 20.0:
+            positive_signals.append("impressions")
+        elif impressions_growth <= -20.0:
+            negative_signals.append("impressions")
 
     if ctr_eligible:
         eligible_signals.append("ctr")
@@ -136,6 +147,13 @@ def classify_evaluation_with_diagnostics(
             positive_signals.append("retention")
         elif avp_delta <= -5.0:
             negative_signals.append("retention")
+
+    if subscribers_eligible:
+        eligible_signals.append("subscriber_gains")
+        if subs_delta >= 1:
+            positive_signals.append("subscriber_gains")
+        elif subs_delta <= -1:
+            negative_signals.append("subscriber_gains")
 
     if positive_signals and negative_signals:
         outcome = "inconclusive"
@@ -224,15 +242,19 @@ def classify_evaluation_with_diagnostics(
         "positive_signals": positive_signals,
         "negative_signals": negative_signals,
         "thresholds": {
-            "impressions_per_window_for_ctr": 50,
+            "impressions_per_window_for_reach_and_ctr": 50,
             "views_per_window_for_view_growth": 10,
-            "views_per_window_for_retention": 20,
+            "views_per_window_for_retention_and_subscriber_gains": 20,
+            "impressions_improved_growth_percent": 20.0,
+            "impressions_declined_growth_percent": -20.0,
             "ctr_improved_delta_points": 0.3,
             "ctr_declined_delta_points": -0.5,
             "views_improved_growth_percent": 15.0,
             "views_declined_growth_percent": -20.0,
             "retention_improved_delta_points": 5.0,
             "retention_declined_delta_points": -5.0,
+            "subscriber_gains_improved_delta": 1,
+            "subscriber_gains_declined_delta": -1,
         },
     }
     return outcome, diagnostics
