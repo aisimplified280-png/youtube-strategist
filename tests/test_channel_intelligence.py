@@ -282,6 +282,63 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertAlmostEqual(rows[0]["averageViewDuration"], 80.0)
         self.assertAlmostEqual(rows[0]["averageViewPercentage"], 46.6666667, places=5)
 
+
+    def test_reporting_api_download_retries_429_and_honors_retry_after(self):
+        from unittest.mock import patch
+        from core.channel_intelligence import _download_reporting_payload
+
+        throttled = MagicMock()
+        throttled.status_code = 429
+        throttled.headers = {"Retry-After": "0"}
+        throttled.json.return_value = {"error": {"errors": [{"reason": "userRateLimitExceeded"}]}}
+        throttled.content = b""
+        success = MagicMock()
+        success.status_code = 200
+        success.headers = {}
+        success.content = b"csv-data"
+        session = MagicMock()
+        session.get.side_effect = [throttled, success]
+
+        with (
+            patch("core.channel_intelligence.time.sleep"),
+            patch("core.channel_intelligence._LAST_REPORT_DOWNLOAD_AT", 0.0),
+        ):
+            payload = _download_reporting_payload(
+                session, {"id": "report-429", "downloadUrl": "https://example.invalid/report"}
+            )
+
+        self.assertEqual(payload, b"csv-data")
+        self.assertEqual(session.get.call_count, 2)
+
+    def test_reporting_api_download_uses_persisted_rows_when_report_is_already_claimed(self):
+        from unittest.mock import patch
+
+        store = MagicMock()
+        store._request.return_value = [{
+            "video_id": "abcdefghijk", "metric_date": "2026-11-01", "views": 12,
+            "watch_time_minutes": 3, "average_view_duration_seconds": 15,
+            "average_view_percentage": 50, "likes": 1, "comments": 0,
+            "shares": 0, "subscribers_gained": 1, "subscribers_lost": 0,
+        }]
+        session = MagicMock()
+
+        with (
+            patch("core.channel_intelligence._get_activity_report_job", return_value=({"id": "job-1"}, False)),
+            patch("core.channel_intelligence._reporting_items", return_value=[{
+                "id": "report-already-downloaded", "downloadUrl": "https://example.invalid/report"
+            }]),
+            patch("core.channel_intelligence._claim_reporting_download", return_value=False),
+            patch("core.channel_intelligence.AuthorizedSession", return_value=session),
+        ):
+            rows = fetch_daily_video_activity(
+                MagicMock(), object(), date(2026, 11, 1), date(2026, 11, 1),
+                video_ids=["abcdefghijk"], store=store, owner_key="owner-hash",
+            )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["views"], 12.0)
+        session.get.assert_not_called()
+
     def test_history_persists_deduplicated_daily_metadata_and_schedule_records(self):
         store = MagicMock()
         result = persist_intelligence_history(

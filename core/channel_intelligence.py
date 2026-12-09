@@ -11,7 +11,10 @@ import hashlib
 import io
 import json
 import logging
+import random
 import re
+import time
+from email.utils import parsedate_to_datetime
 from datetime import date, datetime, timedelta, timezone
 
 from core.youtube_reporting_cache import (
@@ -217,14 +220,146 @@ def _aggregate_reporting_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return output
 
 
+_REPORT_DOWNLOAD_MAX_ATTEMPTS = 3
+_REPORT_DOWNLOAD_LEASE_SECONDS = 600
+_REPORT_DOWNLOAD_MIN_INTERVAL_SECONDS = 1.05
+_LAST_REPORT_DOWNLOAD_AT = 0.0
+
+
+def _reporting_error_details(response) -> tuple[int | None, str, str | None]:
+    """Extract safe HTTP diagnostics without logging report URLs or credentials."""
+    status = getattr(response, "status_code", None) or getattr(response, "status", None)
+    try:
+        status = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status = None
+    reason = ""
+    try:
+        body = response.json()
+        error = body.get("error", {}) if isinstance(body, dict) else {}
+        errors = error.get("errors", []) if isinstance(error, dict) else []
+        reason = str(errors[0].get("reason") or "") if errors and isinstance(errors[0], dict) else str(error.get("status") or "")
+    except Exception:
+        pass
+    headers = getattr(response, "headers", {}) or {}
+    try:
+        retry_after = headers.get("Retry-After")
+    except Exception:
+        retry_after = None
+    return status, reason[:80], str(retry_after)[:80] if retry_after is not None else None
+
+
+def _retry_delay(retry_after: str | None, attempt: int) -> float:
+    """Bounded exponential backoff; honor numeric or HTTP-date Retry-After values."""
+    if retry_after:
+        try:
+            return max(0.0, min(float(retry_after), 30.0))
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                return max(0.0, min((retry_at - datetime.now(timezone.utc)).total_seconds(), 30.0))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return min(2 ** attempt, 8) + random.uniform(0.0, 0.25)
+
+
+def _claim_reporting_download(store, owner_key: str, report: dict[str, Any]) -> bool:
+    if not store or not owner_key or not report.get("id"):
+        return True
+    result = store._request("POST", "rpc/claim_channel_reporting_download", payload={
+        "p_owner_key": owner_key,
+        "p_job_id": str(report.get("jobId") or ""),
+        "p_report_id": str(report["id"]),
+        "p_report_type_id": "channel_basic_a3",
+        "p_lease_seconds": _REPORT_DOWNLOAD_LEASE_SECONDS,
+    })
+    if isinstance(result, bool):
+        return result
+    if isinstance(result, list) and result:
+        return result[0] is True
+    return False
+
+
+def _complete_reporting_download(store, owner_key: str, report: dict[str, Any], row_count: int) -> None:
+    if store and owner_key and report.get("id"):
+        store._request("POST", "rpc/complete_channel_reporting_download", payload={
+            "p_owner_key": owner_key,
+            "p_report_id": str(report["id"]),
+            "p_row_count": int(row_count),
+        })
+
+
+def _release_reporting_download(store, owner_key: str, report: dict[str, Any]) -> None:
+    if store and owner_key and report.get("id"):
+        store._request("POST", "rpc/release_channel_reporting_download", payload={
+            "p_owner_key": owner_key,
+            "p_report_id": str(report["id"]),
+        })
+
+
+def _download_reporting_payload(session, report: dict[str, Any]) -> bytes:
+    """Download one report with bounded 429/5xx/network retries and safe diagnostics."""
+    global _LAST_REPORT_DOWNLOAD_AT
+    report_id = str(report.get("id") or "unknown")
+    for attempt in range(_REPORT_DOWNLOAD_MAX_ATTEMPTS):
+        elapsed = time.monotonic() - _LAST_REPORT_DOWNLOAD_AT
+        if _LAST_REPORT_DOWNLOAD_AT and elapsed < _REPORT_DOWNLOAD_MIN_INTERVAL_SECONDS:
+            time.sleep(_REPORT_DOWNLOAD_MIN_INTERVAL_SECONDS - elapsed)
+        try:
+            response = session.get(report["downloadUrl"], timeout=60)
+            _LAST_REPORT_DOWNLOAD_AT = time.monotonic()
+            status, reason, retry_after = _reporting_error_details(response)
+            if status is not None and status >= 400:
+                retryable = status == 429 or status >= 500 or (
+                    status == 403 and reason in {"rateLimitExceeded", "userRateLimitExceeded"}
+                )
+                log.warning(
+                    "YouTube Reporting API download response method=GetReportMedia report_id=%s "
+                    "http_status=%s api_reason=%s attempt=%s retry_after=%s",
+                    report_id, status, reason or "unspecified", attempt + 1, retry_after or "absent",
+                )
+                if retryable and attempt + 1 < _REPORT_DOWNLOAD_MAX_ATTEMPTS:
+                    time.sleep(_retry_delay(retry_after, attempt))
+                    continue
+                raise RuntimeError(
+                    f"YouTube Reporting API GetReportMedia failed (HTTP {status}; "
+                    f"reason={reason or 'unspecified'}; attempts={attempt + 1})."
+                )
+            return response.content
+        except RuntimeError:
+            raise
+        except Exception as error:
+            response = getattr(error, "response", None)
+            status, reason, retry_after = _reporting_error_details(response) if response is not None else (None, "", None)
+            log.warning(
+                "YouTube Reporting API download exception method=GetReportMedia report_id=%s "
+                "http_status=%s exception=%s api_reason=%s attempt=%s retry_after=%s",
+                report_id, status or "unavailable", type(error).__name__, reason or "unavailable",
+                attempt + 1, retry_after or "absent",
+            )
+            if attempt + 1 >= _REPORT_DOWNLOAD_MAX_ATTEMPTS:
+                raise RuntimeError(
+                    f"YouTube Reporting API GetReportMedia download failed after "
+                    f"{attempt + 1} attempts ({type(error).__name__})."
+                ) from error
+            time.sleep(_retry_delay(retry_after, attempt))
+    raise RuntimeError("YouTube Reporting API GetReportMedia download attempts exhausted.")
+
+
 def fetch_daily_video_activity(
     reporting,
     credentials,
     start_date: date,
     end_date: date,
     video_ids: list[str] | None = None,
+    *,
+    store=None,
+    owner_key: str | None = None,
+    claimed_reports: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Download channel_basic_a3 and aggregate requested videos to daily rows."""
+    """Download unprocessed channel_basic_a3 reports and aggregate daily video rows."""
     if reporting is None or credentials is None:
         raise ValueError("YouTube Reporting API client and credentials are required.")
     job, job_created = _get_activity_report_job(reporting)
@@ -247,20 +382,89 @@ def fetch_daily_video_activity(
     session = AuthorizedSession(credentials)
     selected_ids = set(video_ids or [])
     raw_rows = []
+    ledger_available = bool(store and owner_key)
+    if ledger_available:
+        try:
+            offset = 0
+            while True:
+                params = {
+                    "select": "video_id,metric_date,views,watch_time_minutes,average_view_duration_seconds,average_view_percentage,likes,comments,shares,subscribers_gained,subscribers_lost",
+                    "owner_key": f"eq.{owner_key}",
+                    "and": f"(metric_date.gte.{start_date.isoformat()},metric_date.lte.{end_date.isoformat()})",
+                    "order": "metric_date.asc",
+                    "limit": "1000",
+                    "offset": str(offset),
+                }
+                if selected_ids:
+                    params["video_id"] = "in.(" + ",".join(sorted(selected_ids)) + ")"
+                stored = store._request("GET", "channel_video_daily_metrics", params=params) or []
+                for item in stored:
+                    # _aggregate_reporting_rows expects the source-report column
+                    # names. Map persisted Supabase columns back to that schema.
+                    raw_rows.append({
+                        "video_id": item.get("video_id"),
+                        "date": item.get("metric_date"),
+                        "views": item.get("views"),
+                        "watch_time_minutes": item.get("watch_time_minutes"),
+                        "average_view_duration_seconds": item.get("average_view_duration_seconds"),
+                        "average_view_duration_percentage": item.get("average_view_percentage"),
+                        "likes": item.get("likes"),
+                        "comments": item.get("comments"),
+                        "shares": item.get("shares"),
+                        "subscribers_gained": item.get("subscribers_gained"),
+                        "subscribers_lost": item.get("subscribers_lost"),
+                    })
+                if len(stored) < 1000:
+                    break
+                offset += len(stored)
+        except Exception as error:
+            ledger_available = False
+            raw_rows = []
+            log.warning("Persisted Reporting API history unavailable; disabling report deduplication for this run (%s)", type(error).__name__)
     for report in reports:
-        response = session.get(report["downloadUrl"], timeout=60)
-        response.raise_for_status()
-        payload = response.content
-        if payload.startswith(b"\x1f\x8b"):
-            payload = gzip.decompress(payload)
-        reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig")))
-        required = {"date", "video_id", "views"}
-        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-            raise ValueError("channel_basic_a3 report is missing documented date/video_id/views columns.")
-        raw_rows.extend(
-            dict(row) for row in reader
-            if not selected_ids or str(row.get("video_id") or "") in selected_ids
-        )
+        if not isinstance(report, dict) or not report.get("downloadUrl"):
+            log.warning("Skipping malformed YouTube Reporting API report catalogue item.")
+            continue
+        ledger_enabled = bool(ledger_available and report.get("id"))
+        if ledger_enabled:
+            try:
+                if not _claim_reporting_download(store, owner_key, report):
+                    log.info("Skipping previously downloaded or currently leased Reporting API report_id=%s", report.get("id"))
+                    continue
+            except Exception as error:
+                log.warning("Reporting download ledger unavailable; proceeding without deduplication (%s)", type(error).__name__)
+                ledger_enabled = False
+        try:
+            payload = _download_reporting_payload(session, report)
+            if payload.startswith(b"\x1f\x8b"):
+                payload = gzip.decompress(payload)
+            reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig")))
+            required = {"date", "video_id", "views"}
+            if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+                raise ValueError("channel_basic_a3 report is missing documented date/video_id/views columns.")
+            report_rows = [
+                dict(row) for row in reader
+                if not selected_ids or str(row.get("video_id") or "") in selected_ids
+            ]
+            raw_rows.extend(report_rows)
+            if ledger_enabled and claimed_reports is not None:
+                claimed_reports.append({"id": str(report["id"]), "row_count": len(report_rows)})
+            elif ledger_enabled:
+                _complete_reporting_download(store, owner_key, report, len(report_rows))
+        except Exception:
+            if ledger_enabled:
+                try:
+                    _release_reporting_download(store, owner_key, report)
+                except Exception as ledger_error:
+                    log.warning("Unable to release Reporting API download lease report_id=%s error=%s", report.get("id"), type(ledger_error).__name__)
+            for claimed in claimed_reports or []:
+                try:
+                    _release_reporting_download(store, owner_key, claimed)
+                except Exception as ledger_error:
+                    log.warning("Unable to release Reporting API download lease report_id=%s error=%s", claimed.get("id"), type(ledger_error).__name__)
+            if claimed_reports is not None:
+                claimed_reports.clear()
+            raise
     return _aggregate_reporting_rows(raw_rows)
 
 
@@ -904,11 +1108,17 @@ def collect_channel_intelligence(
     """Persist authorized raw history; derive cohort metrics only after YouTube's policy approval."""
     today = today or date.today()
     end_date = today - timedelta(days=3)
-    start_date = end_date - timedelta(days=max(28, min(int(history_days), 60)) - 1)
+    # Without YouTube's extended-storage approval, keep the requested Reporting
+    # window within the same 30-day retention boundary enforced by Supabase.
+    max_history_days = 60 if derived_metrics_allowed else 30
+    effective_history_days = max(1, min(int(history_days), max_history_days))
+    start_date = end_date - timedelta(days=effective_history_days - 1)
     daily_error = None
+    claimed_reports: list[dict[str, Any]] = []
     try:
         raw_daily = fetch_daily_video_activity(
-            reporting, credentials, start_date, end_date, video_ids=all_video_ids
+            reporting, credentials, start_date, end_date, video_ids=all_video_ids,
+            store=store, owner_key=owner_key, claimed_reports=claimed_reports,
         )
     except Exception as error:
         # Intelligence collection must never block the existing strategist or its
@@ -916,15 +1126,16 @@ def collect_channel_intelligence(
         raw_daily = []
         response = getattr(error, "resp", None)
         status = getattr(response, "status", None) or getattr(error, "status_code", None)
-        if str(status) == "429" or "RATE_LIMIT_EXCEEDED" in str(error):
+        safe_error_text = str(error)
+        if str(status) == "429" or "HTTP 429" in safe_error_text or "ratelimitexceeded" in safe_error_text.casefold():
             daily_error = (
                 "YouTube Reporting API rate limit reached (HTTP 429). Daily activity "
                 "was skipped for this run; the rest of the channel scan completed. "
                 "The next scheduled run will try again."
             )
         else:
-            daily_error = f"{type(error).__name__}: {str(error)[:350]}"
-        log.warning("Daily video activity query unavailable: %s", daily_error)
+            daily_error = f"{type(error).__name__}: daily activity unavailable; see safe Reporting API diagnostics."
+        log.warning("Daily video activity query unavailable exception=%s status=%s", type(error).__name__, status or "unavailable")
     if derived_metrics_allowed:
         enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
         enriched = enrich_with_early_performance(enriched, raw_daily)
@@ -946,13 +1157,31 @@ def collect_channel_intelligence(
         }
         metadata_rows_to_persist = video_rows
 
-    persistence = persist_intelligence_history(
-        store, owner_key,
-        video_rows=metadata_rows_to_persist,
-        daily_rows=raw_daily,
-        scheduled_uploads=scheduled_uploads,
-        allow_extended_storage=derived_metrics_allowed,
-    )
+    try:
+        persistence = persist_intelligence_history(
+            store, owner_key,
+            video_rows=metadata_rows_to_persist,
+            daily_rows=raw_daily,
+            scheduled_uploads=scheduled_uploads,
+            allow_extended_storage=derived_metrics_allowed,
+        )
+        for completed in claimed_reports:
+            try:
+                _complete_reporting_download(
+                    store, owner_key, completed, completed.get("row_count", 0)
+                )
+            except Exception as ledger_error:
+                # A missing completion marker only causes a safe re-download after lease expiry.
+                log.warning("Unable to complete Reporting API download ledger report_id=%s error=%s",
+                            completed.get("id"), type(ledger_error).__name__)
+    except Exception:
+        for claimed in claimed_reports:
+            try:
+                _release_reporting_download(store, owner_key, claimed)
+            except Exception as ledger_error:
+                log.warning("Unable to release Reporting API download ledger report_id=%s error=%s",
+                            claimed.get("id"), type(ledger_error).__name__)
+        raise
     return {
         "timezone": timezone_name,
         "analytics_timezone": ANALYTICS_TIMEZONE,
