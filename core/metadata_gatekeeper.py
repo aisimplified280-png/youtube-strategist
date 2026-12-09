@@ -14,6 +14,7 @@ import requests
 
 from core.llm import LLMError, LLMRouter, _clean_json_text
 from core.ai_model_registry import get_task_ranked_model_candidates
+from core.metadata_diff import metadata_changed_fields
 
 log = logging.getLogger(__name__)
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -91,10 +92,7 @@ def _deterministic_precheck(
         return False, "Proposed description exceeds YouTube limits or contains invalid angle brackets."
     if not isinstance(tags, list) or any(not isinstance(tag, str) or not tag.strip() for tag in tags):
         return False, "Proposed tags are malformed."
-    changed = [
-        field for field in ("title", "description", "tags")
-        if before.get(field, [] if field == "tags" else "") != proposed.get(field, [] if field == "tags" else "")
-    ]
+    changed = metadata_changed_fields(before, proposed)
     declared = candidate.get("fields_to_modify")
     if not changed or not isinstance(declared, list) or set(changed) != set(declared):
         return False, "The declared fields do not exactly match the live metadata changes."
