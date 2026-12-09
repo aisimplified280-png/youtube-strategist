@@ -1106,7 +1106,11 @@ def collect_channel_intelligence(
     """Persist authorized raw history; derive cohort metrics only after YouTube's policy approval."""
     today = today or date.today()
     end_date = today - timedelta(days=3)
-    start_date = end_date - timedelta(days=max(28, min(int(history_days), 60)) - 1)
+    # Without YouTube's extended-storage approval, keep the requested Reporting
+    # window within the same 30-day retention boundary enforced by Supabase.
+    max_history_days = 60 if derived_metrics_allowed else 30
+    effective_history_days = max(1, min(int(history_days), max_history_days))
+    start_date = end_date - timedelta(days=effective_history_days - 1)
     daily_error = None
     claimed_reports: list[dict[str, Any]] = []
     try:
@@ -1120,15 +1124,16 @@ def collect_channel_intelligence(
         raw_daily = []
         response = getattr(error, "resp", None)
         status = getattr(response, "status", None) or getattr(error, "status_code", None)
-        if str(status) == "429" or "RATE_LIMIT_EXCEEDED" in str(error):
+        safe_error_text = str(error)
+        if str(status) == "429" or "HTTP 429" in safe_error_text or "ratelimitexceeded" in safe_error_text.casefold():
             daily_error = (
                 "YouTube Reporting API rate limit reached (HTTP 429). Daily activity "
                 "was skipped for this run; the rest of the channel scan completed. "
                 "The next scheduled run will try again."
             )
         else:
-            daily_error = f"{type(error).__name__}: {str(error)[:350]}"
-        log.warning("Daily video activity query unavailable: %s", daily_error)
+            daily_error = f"{type(error).__name__}: daily activity unavailable; see safe Reporting API diagnostics."
+        log.warning("Daily video activity query unavailable exception=%s status=%s", type(error).__name__, status or "unavailable")
     if derived_metrics_allowed:
         enriched = enrich_upload_timing(video_rows, timezone_name=timezone_name)
         enriched = enrich_with_early_performance(enriched, raw_daily)
