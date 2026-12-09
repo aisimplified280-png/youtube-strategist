@@ -650,6 +650,7 @@ def collect_channel_snapshot(
         "traffic_sources_status": traffic_status,
         "traffic_sources": traffic_rows,
         "growth_evidence": growth_evidence,
+        "growth_evidence_coverage": (growth_evidence.get("coverage") or {}) if isinstance(growth_evidence, dict) else {},
         "reach_status": reach_status,
         "video_analytics_statuses": analytics_statuses,
         "top_videos_by_views": [compact_video(row) for row in winners_by_views],
