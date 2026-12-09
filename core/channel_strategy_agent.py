@@ -18,6 +18,7 @@ import requests
 from core.ai_usage import AIUsageBudget, AIUsageBudgetError
 import youtube_analytics_connector as connector
 import youtube_dashboard
+from core.metadata_diff import metadata_changed_fields
 from core.channel_intelligence import discover_scheduled_uploads
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -1909,10 +1910,7 @@ def evaluate_autonomous_policy(
     - Confidence between 0.60 and the configured auto-publish threshold -> pending_review.
     - Confidence < 0.60 -> no_change.
     """
-    changed = [
-        field for field in ("title", "description", "tags")
-        if before.get(field, [] if field == "tags" else "") != proposed.get(field, [] if field == "tags" else "")
-    ]
+    changed = metadata_changed_fields(before, proposed)
     if not changed:
         return "no_change", "The proposed metadata is identical to the live metadata.", []
 
@@ -2035,10 +2033,7 @@ def classify_metadata_change(
     tags that are exact phrases already present in the video's supplied source.
     Any punctuation, word, number, symbol or emoji change is major and requires review.
     """
-    changed = [
-        field for field in ("title", "description", "tags")
-        if before.get(field, [] if field == "tags" else "") != proposed.get(field, [] if field == "tags" else "")
-    ]
+    changed = metadata_changed_fields(before, proposed)
     if not changed:
         return "none", "The proposed metadata is identical to the live metadata.", []
 
