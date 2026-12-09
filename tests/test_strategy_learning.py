@@ -116,6 +116,67 @@ class EvaluationClassifierTests(unittest.TestCase):
         self.assertEqual(outcome, "improved")
         self.assertIn("retention", diagnostics["positive_signals"])
 
+    def test_impression_growth_is_a_separately_sampled_reach_signal(self):
+        baseline = {
+            "impressions": 100,
+            "ctr_percent": 2.0,
+            "views": 12,
+            "average_view_percentage": 40.0,
+        }
+        post = {
+            "impressions": 130,
+            "ctr_percent": 2.0,
+            "views": 13,
+            "average_view_percentage": 40.0,
+        }
+
+        outcome, diagnostics = evaluate_pair(baseline, post)
+
+        self.assertEqual(outcome, "improved")
+        self.assertIn("impressions", diagnostics["positive_signals"])
+
+    def test_subscriber_gain_delta_requires_twenty_views_in_both_windows(self):
+        baseline = {
+            "impressions": 10,
+            "ctr_percent": 2.0,
+            "views": 25,
+            "average_view_percentage": 40.0,
+            "subscribers_gained": 0,
+        }
+        post = {
+            "impressions": 12,
+            "ctr_percent": 2.0,
+            "views": 25,
+            "average_view_percentage": 40.0,
+            "subscribers_gained": 1,
+        }
+
+        outcome, diagnostics = evaluate_pair(baseline, post)
+
+        self.assertEqual(outcome, "improved")
+        self.assertIn("subscriber_gains", diagnostics["positive_signals"])
+
+    def test_subscriber_gain_delta_is_not_used_with_under_sampled_views(self):
+        baseline = {
+            "impressions": 10,
+            "ctr_percent": 2.0,
+            "views": 2,
+            "average_view_percentage": 40.0,
+            "subscribers_gained": 0,
+        }
+        post = {
+            "impressions": 12,
+            "ctr_percent": 2.0,
+            "views": 3,
+            "average_view_percentage": 40.0,
+            "subscribers_gained": 3,
+        }
+
+        outcome, diagnostics = evaluate_pair(baseline, post)
+
+        self.assertEqual(outcome, "inconclusive")
+        self.assertNotIn("subscriber_gains", diagnostics["eligible_signals"])
+
     def test_conflicting_eligible_signals_remain_inconclusive(self):
         baseline = {
             "impressions": 100,
