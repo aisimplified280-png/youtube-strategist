@@ -122,7 +122,7 @@ def retrieve_strategy_metadata_context(
             source_id = str(item.get("source_id") or "").strip()
             if not source_id or source_id in seen_source_ids:
                 continue
-            if item.get("source_type") not in (None, "youtube_video_metadata"):
+            if item.get("source_type") != "youtube_video_metadata":
                 continue
             seen_source_ids.add(source_id)
             unique_sources.append(item)
