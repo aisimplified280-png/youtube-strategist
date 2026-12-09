@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import youtube_analytics_connector as connector
+from core.metadata_diff import metadata_changed_fields
 
 log = logging.getLogger("youtube-strategy-learning")
 
@@ -444,16 +445,191 @@ def _classify_stored_evaluation(
     return "inconclusive", diagnostics
 
 
+def _collapse_action_evaluations(
+    evaluations: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Give each published metadata action one vote, not one vote per window.
+
+    7-, 14-, and 28-day rows overlap. If sample-qualified windows disagree, the
+    action is conservatively inconclusive. Otherwise the longest conclusive
+    window is used; if no window is conclusive, the longest diagnostic window
+    represents the action.
+    """
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for evaluation in evaluations:
+        action_id = str(evaluation.get("action_id") or "").strip()
+        if action_id:
+            grouped.setdefault(action_id, []).append(evaluation)
+
+    collapsed: List[Dict[str, Any]] = []
+    for action_id, rows in grouped.items():
+        classified = []
+        for evaluation in rows:
+            outcome, diagnostics = _classify_stored_evaluation(evaluation)
+            try:
+                days = int(evaluation.get("observation_days") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            classified.append((evaluation, outcome, diagnostics, days))
+
+        conclusive = [
+            item for item in classified
+            if item[1] in {"improved", "declined", "no_change"}
+        ]
+        conclusive_outcomes = {item[1] for item in conclusive}
+
+        if len(conclusive_outcomes) > 1:
+            selected = max(conclusive, key=lambda item: item[3])
+            window_results = [
+                {
+                    "observation_days": item[3],
+                    "outcome": item[1],
+                }
+                for item in sorted(classified, key=lambda item: item[3])
+            ]
+            action_outcome = "inconclusive"
+            action_diagnostics = {
+                "reason_code": "conflicting_observation_windows",
+                "reason": (
+                    "The same edit had different sample-qualified outcomes across "
+                    "overlapping observation windows. It counts once as inconclusive."
+                ),
+                "eligible_signals": [],
+                "window_results": window_results,
+            }
+        elif conclusive:
+            selected = max(conclusive, key=lambda item: item[3])
+            action_outcome = selected[1]
+            action_diagnostics = selected[2]
+        else:
+            selected = max(classified, key=lambda item: item[3])
+            action_outcome = "inconclusive"
+            action_diagnostics = selected[2]
+
+        result = dict(selected[0])
+        result["action_id"] = action_id
+        result["action_outcome"] = action_outcome
+        result["action_diagnostics"] = action_diagnostics
+        result["observation_windows"] = sorted({
+            item[3] for item in classified if item[3] > 0
+        })
+        collapsed.append(result)
+
+    return collapsed
+
+
+def _action_learning_family(action: Dict[str, Any]) -> Tuple[str, str, Tuple[str, ...]]:
+    """Fingerprint a strategy family from diagnosis and semantically changed fields."""
+    diagnosis = str(action.get("diagnosis") or "unknown").strip().lower() or "unknown"
+    action_type = (
+        str(action.get("action_type") or "metadata_optimization").strip().lower()
+        or "metadata_optimization"
+    )
+    changed_fields = tuple(metadata_changed_fields(
+        action.get("before_metadata") or {},
+        action.get("proposed_metadata") or {},
+    ))
+    return diagnosis, action_type, changed_fields
+
+
+def _summarize_action_families(
+    action_results: List[Dict[str, Any]],
+    actions_by_id: Dict[str, Dict[str, Any]],
+    *,
+    minimum_actions: int = 5,
+    minimum_conclusive: int = 3,
+    directional_share: float = 0.75,
+    limit: int = 6,
+) -> List[str]:
+    """Summarize outcome patterns using independent, sample-qualified actions."""
+    groups: Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]] = {}
+
+    for result in action_results:
+        action_id = str(result.get("action_id") or "")
+        action = actions_by_id.get(action_id) or {}
+        status = str(action.get("status") or "").strip().lower()
+        # Shadow actions are not live YouTube changes; rolled-back edits must
+        # not be treated as current examples of a successful strategy.
+        if status and status not in {"auto_published", "approved_published"}:
+            continue
+
+        family = _action_learning_family(action)
+        counts = groups.setdefault(family, {
+            "actions": 0,
+            "improved": 0,
+            "declined": 0,
+            "no_change": 0,
+            "inconclusive": 0,
+        })
+        counts["actions"] += 1
+        outcome = result.get("action_outcome")
+        if outcome not in {"improved", "declined", "no_change"}:
+            outcome = "inconclusive"
+        counts[outcome] += 1
+
+    ordered = sorted(
+        groups.items(),
+        key=lambda item: (-item[1]["actions"], item[0]),
+    )
+    lines = []
+    for (diagnosis, action_type, fields), counts in ordered[:max(1, min(limit, 10))]:
+        field_label = "+".join(fields) if fields else "unknown_fields"
+        conclusive = counts["improved"] + counts["declined"] + counts["no_change"]
+        label = f"{diagnosis} / {action_type} / fields={field_label}"
+        lines.append(
+            f"- {label}: {counts['actions']} distinct action(s); "
+            f"{conclusive} sample-qualified "
+            f"({counts['improved']} improved, {counts['declined']} declined, "
+            f"{counts['no_change']} stable); "
+            f"{counts['inconclusive']} inconclusive."
+        )
+
+        if counts["actions"] < minimum_actions or conclusive < minimum_conclusive:
+            lines.append(
+                f"  Not enough evidence for a directional pattern: require at least "
+                f"{minimum_actions} distinct actions and {minimum_conclusive} "
+                "sample-qualified action outcomes in this exact family."
+            )
+            continue
+
+        improved_share = counts["improved"] / conclusive
+        declined_share = counts["declined"] / conclusive
+        if (
+            counts["improved"] >= minimum_conclusive
+            and improved_share >= directional_share
+        ):
+            lines.append(
+                "  Preliminary positive signal only. Reuse cautiously when the "
+                "diagnosis, changed fields, and video context are comparable; "
+                "this is not proof of causation."
+            )
+        elif (
+            counts["declined"] >= minimum_conclusive
+            and declined_share >= directional_share
+        ):
+            lines.append(
+                "  Preliminary negative signal only. Avoid treating this exact "
+                "approach as a default; this is not proof of causation."
+            )
+        else:
+            lines.append(
+                "  No consistent directional result. Do not label this family "
+                "as a winning or losing strategy."
+            )
+
+    return lines
+
+
 def format_learning_feedback_for_prompt(
     store,
     owner_key: str,
     limit: int = 6,
 ) -> str:
-    """Format evidence-calibrated outcomes and sample limitations for Gemini."""
+    """Format action-deduplicated, diagnosis/field-specific learning for Gemini."""
     try:
-        # Review the owner's bounded history so the summary is not dominated by
-        # a handful of the newest records. The store enforces owner scoping and
-        # caps this request at 100 rows.
+        # Both methods apply the verified store owner's filter and cap reads at
+        # 100 rows. Loading actions in one bounded call avoids one database
+        # request per observation window.
         evals = store.list_action_evaluations(limit=100)
     except Exception:
         return ""
@@ -461,7 +637,54 @@ def format_learning_feedback_for_prompt(
     if not evals:
         return ""
 
-    classified = []
+    try:
+        actions = store.list_strategy_actions(limit=100)
+    except Exception:
+        actions = []
+
+    actions_by_id = {
+        str(action.get("id")): action
+        for action in actions
+        if isinstance(action, dict) and action.get("id")
+    }
+
+    action_results = _collapse_action_evaluations(evals)
+
+    # Compatibility fallback for small stores/mocks and a few missing recent
+    # action rows. Production's bounded bulk read handles the normal path.
+    missing_ids = [
+        str(item.get("action_id"))
+        for item in action_results
+        if str(item.get("action_id") or "") not in actions_by_id
+    ]
+    if len(missing_ids) <= 10:
+        for action_id in missing_ids:
+            try:
+                action = store.get_strategy_action(action_id) or {}
+                if action:
+                    actions_by_id[action_id] = action
+            except Exception:
+                continue
+
+    eligible_results = []
+    unmapped_actions = 0
+    for result in action_results:
+        action = actions_by_id.get(str(result.get("action_id") or ""))
+        if not action:
+            unmapped_actions += 1
+            continue
+        status = str(action.get("status") or "").strip().lower()
+        if status and status not in {"auto_published", "approved_published"}:
+            continue
+        eligible_results.append(result)
+
+    if not eligible_results:
+        return (
+            "Empirical Learning from Past Automated Optimizations on this Channel:\\n"
+            "No owner-scoped, currently published strategy actions could be matched "
+            "to the stored evaluation history. Do not infer a strategy winner.\\n"
+        )
+
     outcome_counts = {
         "improved": 0,
         "declined": 0,
@@ -469,61 +692,71 @@ def format_learning_feedback_for_prompt(
         "inconclusive": 0,
     }
     reason_counts: Dict[str, int] = {}
-
-    for evaluation in evals:
-        outcome, diagnostics = _classify_stored_evaluation(evaluation)
+    for result in eligible_results:
+        outcome = result.get("action_outcome")
+        if outcome not in outcome_counts:
+            outcome = "inconclusive"
         outcome_counts[outcome] += 1
         if outcome == "inconclusive":
+            diagnostics = result.get("action_diagnostics") or {}
             reason_code = str(diagnostics.get("reason_code") or "unspecified")
             reason_counts[reason_code] = reason_counts.get(reason_code, 0) + 1
-        classified.append((evaluation, outcome, diagnostics))
 
     summary = [
-        "Evaluation coverage from stored channel optimization tests:",
+        "Action-level coverage (one vote per published metadata edit):",
         (
-            f"- Reviewed {len(evals)} test window(s): "
+            f"- Reviewed {len(evals)} observation window(s) across "
+            f"{len(eligible_results)} distinct action(s): "
             f"{outcome_counts['improved']} improved, "
             f"{outcome_counts['declined']} declined, "
             f"{outcome_counts['no_change']} stable, "
             f"{outcome_counts['inconclusive']} inconclusive."
         ),
+        "- Overlapping 7-, 14-, and 28-day windows are reconciled into one action result; "
+        "they are never counted as independent experiments.",
     ]
 
     if reason_counts:
         leading_reason = max(reason_counts.items(), key=lambda item: item[1])
         summary.append(
-            f"- Most common inconclusive reason: {leading_reason[0]} "
-            f"({leading_reason[1]} test window(s))."
+            f"- Most common inconclusive action reason: {leading_reason[0]} "
+            f"({leading_reason[1]} distinct action(s))."
         )
         summary.append(
             "- Inconclusive means insufficient or conflicting evidence, not success "
-            "and not failure. Do not generalize from these tests or raise confidence "
-            "because an inconclusive test exists."
+            "and not failure. Do not generalize from these edits or raise confidence "
+            "because an inconclusive result exists."
         )
 
     if outcome_counts["no_change"]:
         summary.append(
             "- Stable results are neutral evidence; do not present them as a growth win."
         )
+    if unmapped_actions:
+        summary.append(
+            f"- {unmapped_actions} action(s) could not be matched to current owner-scoped "
+            "action metadata and were excluded from strategy-family comparisons."
+        )
+
+    family_lines = _summarize_action_families(
+        eligible_results,
+        actions_by_id,
+        minimum_actions=5,
+        minimum_conclusive=3,
+        directional_share=0.75,
+        limit=6,
+    )
 
     examples = []
-    actions_cache: Dict[str, Dict[str, Any]] = {}
-    for evaluation, outcome, diagnostics in classified:
+    for result in eligible_results:
+        outcome = result.get("action_outcome")
         if outcome not in {"improved", "declined"}:
             continue
 
-        action_id = evaluation.get("action_id")
-        action = actions_cache.get(action_id)
-        if action is None:
-            try:
-                action = store.get_strategy_action(action_id) or {}
-            except Exception:
-                action = {}
-            actions_cache[action_id] = action
-
+        action = actions_by_id.get(str(result.get("action_id") or "")) or {}
         title = action.get("video_title") or "an earlier video"
-        days = evaluation.get("observation_days")
-        deltas = evaluation.get("metric_deltas") or {}
+        days = result.get("observation_days")
+        deltas = result.get("metric_deltas") or {}
         ctr_delta = deltas.get("ctr_delta_absolute")
         views_growth = deltas.get("views_growth_percent")
         delta_summary = ", ".join(filter(None, [
@@ -531,28 +764,40 @@ def format_learning_feedback_for_prompt(
             f"{views_growth:+.1f}% views" if _number(views_growth) else "",
         ])) or outcome
         tested_title = (action.get("proposed_metadata") or {}).get("title") or "(not recorded)"
+        diagnostics = result.get("action_diagnostics") or {}
         reason_code = diagnostics.get("reason_code") or "classified_with_sample_guardrails"
+        family = _action_learning_family(action)
+        family_label = (
+            f"{family[0]} / fields={'+'.join(family[2]) if family[2] else 'unknown_fields'}"
+        )
 
         examples.append(
-            f"- Video '{title}' ({days}-day test: {outcome.upper()}; "
-            f"{delta_summary}; reason: {reason_code}). Tested title: "
-            f"'{tested_title}'. "
+            f"- Video '{title}' ({days}-day action-level result: {outcome.upper()}; "
+            f"{delta_summary}; {family_label}; reason: {reason_code}). "
+            f"Tested title: '{tested_title}'. "
             + (
-                "Use this as a channel-specific positive example only where the current evidence is comparable; replicate this clarity cautiously when the evidence is comparable."
+                "Use as a channel-specific positive example only when the same "
+                "strategy family and context are comparable; replicate this clarity cautiously."
                 if outcome == "improved"
-                else "Avoid repeating the tested approach without a materially different, evidence-based rationale."
+                else "Avoid repeating the tested approach without a materially different, "
+                "evidence-based rationale."
             )
         )
         if len(examples) >= max(1, min(int(limit), 10)):
             break
 
     return (
-        "Empirical Learning from Past Automated Optimizations on this Channel:\n"
-        "Channel Strategy empirical evaluation guardrails:\n"
-        + "\n".join(summary)
-        + ("\nConclusive examples:\n" + "\n".join(examples) if examples else "")
-        + "\nOnly improved/declined outcomes with adequate samples may guide future proposals. "
-        "Use inconclusive and stable results as limits on confidence, not proof of causation.\n"
+        "Empirical Learning from Past Automated Optimizations on this Channel:\\n"
+        "Channel Strategy empirical evaluation guardrails:\\n"
+        + "\\n".join(summary)
+        + (
+            "\\nStrategy-family outcome rollups (grouped by diagnosis and exact changed fields):\\n"
+            + "\\n".join(family_lines)
+            if family_lines else ""
+        )
+        + ("\\nConclusive action-level examples:\\n" + "\\n".join(examples) if examples else "")
+        + "\\nOnly sample-qualified, action-level outcomes may guide future proposals. "
+        "Do not treat repeated windows as independent evidence, and do not claim causation.\\n"
     )
 
 
