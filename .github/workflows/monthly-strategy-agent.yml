@@ -61,6 +61,7 @@ jobs:
           STRATEGY_CADENCE: "monthly"
           STRATEGY_TRIGGER_SOURCE: ${{ github.event_name == 'workflow_dispatch' && 'workflow_dispatch' || 'schedule' }}
           STRATEGY_CATALOGUE_LIMIT: "all"
+          STRATEGY_ZILLIZ_RAG_ENABLED: ${{ vars.STRATEGY_ZILLIZ_RAG_ENABLED || 'false' }}
           STRATEGY_DERIVED_METRICS_ALLOWED: "false" # Enable only after YouTube approves this API client's additional-metrics use case.
           LOG_LEVEL: "INFO"
         run: python channel_strategy_worker.py --cadence=monthly
