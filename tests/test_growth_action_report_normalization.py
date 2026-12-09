@@ -169,6 +169,30 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
         self.assertIn("audience_discovery_evidence_refs", instructions)
         self.assertIn("application validates every reference", instructions)
 
+    def test_growth_evidence_contract_is_shared_with_openrouter_compatible_provider(self):
+        instructions = _strategy_prompt_instructions(
+            cadence="daily",
+            min_confidence_auto_publish=0.60,
+            learning_feedback="",
+            provider="openrouter",
+            include_growth_evidence=True,
+        )
+        self.assertIn("audience_discovery_evidence_refs", instructions)
+        self.assertIn("application validates every reference", instructions)
+
+    def test_non_available_evidence_package_cannot_verify_inner_report_rows(self):
+        snapshot = {"growth_evidence": {"status": "no_data", "channel": {
+            "devices": {"status": "available", "rows": [{"deviceType": "MOBILE", "views": 42}]}
+        }, "videos": []}}
+        report = {"growth_actions": [{
+            "action": "Try a mobile-first experiment.",
+            "audience_discovery_evidence_refs": [{"scope": "channel", "report": "devices", "row_index": 0}],
+            "audience_discovery_interpretation": "Mobile accounts for the returned views.",
+        }]}
+        action = _normalize_strategy_report(json.dumps(report), [], snapshot=snapshot)["growth_actions"][0]
+        self.assertEqual(action["audience_discovery_evidence_status"], "unverified")
+        self.assertEqual(action["verified_audience_discovery_evidence"], [])
+
     def test_growth_evidence_contract_is_shared_with_groq(self):
         instructions = _strategy_prompt_instructions(
             cadence="daily",
