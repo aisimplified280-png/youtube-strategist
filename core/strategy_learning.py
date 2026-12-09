@@ -173,7 +173,25 @@ def classify_evaluation_with_diagnostics(
             _sample_meets(base_views, 10) and _sample_meets(post_views, 10)
         )
 
-        if reach_insufficient and views_insufficient:
+        if not reach_values_present and not view_values_present:
+            reason_code = "reach_and_view_data_unavailable"
+            reason = (
+                "Neither comparable reach nor view totals were available for both "
+                "windows; missing values were not treated as zero."
+            )
+        elif not reach_values_present:
+            reason_code = "missing_impression_comparison"
+            reason = (
+                "CTR could not be judged because impressions were unavailable for "
+                "at least one of the two windows."
+            )
+        elif not view_values_present:
+            reason_code = "missing_view_comparison"
+            reason = (
+                "View growth could not be judged because views were unavailable "
+                "for at least one of the two windows."
+            )
+        elif reach_insufficient and views_insufficient:
             reason_code = "insufficient_reach_and_view_sample"
             reason = (
                 "Neither comparison met its minimum sample: CTR needs at least 50 "
@@ -181,21 +199,13 @@ def classify_evaluation_with_diagnostics(
                 "in both windows."
             )
         elif reach_insufficient:
-            reason_code = (
-                "missing_impression_comparison"
-                if not reach_values_present
-                else "insufficient_impression_sample"
-            )
+            reason_code = "insufficient_impression_sample"
             reason = (
                 "CTR could not be judged because both windows need at least 50 "
                 "reported impressions."
             )
         elif views_insufficient:
-            reason_code = (
-                "missing_view_comparison"
-                if not view_values_present
-                else "insufficient_view_sample"
-            )
+            reason_code = "insufficient_view_sample"
             reason = (
                 "View growth could not be judged because both windows need at least "
                 "10 reported views."
