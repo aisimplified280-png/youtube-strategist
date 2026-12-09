@@ -356,6 +356,18 @@ class TestLearningLoopAndRollback(TestCase):
                 "video_id": "kLK0N14PT1Y",
                 "observation_days": 14,
                 "outcome": "improved",
+                "baseline_metrics": {
+                    "impressions": 100,
+                    "ctr_percent": 2.0,
+                    "views": 20,
+                    "average_view_percentage": 40.0,
+                },
+                "post_metrics": {
+                    "impressions": 150,
+                    "ctr_percent": 2.85,
+                    "views": 25,
+                    "average_view_percentage": 42.0,
+                },
                 "metric_deltas": {"ctr_delta_absolute": 0.85, "views_growth_percent": 25.0},
             }
         ]
