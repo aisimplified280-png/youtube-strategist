@@ -1299,6 +1299,7 @@ Return JSON with exactly these top-level keys:
         "- Demographic and country rows are aggregate, potentially incomplete signals; never infer individual identities or unsupported audience traits.\n"
         "- subscribedStatus rows describe views/watch time by subscriber status, not subscribers gained. Per-video subscribersGained/subscribersLost reflect watch-page activity; channel totals include other YouTube surfaces.\n"
         "- Growth evidence is context for strategy only. It never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
+        "- Do not calculate custom ratios, cohorts, or scores from these new reports; use only the supplied YouTube report values as descriptive context.\n"
     )
     learning = str(learning_feedback or "").strip()
     learning_limit = 500 if cadence == "daily" else 900
