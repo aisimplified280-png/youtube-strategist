@@ -518,8 +518,25 @@ def _collapse_action_evaluations(
     return collapsed
 
 
-def _action_learning_family(action: Dict[str, Any]) -> Tuple[str, str, Tuple[str, ...]]:
-    """Fingerprint a strategy family from diagnosis and semantically changed fields."""
+_CONFIRMED_CREATOR_CONTENT_TYPES = {
+    "SHORTS", "VIDEO_ON_DEMAND", "LIVE_STREAM", "STORY",
+}
+
+
+def _action_learning_family(
+    action: Dict[str, Any],
+) -> Tuple[str, str, str, Tuple[str, ...]]:
+    """Fingerprint a strategy family within its trusted YouTube format cohort."""
+    evidence = action.get("evidence") or {}
+    raw_content_type = (
+        str(evidence.get("creator_content_type") or "").strip().upper()
+        if isinstance(evidence, dict) else ""
+    )
+    creator_content_type = (
+        raw_content_type
+        if raw_content_type in _CONFIRMED_CREATOR_CONTENT_TYPES
+        else "UNCONFIRMED"
+    )
     diagnosis = str(action.get("diagnosis") or "unknown").strip().lower() or "unknown"
     action_type = (
         str(action.get("action_type") or "metadata_optimization").strip().lower()
@@ -529,7 +546,7 @@ def _action_learning_family(action: Dict[str, Any]) -> Tuple[str, str, Tuple[str
         action.get("before_metadata") or {},
         action.get("proposed_metadata") or {},
     ))
-    return diagnosis, action_type, changed_fields
+    return creator_content_type, diagnosis, action_type, changed_fields
 
 
 def _is_learning_eligible_action(action: Dict[str, Any]) -> bool:
@@ -548,9 +565,9 @@ def _is_learning_eligible_action(action: Dict[str, Any]) -> bool:
 def _build_action_family_stats(
     action_results: List[Dict[str, Any]],
     actions_by_id: Dict[str, Dict[str, Any]],
-) -> Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]]:
-    """Count distinct eligible actions by diagnosis and semantic changed fields."""
-    groups: Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]] = {}
+) -> Dict[Tuple[str, str, str, Tuple[str, ...]], Dict[str, int]]:
+    """Count distinct eligible actions by format, diagnosis, and changed fields."""
+    groups: Dict[Tuple[str, str, str, Tuple[str, ...]], Dict[str, int]] = {}
     seen_action_ids = set()
 
     for result in action_results:
@@ -580,7 +597,7 @@ def _build_action_family_stats(
 
 
 def _directional_action_families(
-    family_stats: Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]],
+    family_stats: Dict[Tuple[str, str, str, Tuple[str, ...]], Dict[str, int]],
     *,
     minimum_actions: int = 5,
     minimum_conclusive: int = 3,
@@ -589,7 +606,7 @@ def _directional_action_families(
     """Return only families with enough independent outcomes for a directional hint."""
     directional = set()
     for family, counts in family_stats.items():
-        diagnosis, _action_type, fields = family
+        _creator_content_type, diagnosis, _action_type, fields = family
         # Without a known diagnosis and actual changed fields, the examples
         # cannot be considered members of a comparable strategy family.
         if diagnosis == "unknown" or not fields:
@@ -633,10 +650,13 @@ def _summarize_action_families(
     )
     lines = []
     for family, counts in ordered[:max(1, min(limit, 10))]:
-        diagnosis, action_type, fields = family
+        creator_content_type, diagnosis, action_type, fields = family
         field_label = "+".join(fields) if fields else "unknown_fields"
         conclusive = counts["improved"] + counts["declined"] + counts["no_change"]
-        label = f"{diagnosis} / {action_type} / fields={field_label}"
+        label = (
+            f"format={creator_content_type} / {diagnosis} / "
+            f"{action_type} / fields={field_label}"
+        )
         lines.append(
             f"- {label}: {counts['actions']} distinct action(s); "
             f"{conclusive} sample-qualified "
@@ -846,7 +866,7 @@ def format_learning_feedback_for_prompt(
         if family not in directional_families:
             continue
         family_label = (
-            f"{family[0]} / fields={'+'.join(family[2]) if family[2] else 'unknown_fields'}"
+            f"format={family[0]} / {family[1]} / fields={'+'.join(family[3]) if family[3] else 'unknown_fields'}"
         )
 
         examples.append(
