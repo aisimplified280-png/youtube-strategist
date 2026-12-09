@@ -673,14 +673,14 @@ def _summarize_action_families(
             )
         elif family in directional and counts["improved"] / conclusive >= directional_share:
             lines.append(
-                "  Preliminary positive signal only. Reuse cautiously when the "
-                "diagnosis, changed fields, and video context are comparable; "
+                "  Preliminary positive signal only. Reuse cautiously only when the "
+                "format, diagnosis, changed fields, and video context are comparable; "
                 "this is not proof of causation."
             )
         elif family in directional and counts["declined"] / conclusive >= directional_share:
             lines.append(
                 "  Preliminary negative signal only. Avoid treating this exact "
-                "approach as a default; this is not proof of causation."
+                "approach as a default within this format cohort; this is not proof of causation."
             )
         else:
             lines.append(
