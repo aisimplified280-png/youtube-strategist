@@ -37,6 +37,7 @@ from core.strategy_learning import (
     rollback_strategy_action,
 )
 from metadata_snapshot_worker import resolve_channel_owner
+from core.strategy_rag import retrieve_strategy_metadata_context
 from worker import (
     _cipher,
     _get_owner_credentials,
@@ -1174,6 +1175,18 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             snapshot = _inject_targeted_video_evidence(
                 snapshot, youtube, OWNER_CHANNEL_ID, target_video_id
             )
+        # Optional RAG contributes source-attributed metadata context only.
+        # The feature is default-off; retrieval errors never block the ordinary strategy.
+        rag_result = retrieve_strategy_metadata_context(snapshot, owner_key=owner_key)
+        if rag_result.get("context"):
+            snapshot["rag_metadata_context"] = rag_result["context"]
+        log.info(
+            "Strategy metadata RAG enabled=%s status=%s source_videos=%s error_type=%s",
+            rag_result.get("enabled", False),
+            rag_result.get("status", "unknown"),
+            rag_result.get("source_count", 0),
+            rag_result.get("error_type"),
+        )
         groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
         openrouter_api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
         openrouter_enabled = (
@@ -1305,6 +1318,9 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 "content_ideas": [],
                 "metadata_candidates": [],
             }
+
+        # Retrieved metadata is prompt-only and must not enter persisted snapshots.
+        snapshot.pop("rag_metadata_context", None)
 
         candidate_report = (
             _targeted_strategy_report(strategy_report, target_video_id)
