@@ -65,6 +65,53 @@ def _normalize_area(value: Any) -> str:
     return _AREA_ALIASES.get(raw, "other")
 
 
+def _infer_area_from_text(action: dict[str, Any]) -> str:
+    """Infer a broad action area without manufacturing performance evidence."""
+    text = " ".join(
+        str(action.get(key) or "")
+        for key in ("action", "reason")
+    ).casefold()
+
+    if any(term in text for term in (
+        "subscriber conversion", "conversion", "subs per 1,000",
+        "subscribers per 1,000",
+    )):
+        return "conversion"
+    if any(term in text for term in (
+        "retention", "opening hook", "first 30 seconds",
+        "first 15 seconds", "viewer drop", "average percentage viewed",
+        "pacing",
+    )):
+        return "retention"
+    if any(term in text for term in (
+        "packaging", "thumbnail", "click-through rate",
+        "click through rate", "low ctr", "title ctr",
+    )):
+        return "packaging"
+    if any(term in text for term in (
+        "watch time", "watchtime", "estimated minutes watched",
+        "minutes watched",
+    )):
+        return "channel_watch_time"
+    if any(term in text for term in (
+        "channel views", "total views", "views declined",
+        "view decline", "viewership decline",
+    )) or "views" in text:
+        return "channel_views"
+    if any(term in text for term in (
+        "subscriber growth", "subscriber gains", "subscribers gained",
+        "net subscribers", "channel subscribers", "subscribers",
+    )):
+        return "channel_subscribers"
+    if any(term in text for term in ("distribution", "reach")):
+        return "distribution"
+    if any(term in text for term in ("content idea", "content series", "topic idea")):
+        return "content_ideation"
+    if "community" in text:
+        return "community"
+    return "other"
+
+
 def _clean_ids(value: Any, allowed_ids: set[str]) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -111,6 +158,8 @@ def prioritize_growth_actions(
 
         area_raw = action.get("growth_area")
         area = _normalize_area(area_raw)
+        if area == "other":
+            area = _infer_area_from_text(action)
         if area == "other" and linked_rows:
             diagnoses = {
                 str(row.get("diagnosis") or "").strip().casefold()
