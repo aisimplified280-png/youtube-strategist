@@ -4,6 +4,7 @@ import unittest
 
 from core.strategy_learning import (
     _action_learning_family,
+    _build_action_family_stats,
     _collapse_action_evaluations,
     _directional_action_families,
     _summarize_action_families,
@@ -384,15 +385,11 @@ class ActionLevelLearningTests(unittest.TestCase):
 
         self.assertTrue(any("4 distinct action(s)" in line for line in lines))
         self.assertTrue(any("require at least 5 distinct actions" in line for line in lines))
-        self.assertEqual(
-            _directional_action_families(
-                # The same stats builder is covered through the summary text.
-                {},
-                minimum_actions=5,
-                minimum_conclusive=3,
-            ),
-            set(),
-        )
+        # Repeating one action row does not turn four independent edits into five.
+        results.append({"action_id": "title-0", "action_outcome": "improved"})
+        family_stats = _build_action_family_stats(results, actions)
+        self.assertEqual(next(iter(family_stats.values()))["actions"], 4)
+        self.assertEqual(_directional_action_families(family_stats), set())
 
     def test_directional_family_requires_independent_action_majority(self):
         actions = {
