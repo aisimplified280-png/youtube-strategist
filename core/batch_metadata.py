@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlparse
 from openpyxl import load_workbook
 
 import youtube_analytics_connector as connector
+from core.metadata_diff import metadata_changed_fields
 
 logger = logging.getLogger("batch_metadata")
 
@@ -372,10 +373,7 @@ def revalidate_batch_row(row: Dict[str, Any]) -> Dict[str, Any]:
     proposed = row.get("proposed") or {}
     video_id = row.get("video_id") or ""
 
-    changed_fields = [
-        field for field in ("title", "description", "tags")
-        if before.get(field, [] if field == "tags" else "") != proposed.get(field, [] if field == "tags" else "")
-    ]
+    changed_fields = metadata_changed_fields(before, proposed)
     row["changed_fields"] = changed_fields
 
     if not changed_fields:
