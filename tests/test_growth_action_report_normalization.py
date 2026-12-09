@@ -67,6 +67,88 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
         self.assertEqual(action["evidence_level"], "exploratory")
         self.assertEqual(action["model_priority"], "Urgent")
 
+    def test_growth_action_evidence_reference_attaches_exact_channel_row(self):
+        snapshot = {"growth_evidence": {"status": "available", "channel": {
+            "devices": {"status": "available", "rows": [{"deviceType": "MOBILE", "views": 42}]}
+        }, "videos": []}}
+        report = {"growth_actions": [{
+            "action": "Consider a mobile-first viewing experiment.",
+            "growth_area": "content_ideation",
+            "audience_discovery_evidence_refs": [{"scope": "channel", "report": "devices", "row_index": 0}],
+            "audience_discovery_interpretation": "Mobile accounts for the supplied 42 views.",
+        }]}
+        action = _normalize_strategy_report(json.dumps(report), [], snapshot=snapshot)["growth_actions"][0]
+        self.assertEqual(action["audience_discovery_evidence_status"], "verified")
+        self.assertEqual(action["verified_audience_discovery_evidence"][0]["row"], {"deviceType": "MOBILE", "views": 42})
+
+    def test_video_evidence_reference_requires_exact_video_scope(self):
+        snapshot = {"growth_evidence": {"status": "available", "channel": {}, "videos": [{
+            "video_id": "abcdefghijk", "title": "Video A",
+            "reports": {"search_terms": {"status": "available", "rows": [{"insightTrafficSourceDetail": "gemini ai", "views": 7}]}},
+        }]}}
+        report = {"growth_actions": [{
+            "action": "Align topic framing with observed search terms.",
+            "audience_discovery_evidence_refs": [{
+                "scope": "video", "report": "search_terms", "video_id": "abcdefghijk", "row_index": 0,
+            }],
+            "audience_discovery_interpretation": "A search term was returned for Video A.",
+        }]}
+        action = _normalize_strategy_report(json.dumps(report), [], snapshot=snapshot)["growth_actions"][0]
+        verified = action["verified_audience_discovery_evidence"][0]
+        self.assertEqual(action["audience_discovery_evidence_status"], "verified")
+        self.assertEqual(verified["video_id"], "abcdefghijk")
+        self.assertEqual(verified["video_title"], "Video A")
+
+    def test_unavailable_or_suppressed_report_cannot_verify_a_claim(self):
+        for status in ("no_rows", "unavailable"):
+            snapshot = {"growth_evidence": {"status": "available", "channel": {
+                "geography": {"status": status, "rows": []}
+            }, "videos": []}}
+            report = {"growth_actions": [{
+                "action": "Explore geographic content relevance.",
+                "audience_discovery_evidence_refs": [{"scope": "channel", "report": "geography", "row_index": 0}],
+                "audience_discovery_interpretation": "A country segment dominates.",
+            }]}
+            action = _normalize_strategy_report(json.dumps(report), [], snapshot=snapshot)["growth_actions"][0]
+            self.assertEqual(action["audience_discovery_evidence_status"], "unverified")
+            self.assertEqual(action["audience_discovery_interpretation"], "")
+            self.assertEqual(action["verified_audience_discovery_evidence"], [])
+
+    def test_wrong_video_id_and_out_of_range_row_are_rejected(self):
+        snapshot = {"growth_evidence": {"status": "available", "channel": {}, "videos": [{
+            "video_id": "abcdefghijk", "title": "Video A",
+            "reports": {"traffic_sources": {"status": "available", "rows": [{"views": 5}]}},
+        }]}}
+        refs = [
+            {"scope": "video", "report": "traffic_sources", "video_id": "zzzzzzzzzzz", "row_index": 0},
+            {"scope": "video", "report": "traffic_sources", "video_id": "abcdefghijk", "row_index": 2},
+            {"scope": "channel", "report": "traffic_sources", "row_index": 0},
+        ]
+        for ref in refs:
+            report = {"growth_actions": [{
+                "action": "Review discovery alignment.", "audience_discovery_evidence_refs": [ref],
+                "audience_discovery_interpretation": "Unsupported report claim.",
+            }]}
+            action = _normalize_strategy_report(json.dumps(report), [], snapshot=snapshot)["growth_actions"][0]
+            self.assertEqual(action["audience_discovery_evidence_status"], "unverified")
+            self.assertEqual(action["verified_audience_discovery_evidence"], [])
+
+    def test_freeform_audience_claim_without_structured_reference_is_discarded(self):
+        report = {"growth_actions": [{
+            "action": "Try a regional content series.",
+            "audience_discovery_interpretation": "Most viewers are from one country.",
+        }]}
+        action = _normalize_strategy_report(json.dumps(report), [])["growth_actions"][0]
+        self.assertEqual(action["audience_discovery_evidence_status"], "unverified")
+        self.assertEqual(action["audience_discovery_interpretation"], "")
+        self.assertEqual(action["verified_audience_discovery_evidence"], [])
+
+    def test_unreferenced_growth_action_remains_valid_but_makes_no_audience_claim(self):
+        report = {"growth_actions": [{"action": "Test a new content format.", "growth_area": "content_ideation"}]}
+        action = _normalize_strategy_report(json.dumps(report), [])["growth_actions"][0]
+        self.assertEqual(action["audience_discovery_evidence_status"], "not_claimed")
+        self.assertEqual(action["audience_discovery_interpretation"], "")
+
     def test_growth_evidence_is_not_used_as_a_priority_source(self):
         instructions = _strategy_prompt_instructions(
             cadence="daily",
@@ -84,6 +166,32 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
         self.assertIn("no_rows means no report rows were returned (not zero)", instructions)
         self.assertIn("Existing validated metrics remain the only priority source", instructions)
         self.assertIn("never expands eligible video IDs", instructions)
+        self.assertIn("audience_discovery_evidence_refs", instructions)
+        self.assertIn("application validates every reference", instructions)
+
+    def test_growth_evidence_contract_is_shared_with_openrouter_compatible_provider(self):
+        instructions = _strategy_prompt_instructions(
+            cadence="daily",
+            min_confidence_auto_publish=0.60,
+            learning_feedback="",
+            provider="openrouter",
+            include_growth_evidence=True,
+        )
+        self.assertIn("audience_discovery_evidence_refs", instructions)
+        self.assertIn("application validates every reference", instructions)
+
+    def test_non_available_evidence_package_cannot_verify_inner_report_rows(self):
+        snapshot = {"growth_evidence": {"status": "no_data", "channel": {
+            "devices": {"status": "available", "rows": [{"deviceType": "MOBILE", "views": 42}]}
+        }, "videos": []}}
+        report = {"growth_actions": [{
+            "action": "Try a mobile-first experiment.",
+            "audience_discovery_evidence_refs": [{"scope": "channel", "report": "devices", "row_index": 0}],
+            "audience_discovery_interpretation": "Mobile accounts for the returned views.",
+        }]}
+        action = _normalize_strategy_report(json.dumps(report), [], snapshot=snapshot)["growth_actions"][0]
+        self.assertEqual(action["audience_discovery_evidence_status"], "unverified")
+        self.assertEqual(action["verified_audience_discovery_evidence"], [])
 
     def test_growth_evidence_contract_is_shared_with_groq(self):
         instructions = _strategy_prompt_instructions(
@@ -96,6 +204,8 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
         self.assertIn("cite the exact report name", instructions)
         self.assertIn("unavailable means no conclusion can be drawn", instructions)
         self.assertIn("Do not calculate custom ratios, cohorts, or scores", instructions)
+        self.assertIn("audience_discovery_evidence_refs", instructions)
+        self.assertIn("application attaches verified source rows", instructions)
 
 
 if __name__ == "__main__":

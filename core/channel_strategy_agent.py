@@ -1008,6 +1008,86 @@ def _consume_groq_stream(
     return final_text, metadata
 
 
+def _validate_growth_action_evidence_refs(
+    actions: List[Dict[str, Any]],
+    growth_evidence: Any,
+) -> List[Dict[str, Any]]:
+    """Attach only exact, available audience/discovery rows cited by the model."""
+    source = growth_evidence if isinstance(growth_evidence, dict) else {}
+    source_available = str(source.get("status") or "").strip().lower() == "available"
+    channel = source.get("channel") if isinstance(source.get("channel"), dict) else {}
+    videos = source.get("videos") if isinstance(source.get("videos"), list) else []
+    video_by_id = {
+        str(video.get("video_id") or ""): video
+        for video in videos if isinstance(video, dict) and video.get("video_id")
+    }
+    channel_reports = {"audience_demographics", "geography", "devices", "subscriber_status"}
+    video_reports = {"traffic_sources", "search_terms", "audience_demographics", "subscriber_status"}
+    normalized = []
+    for original in actions or []:
+        if not isinstance(original, dict):
+            continue
+        action = dict(original)
+        refs = action.get("audience_discovery_evidence_refs")
+        interpretation = str(action.get("audience_discovery_interpretation") or "").strip()[:800]
+        if not isinstance(refs, list) or not refs:
+            action.pop("audience_discovery_evidence_refs", None)
+            action["audience_discovery_evidence_status"] = "unverified" if interpretation else "not_claimed"
+            action["audience_discovery_interpretation"] = ""
+            action["verified_audience_discovery_evidence"] = []
+            normalized.append(action)
+            continue
+        verified, invalid = [], False
+        for ref in refs[:4]:
+            if not isinstance(ref, dict):
+                invalid = True
+                break
+            scope = str(ref.get("scope") or "").strip().lower()
+            report_name = str(ref.get("report") or "").strip()
+            row_index = ref.get("row_index")
+            if not isinstance(row_index, int) or isinstance(row_index, bool) or row_index < 0:
+                invalid = True
+                break
+            if scope == "channel" and report_name in channel_reports:
+                report = channel.get(report_name)
+                video_id, video_title = "", ""
+            elif scope == "video" and report_name in video_reports:
+                video_id = str(ref.get("video_id") or "").strip()
+                video = video_by_id.get(video_id)
+                if not video:
+                    invalid = True
+                    break
+                reports = video.get("reports") if isinstance(video.get("reports"), dict) else {}
+                report = reports.get(report_name)
+                video_title = str(video.get("title") or "Untitled video")[:120]
+            else:
+                invalid = True
+                break
+            if not source_available or not isinstance(report, dict) or str(report.get("status") or "").lower() != "available":
+                invalid = True
+                break
+            rows = report.get("rows")
+            if not isinstance(rows, list) or row_index >= len(rows) or not isinstance(rows[row_index], dict):
+                invalid = True
+                break
+            verified.append({
+                "scope": scope, "report": report_name, "row_index": row_index,
+                **({"video_id": video_id, "video_title": video_title} if scope == "video" else {}),
+                "row": dict(rows[row_index]),
+            })
+        action.pop("audience_discovery_evidence_refs", None)
+        if invalid or not verified:
+            action["audience_discovery_evidence_status"] = "unverified"
+            action["audience_discovery_interpretation"] = ""
+            action["verified_audience_discovery_evidence"] = []
+        else:
+            action["audience_discovery_evidence_status"] = "verified"
+            action["audience_discovery_interpretation"] = interpretation
+            action["verified_audience_discovery_evidence"] = verified
+        normalized.append(action)
+    return normalized
+
+
 def _normalize_strategy_report(
     text: str,
     opportunities: List[Dict[str, Any]],
@@ -1073,8 +1153,12 @@ def _normalize_strategy_report(
     report["metadata_candidates"] = clean_candidates
     report["patterns"] = _dict_list(report.get("patterns"), 8)
     source_snapshot = snapshot if isinstance(snapshot, dict) else {}
-    report["growth_actions"] = prioritize_growth_actions(
+    validated_growth_actions = _validate_growth_action_evidence_refs(
         _dict_list(report.get("growth_actions"), 8),
+        source_snapshot.get("growth_evidence"),
+    )
+    report["growth_actions"] = prioritize_growth_actions(
+        validated_growth_actions,
         source_snapshot.get("opportunities") or [],
         period_deltas=source_snapshot.get("period_deltas_percent") or {},
         channel_metrics_status=source_snapshot.get("channel_metrics_status") or "",
@@ -1324,6 +1408,10 @@ Return JSON with exactly these top-level keys:
             "- Respect each report status: available means returned rows may be described; no_rows means no report rows were returned (not zero); unavailable means no conclusion can be drawn. Never fill missing values with zero.\n"
             "- Use report evidence to suggest topics, discovery alignment, or audience-aware experiments, but do not use it to create performance diagnoses or alter deterministic priority tiers. Existing validated metrics remain the only priority source.\n"
             "- Growth evidence never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
+            "- For each growth_action using audience/discovery evidence, return audience_discovery_evidence_refs: up to 4 objects with exact scope (channel or video), exact report key, zero-based row_index, and video_id for video scope. Only reference rows in reports whose status is available.\n"
+            "- Put the strategic interpretation separately in audience_discovery_interpretation. Never put invented observations or metric values there; the application attaches verified source rows.\n"
+            "- The application validates every reference against the current snapshot. If a reference is absent or invalid, the audience/discovery interpretation is discarded and the action is marked unverified.\n"
+            "- Keep performance facts from existing opportunity/channel metrics separate from audience/discovery context. Audience/discovery evidence cannot promote deterministic priority tiers.\n"
             "- Do not calculate custom ratios, cohorts, or scores from these new reports; use only the supplied YouTube report values as descriptive context.\n"
         )
     learning = str(learning_feedback or "").strip()
