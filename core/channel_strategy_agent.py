@@ -1270,7 +1270,6 @@ Rules:
 - The configured autonomous-publish confidence threshold is {threshold:.2f}. Decision values: auto_publish (confidence >= {threshold:.2f}), review, no_change.
 - auto_publish is permitted only for clear evidence-backed packaging issues at confidence >= {threshold:.2f}; review requires confidence >= 0.60 or a specific creator decision; otherwise no_change.
 - Do not inflate confidence. A separate gatekeeper and owner policy remain authoritative.
-- growth_actions need growth_area (packaging, retention, distribution, conversion, channel_views, channel_watch_time, channel_subscribers, content_ideation, community, other); link only directly supporting supplied video IDs. System sets final priority from evidence.
 - Return keys: executive_summary, patterns, growth_actions, content_ideas, metadata_candidates. Limit arrays to 5 each; use exact video IDs.
 """
     else:
