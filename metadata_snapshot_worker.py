@@ -117,16 +117,31 @@ def resolve_channel_owner(store, cipher, channel_id: str):
         owner_key = record.get("owner_key")
         if not owner_key:
             continue
+        stage = "credential_load"
         try:
             credentials = _get_owner_credentials(store, owner_key, cipher)
+            stage = "youtube_owner_verification"
             youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
             response = youtube.channels().list(part="id", mine=True).execute()
             channel_ids = {item.get("id") for item in (response.get("items") or [])}
             if channel_id in channel_ids:
                 matches.append((owner_key, youtube))
-        except Exception:
-            # Never print credential identifiers or token-related error details.
-            log.warning("Skipping a stored YouTube OAuth grant that could not verify channel ownership.")
+            else:
+                # Do not log channel IDs, owner keys, or any credential material.
+                log.warning(
+                    "A stored YouTube OAuth grant returned successfully but did not verify "
+                    "the configured owner channel (stage=%s).",
+                    stage,
+                )
+        except Exception as exc:
+            # Exception class and stage are safe diagnostics; never log the message,
+            # which may contain token, account, or API response details.
+            log.warning(
+                "Skipping a stored YouTube OAuth grant that could not verify channel "
+                "ownership (stage=%s, exception_type=%s).",
+                stage,
+                type(exc).__name__,
+            )
 
     if len(matches) != 1:
         raise RuntimeError(
