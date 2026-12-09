@@ -20,6 +20,7 @@ import youtube_analytics_connector as connector
 import youtube_dashboard
 from core.growth_evidence import collect_growth_evidence, compact_growth_evidence
 from core.metadata_diff import metadata_changed_fields
+from core.growth_prioritization import prioritize_growth_actions
 from core.channel_intelligence import discover_scheduled_uploads
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -1006,7 +1007,11 @@ def _consume_groq_stream(
     return final_text, metadata
 
 
-def _normalize_strategy_report(text: str, opportunities: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _normalize_strategy_report(
+    text: str,
+    opportunities: List[Dict[str, Any]],
+    snapshot: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Apply the same source-ID and decision sanitization to every provider's response."""
     report = _clean_json(text)
     if not isinstance(report, dict):
@@ -1066,7 +1071,14 @@ def _normalize_strategy_report(text: str, opportunities: List[Dict[str, Any]]) -
             break
     report["metadata_candidates"] = clean_candidates
     report["patterns"] = _dict_list(report.get("patterns"), 8)
-    report["growth_actions"] = _dict_list(report.get("growth_actions"), 8)
+    source_snapshot = snapshot if isinstance(snapshot, dict) else {}
+    report["growth_actions"] = prioritize_growth_actions(
+        _dict_list(report.get("growth_actions"), 8),
+        source_snapshot.get("opportunities") or [],
+        period_deltas=source_snapshot.get("period_deltas_percent") or {},
+        channel_metrics_status=source_snapshot.get("channel_metrics_status") or "",
+        previous_metrics_status=source_snapshot.get("previous_metrics_status") or "",
+    )
     report["content_ideas"] = _dict_list(report.get("content_ideas"), 5)
     report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
     return report
@@ -1280,7 +1292,7 @@ Safety and evidence rules:
 Return JSON with exactly these top-level keys:
 - executive_summary: string
 - patterns: up to 8 objects (pattern, evidence, implication, confidence)
-- growth_actions: up to 8 objects (action, priority, reason, related_video_ids)
+- growth_actions: up to 8 objects (action, growth_area, priority, reason, related_video_ids). growth_area must be one of packaging, retention, distribution, conversion, channel_views, channel_watch_time, channel_subscribers, content_ideation, community, other. Use related_video_ids only for exact supplied opportunities that directly support the action; otherwise use an empty list. The system assigns final priority from evidence, not your priority label.
 - content_ideas: up to 5 objects (topic, hook, format, evidence, subscriber_potential)
 - metadata_candidates: up to 5 objects (video_id, reason, priority, diagnosis, fields_to_modify, proposed_title, proposed_description, proposed_tags, proposed_hashtags, confidence, factual_evidence, risk_classification, decision, rationale)
 """
@@ -1498,7 +1510,7 @@ def generate_strategy_report(
         validated_report: Dict[str, Any] = {}
 
         def validate_strategy_response(raw_text: str):
-            report = _normalize_strategy_report(raw_text, eligible_metadata_sources)
+            report = _normalize_strategy_report(raw_text, eligible_metadata_sources, snapshot=snapshot)
             validated_report.clear()
             validated_report.update(report)
             return report
@@ -1510,7 +1522,7 @@ def generate_strategy_report(
             progress_callback=progress_callback,
         )
         report = validated_report or _normalize_strategy_report(
-            raw_text, eligible_metadata_sources
+            raw_text, eligible_metadata_sources, snapshot=snapshot
         )
         return report, provider_name.lower() + ":" + selected_model
 
@@ -1696,7 +1708,7 @@ def generate_strategy_report(
             continue
 
         try:
-            report = _normalize_strategy_report(streamed_text, eligible_metadata_sources)
+            report = _normalize_strategy_report(streamed_text, eligible_metadata_sources, snapshot=snapshot)
             if progress_callback:
                 progress_callback({
                     "provider": "gemini",
@@ -1875,7 +1887,7 @@ def generate_strategy_report(
             continue
 
         try:
-            report = _normalize_strategy_report(streamed_text, eligible_metadata_sources)
+            report = _normalize_strategy_report(streamed_text, eligible_metadata_sources, snapshot=snapshot)
             if progress_callback:
                 progress_callback({
                     "provider": "groq",

@@ -720,16 +720,45 @@ def render_strategy_activity(store, youtube=None):
                                 f"Confidence: {item.get('confidence', 'Not stated')}"
                             )
             if actions:
-                with st.expander(f"Recommended growth actions ({len(actions)})", expanded=True):
+                with st.expander(f"Prioritized growth actions ({len(actions)})", expanded=True):
+                    st.caption(
+                        "Priority is assigned from measured video opportunities and verified channel-period trends, "
+                        "not from the model's own priority label. Audience and search reports remain descriptive context."
+                    )
                     for item in actions:
-                        st.markdown(
-                            f"**{item.get('priority', 'Action')}: "
-                            f"{item.get('action', 'Review channel')}**"
+                        rank = item.get("priority_rank")
+                        tier = item.get("priority_tier")
+                        heading = (
+                            f"P{rank} · {tier} priority"
+                            if rank and tier
+                            else f"Model-suggested priority: {item.get('priority', 'Not ranked')}"
                         )
+                        st.markdown(
+                            f"**{heading}: {item.get('action', 'Review channel')}**"
+                        )
+                        if item.get("growth_area"):
+                            st.caption(
+                                "Growth area: "
+                                + str(item.get("growth_area")).replace("_", " ").title()
+                            )
                         st.write(item.get("reason") or "")
+                        if item.get("priority_reason"):
+                            st.caption(item["priority_reason"])
+                        for evidence in item.get("evidence_basis") or []:
+                            score = evidence.get("opportunity_score")
+                            score_text = (
+                                f" · existing opportunity score {score:g}"
+                                if isinstance(score, (int, float)) and not isinstance(score, bool)
+                                else ""
+                            )
+                            st.caption(
+                                f"Measured {evidence.get('diagnosis', 'video')} evidence — "
+                                f"{evidence.get('title', 'Untitled video')}{score_text}. "
+                                + " ".join(evidence.get("reasons") or [])
+                            )
                         related = item.get("related_video_ids") or []
                         if related:
-                            st.caption("Related videos: " + ", ".join(str(value) for value in related))
+                            st.caption("Supporting videos: " + ", ".join(str(value) for value in related))
             if ideas:
                 with st.expander(f"Content opportunities ({len(ideas)})", expanded=False):
                     for item in ideas:
