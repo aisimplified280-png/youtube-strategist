@@ -1187,7 +1187,11 @@ def _build_compact_strategy_evidence(
         "period_deltas_percent": snapshot.get("period_deltas_percent") or {},
         "traffic_sources_status": snapshot.get("traffic_sources_status"),
         "traffic_sources": (snapshot.get("traffic_sources") or [])[:5],
-        "growth_evidence": compact_growth_evidence(snapshot.get("growth_evidence") or {}),
+        "growth_evidence": compact_growth_evidence(
+            snapshot.get("growth_evidence") or {},
+            max_videos=1 if description_chars <= 180 else 3,
+            row_limit=2 if description_chars <= 180 else 6,
+        ),
         "reach_status": snapshot.get("reach_status"),
         "video_analytics_statuses": (snapshot.get("video_analytics_statuses") or [])[:3],
         "daily_trend_status": snapshot.get("daily_trend_status"),
