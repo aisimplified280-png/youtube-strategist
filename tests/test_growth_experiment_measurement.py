@@ -114,6 +114,62 @@ class GrowthExperimentMeasurementTests(unittest.TestCase):
             {"packaging", "retention"},
         )
 
+    def test_shorts_and_long_form_are_separate_learning_families(self):
+        evaluations = []
+        actions = []
+        for index in range(5):
+            short_id = f"short-{index}"
+            long_id = f"long-{index}"
+            evaluations.append(evaluation(short_id, 14, "improved"))
+            evaluations.append(evaluation(long_id, 14, "declined"))
+            short_action = action(short_id)
+            short_action["evidence"] = {"creator_content_type": "SHORTS"}
+            long_action = action(long_id)
+            long_action["evidence"] = {"creator_content_type": "VIDEO_ON_DEMAND"}
+            actions.extend([short_action, long_action])
+
+        summary = summarize_growth_experiments(evaluations, actions)
+        self.assertEqual(len(summary["families"]), 2)
+        signals = {
+            row["creator_content_type"]: row["learning_signal"]
+            for row in summary["families"]
+        }
+        self.assertEqual(signals["SHORTS"], "consistent_positive")
+        self.assertEqual(signals["VIDEO_ON_DEMAND"], "consistent_negative")
+
+    def test_unconfirmed_format_is_not_guessed_or_pooled_with_shorts(self):
+        short_action = action("short")
+        short_action["evidence"] = {"creator_content_type": "SHORTS"}
+        unknown_action = action("unknown")
+        unknown_action["evidence"] = {"creator_content_type": "UNSPECIFIED"}
+        summary = summarize_growth_experiments(
+            [
+                evaluation("short", 14, "improved"),
+                evaluation("unknown", 14, "improved"),
+            ],
+            [short_action, unknown_action],
+        )
+        self.assertEqual(len(summary["families"]), 2)
+        self.assertEqual(
+            {row["creator_content_type"] for row in summary["families"]},
+            {"SHORTS", "UNCONFIRMED"},
+        )
+        self.assertTrue(
+            all(row["learning_signal"] == "insufficient_evidence" for row in summary["families"])
+        )
+
+    def test_directional_signal_requires_minimum_independent_actions(self):
+        actions = []
+        evaluations = []
+        for index in range(4):
+            action_id = f"small-{index}"
+            item = action(action_id)
+            item["evidence"] = {"creator_content_type": "SHORTS"}
+            actions.append(item)
+            evaluations.append(evaluation(action_id, 14, "improved"))
+        summary = summarize_growth_experiments(evaluations, actions)
+        self.assertEqual(summary["families"][0]["learning_signal"], "insufficient_evidence")
+
     def test_inconclusive_reason_and_metrics_are_exposed(self):
         summary = summarize_growth_experiments(
             [evaluation("a1", 14, "inconclusive")],
