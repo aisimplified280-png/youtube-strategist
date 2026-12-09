@@ -399,18 +399,20 @@ def fetch_daily_video_activity(
                     params["video_id"] = "in.(" + ",".join(sorted(selected_ids)) + ")"
                 stored = store._request("GET", "channel_video_daily_metrics", params=params) or []
                 for item in stored:
+                    # _aggregate_reporting_rows expects the source-report column
+                    # names. Map persisted Supabase columns back to that schema.
                     raw_rows.append({
-                        "video": item.get("video_id"),
-                        "day": item.get("metric_date"),
+                        "video_id": item.get("video_id"),
+                        "date": item.get("metric_date"),
                         "views": item.get("views"),
-                        "estimatedMinutesWatched": item.get("watch_time_minutes"),
-                        "averageViewDuration": item.get("average_view_duration_seconds"),
-                        "averageViewPercentage": item.get("average_view_percentage"),
+                        "watch_time_minutes": item.get("watch_time_minutes"),
+                        "average_view_duration_seconds": item.get("average_view_duration_seconds"),
+                        "average_view_duration_percentage": item.get("average_view_percentage"),
                         "likes": item.get("likes"),
                         "comments": item.get("comments"),
                         "shares": item.get("shares"),
-                        "subscribersGained": item.get("subscribers_gained"),
-                        "subscribersLost": item.get("subscribers_lost"),
+                        "subscribers_gained": item.get("subscribers_gained"),
+                        "subscribers_lost": item.get("subscribers_lost"),
                     })
                 if len(stored) < 1000:
                     break
