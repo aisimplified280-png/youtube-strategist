@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from core.growth_evidence_coverage import summarize_growth_evidence_coverage
+
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _REPORT_SOURCE = "YouTube Analytics API reports.query"
 _PRIVACY_NOTE = (
@@ -252,7 +254,7 @@ def collect_growth_evidence(
         for report in (video.get("reports") or {}).values()
     )
     available_count = sum(status == "available" for status in statuses)
-    return {
+    evidence = {
         "status": "available" if available_count else "no_data",
         "period": dict(period or {}),
         "video_scope_count": len(video_reports),
@@ -265,6 +267,8 @@ def collect_growth_evidence(
         ),
         "privacy_note": _PRIVACY_NOTE,
     }
+    evidence["coverage"] = summarize_growth_evidence_coverage(evidence)
+    return evidence
 
 
 def _compact_report(report: Any, row_limit: int) -> dict[str, Any]:
