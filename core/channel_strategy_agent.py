@@ -1314,10 +1314,16 @@ Return JSON with exactly these top-level keys:
     if include_growth_evidence:
         instructions += (
             "\nGrowth-evidence interpretation rules:\n"
-            "- Search-term rows are YouTube Search referrers only; missing rows may be threshold-suppressed, not zero.\n"
-            "- Demographic and country rows are aggregate, potentially incomplete signals; never infer individual identities or unsupported audience traits.\n"
+            "- Use available audience/discovery rows as descriptive support for relevant growth_actions, patterns, and content_ideas; cite the exact report name and, for video reports, the supplied video title/ID in the evidence text.\n"
+            "- Separate the observed report fact (including its supplied value) from the strategic interpretation or suggested next step. Do not present an interpretation as a measured fact.\n"
+            "- Search-term rows are YouTube Search referrers only; use the exact returned terms and values. Missing rows may be threshold-suppressed, not zero, and must never be described as evidence that demand does not exist.\n"
+            "- Traffic-source rows describe the returned report period and video scope only. Do not generalize a shortlisted video's sources to the whole channel.\n"
+            "- Demographic and country rows are aggregate, potentially incomplete signals; never infer individual identities, a complete audience profile, or unsupported audience traits. Do not treat a partial segment as representative of all viewers.\n"
+            "- Device rows describe the returned device breakdown only; do not infer viewer intent or viewing context.\n"
             "- subscribedStatus rows describe views/watch time by subscriber status, not subscribers gained. Per-video subscribersGained/subscribersLost reflect watch-page activity; channel totals include other YouTube surfaces.\n"
-            "- Growth evidence is context for strategy only. It never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
+            "- Respect each report status: available means returned rows may be described; no_rows means no report rows were returned (not zero); unavailable means no conclusion can be drawn. Never fill missing values with zero.\n"
+            "- Use report evidence to suggest topics, discovery alignment, or audience-aware experiments, but do not use it to create performance diagnoses or alter deterministic priority tiers. Existing validated metrics remain the only priority source.\n"
+            "- Growth evidence never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
             "- Do not calculate custom ratios, cohorts, or scores from these new reports; use only the supplied YouTube report values as descriptive context.\n"
         )
     learning = str(learning_feedback or "").strip()
