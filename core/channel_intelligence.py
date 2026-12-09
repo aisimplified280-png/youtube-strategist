@@ -390,14 +390,11 @@ def fetch_daily_video_activity(
                 params = {
                     "select": "video_id,metric_date,views,watch_time_minutes,average_view_duration_seconds,average_view_percentage,likes,comments,shares,subscribers_gained,subscribers_lost",
                     "owner_key": f"eq.{owner_key}",
-                    "metric_date": f"gte.{start_date.isoformat()}",
+                    "and": f"(metric_date.gte.{start_date.isoformat()},metric_date.lte.{end_date.isoformat()})",
                     "order": "metric_date.asc",
                     "limit": "1000",
                     "offset": str(offset),
                 }
-                if end_date:
-                    params["metric_date"] = f"gte.{start_date.isoformat()}"
-                    params["and"] = f"(metric_date.lte.{end_date.isoformat()})"
                 if selected_ids:
                     params["video_id"] = "in.(" + ",".join(sorted(selected_ids)) + ")"
                 stored = store._request("GET", "channel_video_daily_metrics", params=params) or []
@@ -458,6 +455,13 @@ def fetch_daily_video_activity(
                     _release_reporting_download(store, owner_key, report)
                 except Exception as ledger_error:
                     log.warning("Unable to release Reporting API download lease report_id=%s error=%s", report.get("id"), type(ledger_error).__name__)
+            for claimed in claimed_reports or []:
+                try:
+                    _release_reporting_download(store, owner_key, claimed)
+                except Exception as ledger_error:
+                    log.warning("Unable to release Reporting API download lease report_id=%s error=%s", claimed.get("id"), type(ledger_error).__name__)
+            if claimed_reports is not None:
+                claimed_reports.clear()
             raise
     return _aggregate_reporting_rows(raw_rows)
 
