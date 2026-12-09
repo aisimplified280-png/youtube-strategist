@@ -1523,7 +1523,7 @@ def generate_strategy_report(
             progress_callback=progress_callback,
         )
         report = validated_report or _normalize_strategy_report(
-            raw_text, eligible_metadata_sources
+            raw_text, eligible_metadata_sources, snapshot=snapshot
         )
         return report, provider_name.lower() + ":" + selected_model
 
