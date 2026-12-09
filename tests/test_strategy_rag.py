@@ -132,6 +132,7 @@ class StrategyPromptRagEvidenceTests(unittest.TestCase):
             min_confidence_auto_publish=0.75,
             learning_feedback="",
             provider="ranked",
+            include_rag_context=True,
         )
         self.assertIn("supplemental", instructions.lower())
         self.assertIn("not performance evidence", instructions.lower())
