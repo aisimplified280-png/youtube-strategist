@@ -538,7 +538,7 @@ def format_learning_feedback_for_prompt(
             f"{delta_summary}; reason: {reason_code}). Tested title: "
             f"'{tested_title}'. "
             + (
-                "Use this as a channel-specific positive example only where the current evidence is comparable."
+                "Use this as a channel-specific positive example only where the current evidence is comparable; replicate this clarity cautiously when the evidence is comparable."
                 if outcome == "improved"
                 else "Avoid repeating the tested approach without a materially different, evidence-based rationale."
             )
@@ -547,6 +547,7 @@ def format_learning_feedback_for_prompt(
             break
 
     return (
+        "Empirical Learning from Past Automated Optimizations on this Channel:\n"
         "Channel Strategy empirical evaluation guardrails:\n"
         + "\n".join(summary)
         + ("\nConclusive examples:\n" + "\n".join(examples) if examples else "")
