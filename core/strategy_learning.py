@@ -532,26 +532,35 @@ def _action_learning_family(action: Dict[str, Any]) -> Tuple[str, str, Tuple[str
     return diagnosis, action_type, changed_fields
 
 
-def _summarize_action_families(
+def _is_learning_eligible_action(action: Dict[str, Any]) -> bool:
+    """Exclude non-live, reversed, or shadow-only actions from strategy learning."""
+    status = str(action.get("status") or "").strip().lower()
+    if status and status not in {"auto_published", "approved_published"}:
+        return False
+    if action.get("rollback_of"):
+        return False
+    evidence = action.get("evidence") or {}
+    if isinstance(evidence, dict) and evidence.get("rollback") is True:
+        return False
+    return True
+
+
+def _build_action_family_stats(
     action_results: List[Dict[str, Any]],
     actions_by_id: Dict[str, Dict[str, Any]],
-    *,
-    minimum_actions: int = 5,
-    minimum_conclusive: int = 3,
-    directional_share: float = 0.75,
-    limit: int = 6,
-) -> List[str]:
-    """Summarize outcome patterns using independent, sample-qualified actions."""
+) -> Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]]:
+    """Count distinct eligible actions by diagnosis and semantic changed fields."""
     groups: Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]] = {}
+    seen_action_ids = set()
 
     for result in action_results:
         action_id = str(result.get("action_id") or "")
-        action = actions_by_id.get(action_id) or {}
-        status = str(action.get("status") or "").strip().lower()
-        # Shadow actions are not live YouTube changes; rolled-back edits must
-        # not be treated as current examples of a successful strategy.
-        if status and status not in {"auto_published", "approved_published"}:
+        if not action_id or action_id in seen_action_ids:
             continue
+        action = actions_by_id.get(action_id) or {}
+        if not action or not _is_learning_eligible_action(action):
+            continue
+        seen_action_ids.add(action_id)
 
         family = _action_learning_family(action)
         counts = groups.setdefault(family, {
@@ -567,12 +576,59 @@ def _summarize_action_families(
             outcome = "inconclusive"
         counts[outcome] += 1
 
+    return groups
+
+
+def _directional_action_families(
+    family_stats: Dict[Tuple[str, str, Tuple[str, ...]], Dict[str, int]],
+    *,
+    minimum_actions: int = 5,
+    minimum_conclusive: int = 3,
+    directional_share: float = 0.75,
+) -> set:
+    """Return only families with enough independent outcomes for a directional hint."""
+    directional = set()
+    for family, counts in family_stats.items():
+        conclusive = counts["improved"] + counts["declined"] + counts["no_change"]
+        if counts["actions"] < minimum_actions or conclusive < minimum_conclusive:
+            continue
+        if (
+            counts["improved"] >= minimum_conclusive
+            and counts["improved"] / conclusive >= directional_share
+        ):
+            directional.add(family)
+        elif (
+            counts["declined"] >= minimum_conclusive
+            and counts["declined"] / conclusive >= directional_share
+        ):
+            directional.add(family)
+    return directional
+
+
+def _summarize_action_families(
+    action_results: List[Dict[str, Any]],
+    actions_by_id: Dict[str, Dict[str, Any]],
+    *,
+    minimum_actions: int = 5,
+    minimum_conclusive: int = 3,
+    directional_share: float = 0.75,
+    limit: int = 6,
+) -> List[str]:
+    """Summarize outcome patterns using independent, sample-qualified actions."""
+    groups = _build_action_family_stats(action_results, actions_by_id)
+    directional = _directional_action_families(
+        groups,
+        minimum_actions=minimum_actions,
+        minimum_conclusive=minimum_conclusive,
+        directional_share=directional_share,
+    )
     ordered = sorted(
         groups.items(),
         key=lambda item: (-item[1]["actions"], item[0]),
     )
     lines = []
-    for (diagnosis, action_type, fields), counts in ordered[:max(1, min(limit, 10))]:
+    for family, counts in ordered[:max(1, min(limit, 10))]:
+        diagnosis, action_type, fields = family
         field_label = "+".join(fields) if fields else "unknown_fields"
         conclusive = counts["improved"] + counts["declined"] + counts["no_change"]
         label = f"{diagnosis} / {action_type} / fields={field_label}"
@@ -590,23 +646,13 @@ def _summarize_action_families(
                 f"{minimum_actions} distinct actions and {minimum_conclusive} "
                 "sample-qualified action outcomes in this exact family."
             )
-            continue
-
-        improved_share = counts["improved"] / conclusive
-        declined_share = counts["declined"] / conclusive
-        if (
-            counts["improved"] >= minimum_conclusive
-            and improved_share >= directional_share
-        ):
+        elif family in directional and counts["improved"] / conclusive >= directional_share:
             lines.append(
                 "  Preliminary positive signal only. Reuse cautiously when the "
                 "diagnosis, changed fields, and video context are comparable; "
                 "this is not proof of causation."
             )
-        elif (
-            counts["declined"] >= minimum_conclusive
-            and declined_share >= directional_share
-        ):
+        elif family in directional and counts["declined"] / conclusive >= directional_share:
             lines.append(
                 "  Preliminary negative signal only. Avoid treating this exact "
                 "approach as a default; this is not proof of causation."
@@ -673,8 +719,7 @@ def format_learning_feedback_for_prompt(
         if not action:
             unmapped_actions += 1
             continue
-        status = str(action.get("status") or "").strip().lower()
-        if status and status not in {"auto_published", "approved_published"}:
+        if not _is_learning_eligible_action(action):
             continue
         eligible_results.append(result)
 
@@ -738,6 +783,13 @@ def format_learning_feedback_for_prompt(
             "action metadata and were excluded from strategy-family comparisons."
         )
 
+    family_stats = _build_action_family_stats(eligible_results, actions_by_id)
+    directional_families = _directional_action_families(
+        family_stats,
+        minimum_actions=5,
+        minimum_conclusive=3,
+        directional_share=0.75,
+    )
     family_lines = _summarize_action_families(
         eligible_results,
         actions_by_id,
@@ -767,6 +819,10 @@ def format_learning_feedback_for_prompt(
         diagnostics = result.get("action_diagnostics") or {}
         reason_code = diagnostics.get("reason_code") or "classified_with_sample_guardrails"
         family = _action_learning_family(action)
+        # Individual examples are exposed only after their family clears the
+        # same independent-action and conclusive-outcome threshold as rollups.
+        if family not in directional_families:
+            continue
         family_label = (
             f"{family[0]} / fields={'+'.join(family[2]) if family[2] else 'unknown_fields'}"
         )
