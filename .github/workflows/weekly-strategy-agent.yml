@@ -40,6 +40,8 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_ENABLED: ${{ secrets.OPENROUTER_ENABLED }}
           OPENROUTER_ALLOW_PRIVATE_DATA: ${{ secrets.OPENROUTER_ALLOW_PRIVATE_DATA }}
+          ZILLIZ_CLOUD_URI: ${{ secrets.ZILLIZ_CLOUD_URI }}
+          ZILLIZ_CLOUD_TOKEN: ${{ secrets.ZILLIZ_CLOUD_TOKEN }}
           AI_PROVIDER: "gemini"
           AI_ALLOW_MODEL_FALLBACKS: "true"
           AI_ALLOW_CROSS_PROVIDER_FALLBACK: "true"
@@ -60,6 +62,7 @@ jobs:
           STRATEGY_CADENCE: "weekly"
           STRATEGY_TRIGGER_SOURCE: ${{ github.event_name == 'workflow_dispatch' && 'workflow_dispatch' || 'schedule' }}
           STRATEGY_CATALOGUE_LIMIT: "all"
+          STRATEGY_ZILLIZ_RAG_ENABLED: ${{ vars.STRATEGY_ZILLIZ_RAG_ENABLED || 'false' }}
           STRATEGY_DERIVED_METRICS_ALLOWED: "false" # Enable only after YouTube approves this API client's additional-metrics use case.
           LOG_LEVEL: "INFO"
         run: python channel_strategy_worker.py --cadence=weekly
