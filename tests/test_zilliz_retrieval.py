@@ -1,5 +1,6 @@
 """Tests for owner-scoped Zilliz semantic retrieval and context attribution."""
 import unittest
+from collections import UserDict
 from unittest.mock import Mock
 
 from core.rag_embeddings import EMBEDDING_DIMENSION
@@ -89,6 +90,23 @@ class ZillizRetrievalTests(unittest.TestCase):
         self.assertEqual(client.search_calls[0]["anns_field"], "embedding")
         self.assertEqual(client.search_calls[0]["limit"], 5)
         self.assertEqual(embedder.received, ["query: Python beginner tutorials"])
+
+    def test_search_accepts_pymilvus_mapping_hit_with_chunk_id(self):
+        payload = hit()
+        pymilvus_hit = UserDict({
+            "chunk_id": payload["id"],
+            "distance": payload["distance"],
+            "entity": UserDict(payload["entity"]),
+        })
+        results = search_video_metadata(
+            "Python beginner tutorials",
+            owner_key=OWNER,
+            client=FakeClient(hits=[pymilvus_hit]),
+            embedder=FakeEmbedder(),
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["chunk_id"], "abcdefghijk:metadata:000")
+        self.assertEqual(results[0]["source_id"], "abcdefghijk")
 
     def test_search_ignores_non_metadata_records(self):
         client = FakeClient(hits=[hit(source_type="other")])
