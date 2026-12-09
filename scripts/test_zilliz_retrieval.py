@@ -6,12 +6,14 @@ import logging
 import os
 import sys
 from pathlib import Path
+from collections.abc import Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import youtube_analytics_connector as connector
+from core.rag_embeddings import embed_query
 from core.persistent_store import SupabasePersistentStore
 from core.zilliz_retrieval import search_video_metadata
 from core.zilliz_vector_store import DEFAULT_COLLECTION, create_zilliz_client
@@ -49,6 +51,64 @@ def _probe_owner_index(owner_key: str) -> dict:
         client.close()
 
 
+def _probe_vector_search(owner_key: str, query: str) -> dict:
+    """Inspect raw Milvus response shape while never logging IDs, text, or owner values."""
+    client = create_zilliz_client()
+    try:
+        client.load_collection(collection_name=DEFAULT_COLLECTION)
+        response = client.search(
+            collection_name=DEFAULT_COLLECTION,
+            data=[embed_query(query)],
+            anns_field="embedding",
+            filter=f'owner_key == "{owner_key}"',
+            limit=5,
+            output_fields=[
+                "owner_key", "text", "source_type", "source_id", "source_title",
+                "source_url", "published_at", "category_id", "last_refreshed_at",
+                "content_hash", "embedding_model",
+            ],
+            search_params={"metric_type": "COSINE", "params": {}},
+        )
+        report = {
+            "response_type": type(response).__name__,
+            "outer_count": len(response) if isinstance(response, (list, tuple)) else None,
+            "outer_is_list": isinstance(response, list),
+        }
+        batches = response if isinstance(response, (list, tuple)) else []
+        first_batch = batches[0] if batches else None
+        report["first_batch_type"] = type(first_batch).__name__ if first_batch is not None else None
+        report["first_batch_count"] = (
+            len(first_batch) if isinstance(first_batch, (list, tuple)) else None
+        )
+        hits = first_batch if isinstance(first_batch, (list, tuple)) else []
+        report["hit_types"] = sorted({type(hit).__name__ for hit in hits})
+        first_hit = hits[0] if hits else None
+        if isinstance(first_hit, Mapping):
+            report["first_hit_keys"] = sorted(str(key) for key in first_hit.keys())
+            entity = first_hit.get("entity")
+            report["entity_type"] = type(entity).__name__ if entity is not None else None
+            report["entity_keys"] = (
+                sorted(str(key) for key in entity.keys())
+                if isinstance(entity, Mapping) else []
+            )
+            report["owner_field_matches"] = (
+                entity.get("owner_key") == owner_key if isinstance(entity, Mapping) else False
+            )
+            report["source_type_matches"] = (
+                entity.get("source_type") == "youtube_video_metadata"
+                if isinstance(entity, Mapping) else False
+            )
+        else:
+            report["first_hit_keys"] = []
+            report["entity_type"] = None
+            report["entity_keys"] = []
+            report["owner_field_matches"] = False
+            report["source_type_matches"] = False
+        return report
+    finally:
+        client.close()
+
+
 def main() -> None:
     store = SupabasePersistentStore.worker_client(
         os.environ["SUPABASE_URL"],
@@ -72,10 +132,17 @@ def main() -> None:
         "queries": [],
     }
     for language, query in queries:
+        raw_probe = _probe_vector_search(owner_key, query)
+        log.info(
+            "Raw vector-search response diagnostics (%s): %s",
+            language,
+            json.dumps(raw_probe, sort_keys=True),
+        )
         matches = search_video_metadata(query, owner_key=owner_key, top_k=5)
         report["queries"].append({
             "language": language,
             "query": query,
+            "raw_vector_probe": raw_probe,
             "result_count": len(matches),
             "results": [
                 {
@@ -90,8 +157,8 @@ def main() -> None:
         })
     if not any(item["result_count"] for item in report["queries"]):
         raise RuntimeError(
-            "No owner-scoped semantic results. See the owner-scoped index probe above "
-            "to distinguish missing owner rows from a vector-search/result-shape issue."
+            "No owner-scoped semantic results. Raw vector-search diagnostics above "
+            "show whether Zilliz returned hits and how their response is structured."
         )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 
