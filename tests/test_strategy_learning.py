@@ -3,6 +3,10 @@
 import unittest
 
 from core.strategy_learning import (
+    _action_learning_family,
+    _collapse_action_evaluations,
+    _directional_action_families,
+    _summarize_action_families,
     classify_evaluation_with_diagnostics,
     compute_metric_deltas,
     format_learning_feedback_for_prompt,
@@ -12,6 +16,57 @@ from core.strategy_learning import (
 def evaluate_pair(baseline, post):
     deltas = compute_metric_deltas(baseline, post)
     return classify_evaluation_with_diagnostics(baseline, post, deltas)
+
+
+def stored_evaluation(action_id, observation_days, outcome):
+    pairs = {
+        "improved": (
+            {"impressions": 100, "ctr_percent": 2.0, "views": 20, "average_view_percentage": 40.0},
+            {"impressions": 150, "ctr_percent": 2.8, "views": 30, "average_view_percentage": 45.0},
+        ),
+        "declined": (
+            {"impressions": 100, "ctr_percent": 3.0, "views": 30, "average_view_percentage": 45.0},
+            {"impressions": 80, "ctr_percent": 2.0, "views": 20, "average_view_percentage": 38.0},
+        ),
+        "no_change": (
+            {"impressions": 100, "ctr_percent": 3.0, "views": 20, "average_view_percentage": 40.0},
+            {"impressions": 105, "ctr_percent": 3.1, "views": 21, "average_view_percentage": 42.0},
+        ),
+        "inconclusive": (
+            {"impressions": 10, "ctr_percent": 2.0, "views": 2, "average_view_percentage": 40.0},
+            {"impressions": 12, "ctr_percent": 2.1, "views": 3, "average_view_percentage": 41.0},
+        ),
+    }
+    baseline, post = pairs[outcome]
+    return {
+        "action_id": action_id,
+        "video_id": "abcdefghijk",
+        "observation_days": observation_days,
+        "baseline_metrics": baseline,
+        "post_metrics": post,
+        "metric_deltas": compute_metric_deltas(baseline, post),
+        "outcome": outcome,
+    }
+
+
+def published_action(action_id, *, diagnosis="packaging", fields=("title",), status="approved_published"):
+    before = {"title": "Original title", "description": "Original description", "tags": ["AI", "tools"]}
+    proposed = dict(before)
+    if "title" in fields:
+        proposed["title"] = "Improved title"
+    if "description" in fields:
+        proposed["description"] = "Improved description"
+    if "tags" in fields:
+        proposed["tags"] = ["AI", "tools", "new topic"]
+    return {
+        "id": action_id,
+        "status": status,
+        "diagnosis": diagnosis,
+        "action_type": "metadata_optimization",
+        "before_metadata": before,
+        "proposed_metadata": proposed,
+        "video_title": f"Video {action_id}",
+    }
 
 
 class EvaluationClassifierTests(unittest.TestCase):
@@ -251,6 +306,161 @@ class EvaluationClassifierTests(unittest.TestCase):
         self.assertEqual(deltas["subs_delta"], 1)
 
 
+class ActionLevelLearningTests(unittest.TestCase):
+    def test_overlapping_windows_for_one_action_count_as_one_result(self):
+        evaluations = [
+            stored_evaluation("action-1", 7, "improved"),
+            stored_evaluation("action-1", 14, "improved"),
+        ]
+
+        results = _collapse_action_evaluations(evaluations)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["action_outcome"], "improved")
+        self.assertEqual(results[0]["observation_days"], 14)
+        self.assertEqual(results[0]["observation_windows"], [7, 14])
+
+    def test_conflicting_conclusive_windows_make_one_action_inconclusive(self):
+        evaluations = [
+            stored_evaluation("action-1", 7, "improved"),
+            stored_evaluation("action-1", 14, "declined"),
+        ]
+
+        results = _collapse_action_evaluations(evaluations)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["action_outcome"], "inconclusive")
+        self.assertEqual(
+            results[0]["action_diagnostics"]["reason_code"],
+            "conflicting_observation_windows",
+        )
+
+    def test_action_family_groups_by_diagnosis_and_semantic_changed_fields(self):
+        title_only = published_action("a-title", fields=("title",))
+        title_and_description = published_action(
+            "a-both", fields=("title", "description")
+        )
+
+        self.assertEqual(
+            _action_learning_family(title_only),
+            ("packaging", "metadata_optimization", ("title",)),
+        )
+        self.assertEqual(
+            _action_learning_family(title_and_description),
+            ("packaging", "metadata_optimization", ("title", "description")),
+        )
+
+    def test_tag_reordering_does_not_create_a_false_tags_strategy_family(self):
+        action = published_action("a-tags", fields=())
+        action["proposed_metadata"]["tags"] = ["TOOLS", "ai"]
+        self.assertEqual(
+            _action_learning_family(action)[2],
+            (),
+        )
+
+    def test_rollback_and_shadow_actions_are_excluded_from_family_learning(self):
+        action = published_action("a-rollback")
+        action["rollback_of"] = "original-action"
+        results = [{"action_id": "a-rollback", "action_outcome": "improved"}]
+
+        lines = _summarize_action_families(
+            results,
+            {"a-rollback": action},
+        )
+
+        self.assertEqual(lines, [])
+
+    def test_family_needs_five_distinct_actions_and_three_conclusive_outcomes(self):
+        actions = {
+            f"title-{index}": published_action(f"title-{index}")
+            for index in range(4)
+        }
+        results = [
+            {"action_id": action_id, "action_outcome": "improved"}
+            for action_id in actions
+        ]
+
+        lines = _summarize_action_families(results, actions)
+
+        self.assertTrue(any("4 distinct action(s)" in line for line in lines))
+        self.assertTrue(any("require at least 5 distinct actions" in line for line in lines))
+        self.assertEqual(
+            _directional_action_families(
+                # The same stats builder is covered through the summary text.
+                {},
+                minimum_actions=5,
+                minimum_conclusive=3,
+            ),
+            set(),
+        )
+
+    def test_directional_family_requires_independent_action_majority(self):
+        actions = {
+            f"title-{index}": published_action(f"title-{index}")
+            for index in range(5)
+        }
+        results = [
+            {"action_id": "title-0", "action_outcome": "improved"},
+            {"action_id": "title-1", "action_outcome": "improved"},
+            {"action_id": "title-2", "action_outcome": "improved"},
+            {"action_id": "title-3", "action_outcome": "improved"},
+            {"action_id": "title-4", "action_outcome": "inconclusive"},
+        ]
+
+        lines = _summarize_action_families(results, actions)
+
+        self.assertTrue(any("5 distinct action(s)" in line for line in lines))
+        self.assertTrue(any("Preliminary positive signal only" in line for line in lines))
+
+    def test_different_changed_field_families_are_not_combined(self):
+        actions = {}
+        results = []
+        for index in range(5):
+            action_id = f"title-{index}"
+            actions[action_id] = published_action(action_id, fields=("title",))
+            results.append({"action_id": action_id, "action_outcome": "improved"})
+        for index in range(5):
+            action_id = f"description-{index}"
+            actions[action_id] = published_action(action_id, fields=("description",))
+            results.append({"action_id": action_id, "action_outcome": "declined"})
+
+        lines = _summarize_action_families(results, actions)
+
+        self.assertTrue(any("fields=title:" in line for line in lines))
+        self.assertTrue(any("fields=description:" in line for line in lines))
+        self.assertEqual(
+            sum("Preliminary positive signal only" in line for line in lines), 1
+        )
+        self.assertEqual(
+            sum("Preliminary negative signal only" in line for line in lines), 1
+        )
+
+    def test_prompt_feedback_counts_one_action_not_two_overlapping_windows(self):
+        evaluation_rows = [
+            stored_evaluation("action-1", 7, "improved"),
+            stored_evaluation("action-1", 14, "improved"),
+        ]
+        action = published_action("action-1")
+
+        class StoreStub:
+            def list_action_evaluations(self, *, limit):
+                return evaluation_rows
+
+            def list_strategy_actions(self, *, limit):
+                return [action]
+
+            def get_strategy_action(self, action_id):
+                raise AssertionError("Bulk owner-scoped action list should be used.")
+
+        feedback = format_learning_feedback_for_prompt(StoreStub(), "verified-owner")
+
+        self.assertIn("2 observation window(s) across 1 distinct action(s)", feedback)
+        self.assertIn("1 improved", feedback)
+        self.assertIn("1 distinct action(s)", feedback)
+        self.assertIn("require at least 5 distinct actions", feedback)
+        self.assertNotIn("Conclusive action-level examples:", feedback)
+
+
 class LearningFeedbackTests(unittest.TestCase):
     def test_feedback_explains_inconclusive_history_without_false_success_claims(self):
         baseline = {
@@ -313,43 +523,33 @@ class LearningFeedbackTests(unittest.TestCase):
         self.assertNotIn("Conclusive examples:", feedback)
 
     def test_feedback_uses_only_sample_qualified_improvement_examples(self):
-        baseline = {
-            "impressions": 100,
-            "ctr_percent": 2.0,
-            "views": 20,
-            "average_view_percentage": 40.0,
-        }
-        post = {
-            "impressions": 120,
-            "ctr_percent": 2.5,
-            "views": 22,
-            "average_view_percentage": 42.0,
-        }
-        evaluation = {
-            "action_id": "action-improved",
-            "observation_days": 7,
-            "baseline_metrics": baseline,
-            "post_metrics": post,
-            "metric_deltas": compute_metric_deltas(baseline, post),
-            "outcome": "improved",
-        }
+        evaluations = [
+            stored_evaluation(f"action-{index}", 14, "improved")
+            for index in range(5)
+        ]
+        actions = [
+            published_action(f"action-{index}")
+            for index in range(5)
+        ]
 
         class StoreStub:
             def list_action_evaluations(self, *, limit):
-                return [evaluation]
+                return evaluations
+
+            def list_strategy_actions(self, *, limit):
+                return actions
 
             def get_strategy_action(self, action_id):
-                return {
-                    "video_title": "Sample-qualified video",
-                    "proposed_metadata": {"title": "Evidence-based title"},
-                }
+                raise AssertionError("The bulk action list should satisfy the join.")
 
         feedback = format_learning_feedback_for_prompt(StoreStub(), "verified-owner")
 
-        self.assertIn("1 improved", feedback)
-        self.assertIn("Sample-qualified video", feedback)
-        self.assertIn("Evidence-based title", feedback)
-        self.assertIn("only improved/declined outcomes with adequate samples", feedback.casefold())
+        self.assertIn("5 distinct action(s)", feedback)
+        self.assertIn("5 improved", feedback)
+        self.assertIn("Preliminary positive signal only", feedback)
+        self.assertIn("Video action-0", feedback)
+        self.assertIn("only sample-qualified, action-level outcomes", feedback.casefold())
+
 
 
 if __name__ == "__main__":
