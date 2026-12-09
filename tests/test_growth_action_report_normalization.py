@@ -10,6 +10,33 @@ from core.channel_strategy_agent import (
 
 
 class GrowthActionReportNormalizationTests(unittest.TestCase):
+    def test_model_response_cannot_override_trusted_format_from_analytics_opportunity(self):
+        opportunities = [
+            {"video_id": "abcdefghijk", "creator_content_type": "SHORTS"},
+            {"video_id": "abcdefghijl", "creator_content_type": "VIDEO_ON_DEMAND"},
+            {"video_id": "abcdefghijm", "creator_content_type": "MIXED"},
+        ]
+        report = {
+            "metadata_candidates": [
+                {"video_id": "abcdefghijk", "creator_content_type": "VIDEO_ON_DEMAND"},
+                {"video_id": "abcdefghijl", "creator_content_type": "SHORTS"},
+                {"video_id": "abcdefghijm", "creator_content_type": "SHORTS"},
+            ],
+            "growth_actions": [],
+        }
+
+        normalized = _normalize_strategy_report(
+            json.dumps(report), opportunities
+        )
+
+        by_id = {
+            row["video_id"]: row["trusted_creator_content_type"]
+            for row in normalized["metadata_candidates"]
+        }
+        self.assertEqual(by_id["abcdefghijk"], "SHORTS")
+        self.assertEqual(by_id["abcdefghijl"], "VIDEO_ON_DEMAND")
+        self.assertEqual(by_id["abcdefghijm"], "UNSPECIFIED")
+
     def test_model_priority_is_overridden_by_the_measured_evidence_rank(self):
         report = {
             "executive_summary": "Inspect measured opportunities.",
