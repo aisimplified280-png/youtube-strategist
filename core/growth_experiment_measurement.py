@@ -16,14 +16,6 @@ from core.strategy_learning import (
 
 
 _OUTCOMES = ("improved", "declined", "no_change", "inconclusive")
-_CONFIRMED_FORMATS = {"SHORTS", "VIDEO_ON_DEMAND", "LIVE_STREAM", "STORY"}
-
-
-def _trusted_format(action: dict[str, Any]) -> str:
-    """Read only the source-derived format captured in the action evidence JSON."""
-    evidence = action.get("evidence") or {}
-    raw = str(evidence.get("creator_content_type") or "").strip().upper() if isinstance(evidence, dict) else ""
-    return raw if raw in _CONFIRMED_FORMATS else "UNCONFIRMED"
 
 
 def _learning_signal(stats: dict[str, int]) -> str:
@@ -73,8 +65,7 @@ def summarize_growth_experiments(
             outcome = "inconclusive"
         counts[outcome] += 1
 
-        creator_content_type = _trusted_format(action)
-        diagnosis, action_type, changed_fields = _action_learning_family(action)
+        creator_content_type, diagnosis, action_type, changed_fields = _action_learning_family(action)
         family = (creator_content_type, diagnosis, action_type, changed_fields)
         family_stat = family_counts.setdefault(family, {
             "actions": 0,
