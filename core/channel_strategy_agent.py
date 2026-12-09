@@ -1101,6 +1101,17 @@ def _normalize_strategy_report(
         str(item.get("video_id")) for item in opportunities
         if isinstance(item, dict) and item.get("video_id")
     }
+    # Carry format only from the deterministic Analytics-backed opportunity
+    # snapshot. The model response itself is never trusted to classify a video.
+    confirmed_content_types = {"SHORTS", "VIDEO_ON_DEMAND", "LIVE_STREAM", "STORY"}
+    trusted_format_by_id = {}
+    for opportunity in opportunities:
+        if not isinstance(opportunity, dict):
+            continue
+        opportunity_video_id = str(opportunity.get("video_id") or "")
+        content_type = str(opportunity.get("creator_content_type") or "").strip().upper()
+        if opportunity_video_id and content_type in confirmed_content_types:
+            trusted_format_by_id[opportunity_video_id] = content_type
     clean_candidates = []
     for item in _dict_list(report.get("metadata_candidates"), 5):
         if not isinstance(item, dict) or str(item.get("video_id")) not in allowed_ids:
@@ -1134,6 +1145,7 @@ def _normalize_strategy_report(
 
         clean_candidates.append({
             "video_id": video_id,
+            "trusted_creator_content_type": trusted_format_by_id.get(video_id, "UNSPECIFIED"),
             "reason": str(item.get("reason") or item.get("rationale") or "")[:1200],
             "priority": str(item.get("priority") or "medium")[:40],
             "diagnosis": diagnosis,
