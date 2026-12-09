@@ -176,5 +176,29 @@ class GrowthActionPrioritizationTests(unittest.TestCase):
         self.assertEqual(len(result[0]["evidence_basis"]), 1)
 
 
+    def test_unlabeled_channel_action_infers_watch_time_trend_from_wording(self):
+        result = prioritize_growth_actions(
+            [{"action": "Investigate the decline in channel watch time."}],
+            [],
+            period_deltas={"estimatedMinutesWatched": -12.5},
+            channel_metrics_status="available",
+            previous_metrics_status="available",
+        )
+        self.assertEqual(result[0]["growth_area"], "channel_watch_time")
+        self.assertEqual(result[0]["priority_tier"], "Medium")
+        self.assertEqual(result[0]["evidence_level"], "channel_trend")
+
+    def test_subscriber_conversion_wording_does_not_become_channel_subscriber_trend(self):
+        result = prioritize_growth_actions(
+            [{"action": "Improve subscriber conversion per 1,000 views."}],
+            [],
+            period_deltas={"subscribersGained": -20.0},
+            channel_metrics_status="available",
+            previous_metrics_status="available",
+        )
+        self.assertEqual(result[0]["growth_area"], "conversion")
+        self.assertEqual(result[0]["priority_tier"], "Explore")
+
+
 if __name__ == "__main__":
     unittest.main()
