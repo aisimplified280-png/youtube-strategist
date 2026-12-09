@@ -40,7 +40,7 @@ begin
 
   delete from public.channel_reporting_download_ledger
    where owner_key = p_owner_key
-     and downloaded_at < now() - interval '35 days';
+     and downloaded_at < now() - interval '90 days';
 
   insert into public.channel_reporting_download_ledger (
     owner_key, report_id, job_id, report_type_id, status,
