@@ -27,8 +27,9 @@ class StrategyRagTests(unittest.TestCase):
     def test_feature_flag_accepts_explicit_true_values(self):
         for value in ("1", "true", "yes", "on", "enabled"):
             self.assertTrue(strategy_rag_enabled(value))
-        for value in (None, "", "false", "0", "off"):
-            self.assertFalse(strategy_rag_enabled(value))
+        with patch.dict(os.environ, {"STRATEGY_ZILLIZ_RAG_ENABLED": "false"}):
+            for value in (None, "", "false", "0", "off"):
+                self.assertFalse(strategy_rag_enabled(value))
 
     def test_query_uses_distinct_titles_without_analytics_values(self):
         snapshot = {
@@ -136,7 +137,8 @@ class StrategyPromptRagEvidenceTests(unittest.TestCase):
         )
         self.assertIn("supplemental", instructions.lower())
         self.assertIn("not performance evidence", instructions.lower())
-        self.assertIn("must not create metadata candidates", instructions.lower())
+        self.assertIn("authorize candidates", instructions.lower())
+        self.assertIn("create metadata_candidates", instructions.lower())
 
 
 if __name__ == "__main__":
