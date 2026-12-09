@@ -1250,7 +1250,7 @@ Safety and evidence rules:
 6. Metadata-quality audits are allowed only for objective defects visible in the exact video's own current_metadata; they are review-only and must not claim performance causation.
 7. Only propose metadata for exact IDs in opportunities or unscored_short_duration_uploads. Use that video's current_metadata only. Do not infer video contents or borrow facts from another upload.
 8. factual_evidence must be an exact contiguous excerpt from one source field (title, description, or one tag) of the same video's current_metadata. No paraphrasing. Without proof, choose no_change.
-9. fields_to_modify must list only fields actually proposed. Do not add factual claims, unrequested fields, or unsupported facts.
+9. fields_to_modify must list only fields with semantic changes. Tag order, capitalization, or whitespace-only changes are not improvements. Preserve relevant existing tags; only change tags for genuinely useful, video-specific phrases grounded in this video's supplied source text. Prefer no change over cosmetic reordering, generic keyword stuffing, unsupported synonyms, or speculative terms.
 10. The configured autonomous-publish confidence threshold is {threshold:.2f}. Decision values: auto_publish (confidence >= {threshold:.2f}), review, no_change.
 11. auto_publish requires a clear, grounded packaging issue and confidence >= {threshold:.2f}. Review requires >=0.65 or a concrete creator decision. Otherwise choose no_change. Do not inflate confidence; the independent gatekeeper and owner policy remain authoritative.
 
