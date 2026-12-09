@@ -56,6 +56,16 @@ class ChannelStrategyClassificationTests(unittest.TestCase):
         )
         self.assertEqual(classification, "major")
 
+    def test_tag_reordering_and_case_only_changes_are_no_change(self):
+        classification, reason, changed = classify_metadata_change(
+            {"title": "AI tools", "description": "Learn Gemini", "tags": ["AI", "Gemini"]},
+            {"title": "AI tools", "description": "Learn Gemini", "tags": ["gemini", " ai "]},
+            source_text="AI tools Learn Gemini",
+        )
+        self.assertEqual(classification, "none")
+        self.assertEqual(changed, [])
+        self.assertIn("identical", reason.lower())
+
     def test_two_source_grounded_added_tags_are_minor(self):
         classification, _, changed = classify_metadata_change(
             {"title": "AI tools", "description": "Learn Gemini and Python workflows", "tags": ["AI"]},

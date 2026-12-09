@@ -211,6 +211,18 @@ class BatchMetadataTests(unittest.TestCase):
         self.assertEqual(row["status"], "invalid")
         self.assertIn("100 characters", row["errors"][0])
 
+    def test_revalidate_batch_row_ignores_tag_order_and_case_only_changes(self):
+        row = {
+            "video_id": VIDEO_ID,
+            "before": {"title": "Same", "description": "Same", "tags": ["AI", "Gemini"]},
+            "proposed": {"title": "Same", "description": "Same", "tags": ["gemini", " ai "]},
+            "status": "ready",
+            "errors": [],
+        }
+        result = batch_metadata.revalidate_batch_row(row)
+        self.assertEqual(result["status"], "no_change")
+        self.assertEqual(result["changed_fields"], [])
+
     def test_prepare_batch_marks_unchanged_proposal_without_write(self):
         youtube = FakeYoutube({VIDEO_ID: make_snippet()})
         payload = f"video_id,title\n{VIDEO_ID},Current title\n".encode()
