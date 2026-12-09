@@ -1187,11 +1187,6 @@ def _build_compact_strategy_evidence(
         "period_deltas_percent": snapshot.get("period_deltas_percent") or {},
         "traffic_sources_status": snapshot.get("traffic_sources_status"),
         "traffic_sources": (snapshot.get("traffic_sources") or [])[:5],
-        "growth_evidence": compact_growth_evidence(
-            snapshot.get("growth_evidence") or {},
-            max_videos=1 if description_chars <= 180 else 3,
-            row_limit=2 if description_chars <= 180 else 6,
-        ),
         "reach_status": snapshot.get("reach_status"),
         "video_analytics_statuses": (snapshot.get("video_analytics_statuses") or [])[:3],
         "daily_trend_status": snapshot.get("daily_trend_status"),
@@ -1221,6 +1216,15 @@ def _build_compact_strategy_evidence(
             "Omitted uploads are not evidence of no performance or no metadata issue."
         ),
     }
+    growth_evidence = snapshot.get("growth_evidence")
+    if isinstance(growth_evidence, dict) and growth_evidence.get("status") == "available":
+        compact_growth = compact_growth_evidence(
+            growth_evidence,
+            max_videos=1 if description_chars <= 180 else 3,
+            row_limit=2 if description_chars <= 180 else 6,
+        )
+        if compact_growth:
+            evidence["growth_evidence"] = compact_growth
     rag_context = str(snapshot.get("rag_metadata_context") or "")
     if rag_context and rag_chars > 0:
         evidence["related_channel_metadata"] = rag_context[:max(0, min(int(rag_chars), 3000))]
@@ -1234,6 +1238,7 @@ def _strategy_prompt_instructions(
     learning_feedback: str,
     provider: str,
     include_rag_context: bool = False,
+    include_growth_evidence: bool = False,
 ) -> str:
     """Concise shared policy; Groq gets a smaller version of the same decision contract."""
     threshold = max(0.50, min(float(min_confidence_auto_publish), 1.00))
@@ -1293,14 +1298,15 @@ Return JSON with exactly these top-level keys:
                 "content ideas, but must never establish current-video facts, authorize candidates, "
                 "or create metadata_candidates.\n"
             )
-    instructions += (
-        "\nGrowth-evidence interpretation rules:\n"
-        "- Search-term rows are YouTube Search referrers only; missing rows may be threshold-suppressed, not zero.\n"
-        "- Demographic and country rows are aggregate, potentially incomplete signals; never infer individual identities or unsupported audience traits.\n"
-        "- subscribedStatus rows describe views/watch time by subscriber status, not subscribers gained. Per-video subscribersGained/subscribersLost reflect watch-page activity; channel totals include other YouTube surfaces.\n"
-        "- Growth evidence is context for strategy only. It never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
-        "- Do not calculate custom ratios, cohorts, or scores from these new reports; use only the supplied YouTube report values as descriptive context.\n"
-    )
+    if include_growth_evidence:
+        instructions += (
+            "\nGrowth-evidence interpretation rules:\n"
+            "- Search-term rows are YouTube Search referrers only; missing rows may be threshold-suppressed, not zero.\n"
+            "- Demographic and country rows are aggregate, potentially incomplete signals; never infer individual identities or unsupported audience traits.\n"
+            "- subscribedStatus rows describe views/watch time by subscriber status, not subscribers gained. Per-video subscribersGained/subscribersLost reflect watch-page activity; channel totals include other YouTube surfaces.\n"
+            "- Growth evidence is context for strategy only. It never expands eligible video IDs, proves causation, or authorizes metadata changes or publishing.\n"
+            "- Do not calculate custom ratios, cohorts, or scores from these new reports; use only the supplied YouTube report values as descriptive context.\n"
+        )
     learning = str(learning_feedback or "").strip()
     learning_limit = 500 if cadence == "daily" else 900
     if learning:
@@ -1325,6 +1331,10 @@ def _build_compact_strategy_prompt(
         learning_feedback=learning_feedback,
         provider=provider,
         include_rag_context=bool(snapshot.get("rag_metadata_context")),
+        include_growth_evidence=(
+            isinstance(snapshot.get("growth_evidence"), dict)
+            and snapshot["growth_evidence"].get("status") == "available"
+        ),
     )
     tiers = (
         ((4, 2, 180, 7), (3, 1, 120, 4), (2, 0, 80, 0), (1, 0, 40, 0))
