@@ -1251,29 +1251,49 @@ def _estimate_strategy_input_tokens(prompt: str) -> int:
     return max(1, math.ceil(ascii_chars / 3.0 + non_ascii_chars / 1.5))
 
 
+def _compact_strategy_value(
+    value: Any,
+    *,
+    list_limit: int = 8,
+    string_limit: int = 240,
+    dict_limit: int = 40,
+) -> Any:
+    """Bound nested optional evidence before serializing it into an LLM prompt."""
+    if isinstance(value, str):
+        return value[:string_limit]
+    if isinstance(value, list):
+        return [
+            _compact_strategy_value(
+                item,
+                list_limit=list_limit,
+                string_limit=string_limit,
+                dict_limit=dict_limit,
+            )
+            for item in value[:list_limit]
+        ]
+    if isinstance(value, dict):
+        return {
+            str(key)[:100]: _compact_strategy_value(
+                item,
+                list_limit=list_limit,
+                string_limit=string_limit,
+                dict_limit=dict_limit,
+            )
+            for key, item in list(value.items())[:dict_limit]
+        }
+    return value
+
+
 def _compact_strategy_intelligence(value: Any, *, list_limit: int = 5) -> Dict[str, Any]:
-    """Keep useful cohort signals without forwarding bulky raw arrays."""
+    """Keep useful intelligence signals while bounding nested rows and text."""
     if not isinstance(value, dict):
         return {}
-    compact = {}
-    for key, item in list(value.items())[:18]:
-        if isinstance(item, list):
-            compact[key] = item[:list_limit]
-        elif isinstance(item, dict):
-            nested = {}
-            for nested_key, nested_value in list(item.items())[:8]:
-                if isinstance(nested_value, list):
-                    nested[nested_key] = nested_value[:list_limit]
-                elif isinstance(nested_value, str):
-                    nested[nested_key] = nested_value[:240]
-                else:
-                    nested[nested_key] = nested_value
-            compact[key] = nested
-        elif isinstance(item, str):
-            compact[key] = item[:240]
-        else:
-            compact[key] = item
-    return compact
+    return _compact_strategy_value(
+        value,
+        list_limit=list_limit,
+        string_limit=180,
+        dict_limit=12,
+    )
 
 
 def _build_compact_strategy_evidence(
@@ -1284,34 +1304,39 @@ def _build_compact_strategy_evidence(
     description_chars: int,
     trend_count: int,
     rag_chars: int = 0,
+    include_channel_intelligence: bool = True,
+    include_top_video_summaries: bool = True,
+    include_traffic_sources: bool = True,
+    include_growth_evidence: bool = True,
 ) -> Dict[str, Any]:
     """Build a bounded, decision-oriented evidence package for strategy analysis."""
+    compact = _compact_strategy_value
     evidence = {
         "cadence": snapshot.get("cadence"),
-        "benchmarks": snapshot.get("benchmarks") or {},
-        "period": snapshot.get("metrics_period") or {},
-        "catalogue": snapshot.get("catalogue") or {},
-        "current_channel_metrics": snapshot.get("channel_metrics") or {},
-        "previous_channel_metrics": snapshot.get("previous_channel_metrics") or {},
-        "period_deltas_percent": snapshot.get("period_deltas_percent") or {},
+        "benchmarks": compact(snapshot.get("benchmarks") or {}),
+        "period": compact(snapshot.get("metrics_period") or {}),
+        "catalogue": compact(snapshot.get("catalogue") or {}),
+        "current_channel_metrics": compact(snapshot.get("channel_metrics") or {}),
+        "previous_channel_metrics": compact(snapshot.get("previous_channel_metrics") or {}),
+        "period_deltas_percent": compact(snapshot.get("period_deltas_percent") or {}),
         "traffic_sources_status": snapshot.get("traffic_sources_status"),
-        "traffic_sources": (snapshot.get("traffic_sources") or [])[:5],
+        "traffic_sources": compact((snapshot.get("traffic_sources") or [])[:5]) if include_traffic_sources else [],
         "reach_status": snapshot.get("reach_status"),
-        "video_analytics_statuses": (snapshot.get("video_analytics_statuses") or [])[:3],
+        "video_analytics_statuses": compact((snapshot.get("video_analytics_statuses") or [])[:3]),
         "daily_trend_status": snapshot.get("daily_trend_status"),
-        "daily_trend": (snapshot.get("daily_trend") or [])[-trend_count:] if trend_count else [],
+        "daily_trend": compact((snapshot.get("daily_trend") or [])[-trend_count:]) if trend_count else [],
         "channel_intelligence": _compact_strategy_intelligence(
             snapshot.get("channel_intelligence") or {},
             list_limit=4,
-        ),
+        ) if include_channel_intelligence else {},
         "top_videos_by_views": [
             _compact_strategy_video_for_groq(row, description_chars=description_chars)
             for row in (snapshot.get("top_videos_by_views") or [])[:3]
-        ],
+        ] if include_top_video_summaries else [],
         "top_videos_by_subscriber_conversion": [
             _compact_strategy_video_for_groq(row, description_chars=description_chars)
             for row in (snapshot.get("top_videos_by_subscriber_conversion") or [])[:3]
-        ],
+        ] if include_top_video_summaries else [],
         "opportunities": [
             _compact_strategy_video_for_groq(row, description_chars=description_chars)
             for row in (snapshot.get("opportunities") or [])[:opportunity_count]
@@ -1326,7 +1351,7 @@ def _build_compact_strategy_evidence(
         ),
     }
     growth_evidence = snapshot.get("growth_evidence")
-    if isinstance(growth_evidence, dict) and growth_evidence.get("status") == "available":
+    if include_growth_evidence and isinstance(growth_evidence, dict) and growth_evidence.get("status") == "available":
         compact_growth = compact_growth_evidence(
             growth_evidence,
             max_videos=1 if description_chars <= 180 else 3,
@@ -1441,33 +1466,66 @@ def _build_compact_strategy_prompt(
     min_confidence_auto_publish: float = 0.60,
     provider: str = "gemini",
 ) -> str:
-    """Fit provider-specific input budgets while retaining the highest-value evidence."""
+    """Fit strategy evidence to provider budgets without dropping decision-critical facts."""
     provider = str(provider or "gemini").strip().lower()
     max_input_tokens = 2500 if provider == "groq" else 5600
-    prefix = _strategy_prompt_instructions(
-        cadence=cadence,
-        min_confidence_auto_publish=min_confidence_auto_publish,
-        learning_feedback=learning_feedback,
-        provider=provider,
-        include_rag_context=bool(snapshot.get("rag_metadata_context")),
-        include_growth_evidence=(
-            isinstance(snapshot.get("growth_evidence"), dict)
-            and snapshot["growth_evidence"].get("status") == "available"
-        ),
-    )
-    tiers = (
-        ((4, 2, 180, 7), (3, 1, 120, 4), (2, 0, 80, 0), (1, 0, 40, 0))
-        if provider == "groq"
-        else ((6, 3, 350, 14), (5, 2, 250, 10), (4, 1, 180, 7), (3, 0, 120, 4), (2, 0, 80, 0))
-    )
-    for opportunity_count, unscored_count, description_chars, trend_count in tiers:
+    if provider == "groq":
+        tiers = [
+            (4, 2, 180, 7, 1200, True, True, True, 500),
+            (3, 1, 120, 4, 1200, True, True, True, 350),
+            (2, 0, 80, 0, 1200, True, True, True, 200),
+            (1, 0, 40, 0, 0, False, False, False, 0),
+        ]
+    else:
+        tiers = [
+            (6, 3, 350, 14, 2400, True, True, True, 500),
+            (5, 2, 250, 10, 2400, True, True, True, 500),
+            (4, 1, 180, 7, 2400, True, True, True, 350),
+            (3, 0, 120, 4, 2400, True, True, True, 250),
+            (2, 0, 80, 0, 2400, True, True, True, 200),
+            # Progressively shed supplemental context before failing. The core
+            # channel metrics and top ranked eligible opportunities are retained.
+            (2, 0, 80, 0, 0, True, True, True, 120),
+            (2, 0, 80, 0, 0, False, True, True, 80),
+            (2, 0, 80, 0, 0, False, False, False, 0),
+        ]
+
+    learning_text = str(learning_feedback or "").strip()
+    for (
+        opportunity_count,
+        unscored_count,
+        description_chars,
+        trend_count,
+        rag_chars,
+        include_growth_evidence,
+        include_channel_intelligence,
+        include_top_video_summaries,
+        learning_limit,
+    ) in tiers:
+        include_rag_context = bool(snapshot.get("rag_metadata_context")) and rag_chars > 0
+        prefix = _strategy_prompt_instructions(
+            cadence=cadence,
+            min_confidence_auto_publish=min_confidence_auto_publish,
+            learning_feedback=learning_text[:learning_limit] if learning_limit else "",
+            provider=provider,
+            include_rag_context=include_rag_context,
+            include_growth_evidence=(
+                include_growth_evidence
+                and isinstance(snapshot.get("growth_evidence"), dict)
+                and snapshot["growth_evidence"].get("status") == "available"
+            ),
+        )
         evidence = _build_compact_strategy_evidence(
             snapshot,
             opportunity_count=opportunity_count,
             unscored_count=unscored_count,
             description_chars=description_chars,
             trend_count=trend_count,
-            rag_chars=1200 if provider == "groq" else 2400,
+            rag_chars=rag_chars,
+            include_channel_intelligence=include_channel_intelligence,
+            include_top_video_summaries=include_top_video_summaries,
+            include_traffic_sources=include_top_video_summaries,
+            include_growth_evidence=include_growth_evidence,
         )
         candidate = prefix + "\nEvidence JSON:\n" + json.dumps(
             evidence, ensure_ascii=False, separators=(",", ":")
@@ -1475,7 +1533,7 @@ def _build_compact_strategy_prompt(
         if _estimate_strategy_input_tokens(candidate) <= max_input_tokens:
             return candidate
     raise RuntimeError(
-        f"{provider.title()} strategy prompt exceeds the safe {max_input_tokens:,}-token input budget after compaction."
+        f"{provider.title()} strategy prompt exceeds the safe {max_input_tokens:,}-token input budget after progressive compaction."
     )
 
 
