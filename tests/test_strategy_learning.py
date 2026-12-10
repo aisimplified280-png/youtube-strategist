@@ -470,6 +470,7 @@ class ActionLevelLearningTests(unittest.TestCase):
         self.assertNotIn("Conclusive action-level examples:", feedback)
 
 
+@patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "true"})
 class LearningFeedbackTests(unittest.TestCase):
     def test_prompt_learning_keeps_shorts_and_long_form_outcomes_separate(self):
         evaluations = []
