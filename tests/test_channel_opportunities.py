@@ -1,7 +1,7 @@
 """Tests for evidence-backed channel video opportunity ranking."""
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import youtube_analytics_connector as connector
 
