@@ -151,8 +151,10 @@ def _video_shortlist(
     video_rows: list[dict[str, Any]],
     opportunities: list[dict[str, Any]] | None,
     limit: int,
+    *,
+    derived_metrics_allowed: bool = False,
 ) -> list[dict[str, Any]]:
-    """Prioritize scored opportunities, then conversion and view winners."""
+    """Prioritize approved scored opportunities or raw-view rows only."""
     chosen: list[dict[str, Any]] = []
     seen: set[str] = set()
 
@@ -166,17 +168,18 @@ def _video_shortlist(
             chosen.append(row)
             seen.add(video_id)
 
-    add(list(opportunities or []))
-    add(sorted(
-        video_rows,
-        key=lambda row: (
-            row.get("subscribers_per_1000_views")
-            if isinstance(row.get("subscribers_per_1000_views"), (int, float))
-            else -1,
-            row.get("views") if isinstance(row.get("views"), (int, float)) else -1,
-        ),
-        reverse=True,
-    ))
+    if derived_metrics_allowed:
+        add(list(opportunities or []))
+        add(sorted(
+            video_rows,
+            key=lambda row: (
+                row.get("subscribers_per_1000_views")
+                if isinstance(row.get("subscribers_per_1000_views"), (int, float))
+                else -1,
+                row.get("views") if isinstance(row.get("views"), (int, float)) else -1,
+            ),
+            reverse=True,
+        ))
     add(sorted(
         video_rows,
         key=lambda row: (
@@ -194,6 +197,7 @@ def collect_growth_evidence(
     opportunities: list[dict[str, Any]] | None = None,
     period: dict[str, Any] | None = None,
     max_videos: int = 3,
+    derived_metrics_allowed: bool = False,
 ) -> dict[str, Any]:
     """Collect channel audience reports plus detailed reports for at most 3 videos.
 
@@ -209,6 +213,7 @@ def collect_growth_evidence(
         [row for row in (video_rows or []) if isinstance(row, dict)],
         opportunities,
         video_limit,
+        derived_metrics_allowed=derived_metrics_allowed,
     )
 
     channel_reports = {}
