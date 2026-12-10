@@ -56,6 +56,9 @@ def search_video_metadata(
     if len(cleaned_query) > 2000:
         raise ValueError("Retrieval queries are limited to 2,000 characters.")
     limit = max(1, min(int(top_k), 10))
+    # Search beyond top_k because long descriptions can contribute several
+    # high-scoring chunks from the same upload. Return unique source videos.
+    search_limit = min(30, limit * 3)
     name = str(collection_name or "").strip()
     if not name:
         raise ValueError("A collection name is required.")
@@ -77,7 +80,7 @@ def search_video_metadata(
             data=[query_vector],
             anns_field="embedding",
             filter=owner_filter,
-            limit=limit,
+            limit=search_limit,
             output_fields=RESULT_FIELDS,
             search_params={"metric_type": "COSINE", "params": {}},
         )
@@ -96,7 +99,7 @@ def search_video_metadata(
 
     hits = response[0] if isinstance(response, (list, tuple)) and response else []
     results = []
-    seen_chunk_ids = set()
+    seen_chunk_ids = set()\n    seen_source_ids = set()
     for hit in hits:
         # PyMilvus returns Hit objects that implement Mapping but are not dicts.
         if not isinstance(hit, Mapping):
@@ -113,6 +116,10 @@ def search_video_metadata(
         source_id = str(entity.get("source_id") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", source_id):
             continue
+        # Multiple chunks from one upload should not consume multiple result
+        # slots. Search requests extra chunks above, then keep the best hit.
+        if source_id in seen_source_ids:
+            continue
         # Reconstruct the canonical YouTube URL from the validated source ID;
         # do not trust a URL field returned by the vector store for attribution.
         source_url = f"https://www.youtube.com/watch?v={source_id}"
@@ -122,6 +129,7 @@ def search_video_metadata(
         if not chunk_id or chunk_id in seen_chunk_ids:
             continue
         seen_chunk_ids.add(chunk_id)
+        seen_source_ids.add(source_id)
         results.append({
             "chunk_id": chunk_id,
             "score": float(hit.get("distance") or 0.0),
