@@ -11,6 +11,7 @@ from core.strategy_learning import (
     classify_evaluation_with_diagnostics,
     compute_metric_deltas,
     format_learning_feedback_for_prompt,
+    record_channel_evaluations,
 )
 
 
@@ -471,6 +472,25 @@ class ActionLevelLearningTests(unittest.TestCase):
 
 
 @patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "true"})
+class DerivedMetricsApprovalGateTests(unittest.TestCase):
+    @patch("core.strategy_learning.is_derived_metrics_allowed", return_value=False)
+    def test_record_channel_evaluations_makes_no_analytics_or_store_calls(self, _gate):
+        store = MagicMock()
+        result = record_channel_evaluations(
+            store, MagicMock(), MagicMock(), MagicMock(), "owner-1"
+        )
+        self.assertEqual(result, [])
+        store.list_strategy_actions.assert_not_called()
+        store._request.assert_not_called()
+
+    @patch("core.strategy_learning.is_derived_metrics_allowed", return_value=False)
+    def test_learning_feedback_does_not_read_existing_derived_rows(self, _gate):
+        store = MagicMock()
+        self.assertEqual(format_learning_feedback_for_prompt(store, "owner-1"), "")
+        store.list_action_evaluations.assert_not_called()
+        store.list_strategy_actions.assert_not_called()
+
+
 class LearningFeedbackTests(unittest.TestCase):
     def test_prompt_learning_keeps_shorts_and_long_form_outcomes_separate(self):
         evaluations = []
