@@ -372,5 +372,48 @@ class ChannelIntelligenceTests(unittest.TestCase):
         ))
 
 
+    def test_history_persistence_deduplicates_every_upsert_conflict_key(self):
+        store = MagicMock()
+        video = {
+            "video_id": "abcdefghijk",
+            "title": "Test",
+            "current_metadata": {"title": "Test", "description": "Body", "tags": []},
+            "published_at": "2026-11-01T00:00:00Z",
+            "creator_content_type": "VIDEO_ON_DEMAND",
+            "duration_seconds": 300,
+        }
+        daily = {
+            "video": "abcdefghijk",
+            "day": "2026-11-02",
+            "views": 25,
+            "estimatedMinutesWatched": 60,
+        }
+        scheduled = {
+            "video_id": "lmnopqrstuv",
+            "title": "Scheduled",
+            "publish_at": "2026-12-04T12:00:00+00:00",
+            "privacy_status": "private",
+        }
+
+        result = persist_intelligence_history(
+            store,
+            "owner-hash",
+            video_rows=[video, dict(video)],
+            daily_rows=[daily, dict(daily)],
+            scheduled_uploads=[scheduled, dict(scheduled)],
+        )
+
+        self.assertEqual(result["daily_rows"], 1)
+        self.assertEqual(result["metadata_revisions"], 1)
+        self.assertEqual(result["scheduled_uploads"], 1)
+        calls = {
+            call.args[1]: call.kwargs.get("payload")
+            for call in store._request.call_args_list
+            if len(call.args) > 1
+        }
+        self.assertEqual(len(calls["channel_video_daily_metrics"]), 1)
+        self.assertEqual(len(calls["rpc/record_channel_video_metadata_revisions"]["p_revisions"]), 1)
+        self.assertEqual(len(calls["channel_scheduled_video_state"]), 1)
+
 if __name__ == "__main__":
     unittest.main()
