@@ -1,4 +1,4 @@
-"""Curated, exact-ID registry of free API models verified on 2026-12-04.
+"""Curated exact-ID free API model registry; broad verification snapshot dated 2026-12-04.
 
 This is a candidate catalog, not a claim that every model has been quality-tested.
 Provider quotas and catalog availability can change; re-verify before promotion.
@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-05.1"
+REGISTRY_VERSION = "2026-12-10.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
