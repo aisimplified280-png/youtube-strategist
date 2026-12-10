@@ -14,6 +14,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed, derived_metrics_disabled_message
 
 import httplib2
 from google.auth.exceptions import GoogleAuthError, RefreshError
@@ -497,8 +498,12 @@ def _analytics_window(video):
     published_on = date.fromisoformat(published_at[:10]) if published_at else yesterday
     return max(yesterday - timedelta(days=89), published_on), yesterday
 
-def rank_channel_video_opportunities(video_rows, *, limit=10):
-    """Rank only evidence-backed weaknesses relative to the channel's own format cohort."""
+def rank_channel_video_opportunities(
+    video_rows, *, limit=10, derived_metrics_allowed: bool | None = None
+):
+    """Rank performance opportunities only after explicit derived-metrics approval."""
+    if not is_derived_metrics_allowed(derived_metrics_allowed):
+        return []
     numeric = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)
     groups = {}
     for row in video_rows:
@@ -611,8 +616,12 @@ def rank_channel_video_opportunities(video_rows, *, limit=10):
     return ranked[:max(1, min(int(limit), 25))]
 
 
-def discover_video_opportunities(youtube, analytics, *, days=28, limit=10):
-    """Scan recent owned uploads and rank below-benchmark performance using real channel data."""
+def discover_video_opportunities(
+    youtube, analytics, *, days=28, limit=10, derived_metrics_allowed: bool | None = None
+):
+    """Scan and rank performance only after explicit derived-metrics approval."""
+    if not is_derived_metrics_allowed(derived_metrics_allowed):
+        raise ValueError(derived_metrics_disabled_message())
     if youtube is None:
         raise ConnectionError("YouTube is not connected. Connect your channel before scanning opportunities.")
     if analytics is None:
@@ -704,7 +713,7 @@ def discover_video_opportunities(youtube, analytics, *, days=28, limit=10):
             "ctr_period_known": False,
         })
 
-    recommendations = rank_channel_video_opportunities(enriched, limit=limit)
+    recommendations = rank_channel_video_opportunities(enriched, limit=limit, derived_metrics_allowed=True)
     return {
         "channel_id": CHANNEL_ID,
         "period": {
