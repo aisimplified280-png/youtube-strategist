@@ -160,6 +160,7 @@ class TestCadenceAndDiagnosis(TestCase):
             channel_id="UC123",
             today=date(2026, 11, 15),
             cadence="monthly",
+            derived_metrics_allowed=True,
         )
 
         self.assertEqual(snapshot["cadence"], "monthly")
@@ -348,6 +349,7 @@ class TestLearningLoopAndRollback(TestCase):
         outcome = classify_evaluation_outcome(baseline, post, deltas)
         self.assertEqual(outcome, "declined")
 
+    @patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "true"})
     def test_format_learning_feedback_for_prompt(self):
         store = MagicMock()
         baseline = {
