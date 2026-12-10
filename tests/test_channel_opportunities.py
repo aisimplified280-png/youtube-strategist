@@ -10,6 +10,15 @@ PERIOD = "2026-10-01 to 2026-10-28"
 
 
 class ChannelOpportunityRankingTests(unittest.TestCase):
+    def test_ranker_returns_no_custom_scores_when_approval_is_disabled(self):
+        with patch("youtube_analytics_connector.is_derived_metrics_allowed", return_value=False):
+            self.assertEqual(
+                connector.rank_channel_video_opportunities(
+                    [{"video_id": "abcdefghijk", "views": 10, "impressions": 100, "ctr_percent": 1.0}]
+                ),
+                [],
+            )
+
     def test_ctr_recommendation_uses_same_period_format_cohort(self):
         rows = [
             {
