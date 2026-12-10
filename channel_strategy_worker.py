@@ -1361,6 +1361,15 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         candidates = _metadata_candidates(
             prompt_snapshot, candidate_report, limit=candidate_limit,
         )
+        if not derived_metrics_allowed:
+            # No metadata-only proposal may bypass the owner's review queue.
+            for item in candidate_report.get("metadata_candidates") or []:
+                if isinstance(item, dict):
+                    item["decision"] = "review"
+            for proposal in candidates:
+                if isinstance(proposal, dict):
+                    proposal["decision"] = "review"
+                    proposal["auto_publish"] = False
         if target_video_id:
             # Defense in depth: a focused run may never process another channel video.
             candidates = [
