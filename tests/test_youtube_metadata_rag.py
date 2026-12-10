@@ -7,6 +7,7 @@ from core.youtube_metadata_rag import (
     embed_metadata_rows,
     prepare_video_metadata,
 )
+from scripts.ingest_channel_metadata_to_zilliz import _safe_video_limit, MAX_INDEX_VIDEOS
 
 
 OWNER_KEY = "a" * 64
@@ -31,6 +32,12 @@ class FakeEmbedder:
 
 
 class MetadataRagTests(unittest.TestCase):
+    def test_rag_ingestion_limit_covers_full_channel_not_25_video_pilot(self):
+        self.assertEqual(_safe_video_limit(MAX_INDEX_VIDEOS), MAX_INDEX_VIDEOS)
+        self.assertEqual(_safe_video_limit(323), 323)
+        self.assertEqual(_safe_video_limit(MAX_INDEX_VIDEOS + 1), MAX_INDEX_VIDEOS)
+        self.assertEqual(MAX_INDEX_VIDEOS, 2000)
+
     def test_prepares_owner_scoped_metadata_only(self):
         rows = prepare_video_metadata(
             VIDEO, owner_key=OWNER_KEY, refreshed_at="2026-12-08T00:00:00Z"
