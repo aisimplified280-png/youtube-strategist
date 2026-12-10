@@ -43,7 +43,7 @@ class ChannelOpportunityRankingTests(unittest.TestCase):
             ],
         ]
 
-        ranked = connector.rank_channel_video_opportunities(rows)
+        ranked = connector.rank_channel_video_opportunities(rows, derived_metrics_allowed=True)
 
         self.assertEqual([row["video_id"] for row in ranked], ["aaaaaaaaaaa"])
         self.assertIn("Thumbnail CTR is 1.00%", ranked[0]["reasons"][0])
