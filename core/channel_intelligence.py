@@ -241,9 +241,11 @@ def _aggregate_reporting_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return output
 
 
-_REPORT_DOWNLOAD_MAX_ATTEMPTS = 3
+_REPORT_DOWNLOAD_MAX_ATTEMPTS = 4
 _REPORT_DOWNLOAD_LEASE_SECONDS = 600
-_REPORT_DOWNLOAD_MIN_INTERVAL_SECONDS = 1.05
+# Reporting API media downloads can be throttled independently of daily quota.
+# Space every report request to avoid bursting multiple immutable files together.
+_REPORT_DOWNLOAD_MIN_INTERVAL_SECONDS = 3.0
 _LAST_REPORT_DOWNLOAD_AT = 0.0
 
 
@@ -333,8 +335,10 @@ def _download_reporting_payload(session, report: dict[str, Any]) -> bytes:
             _LAST_REPORT_DOWNLOAD_AT = time.monotonic()
             status, reason, retry_after = _reporting_error_details(response)
             if status is not None and status >= 400:
-                retryable = status == 429 or status >= 500 or (
-                    status == 403 and reason in {"rateLimitExceeded", "userRateLimitExceeded"}
+                retryable = status in {408, 429} or status >= 500 or (
+                    status == 403 and reason in {
+                        "rateLimitExceeded", "userRateLimitExceeded", "RESOURCE_EXHAUSTED"
+                    }
                 )
                 log.warning(
                     "YouTube Reporting API download response method=GetReportMedia report_id=%s "
@@ -352,6 +356,8 @@ def _download_reporting_payload(session, report: dict[str, Any]) -> bytes:
         except RuntimeError:
             raise
         except Exception as error:
+            # Count network exceptions toward the same global spacing limit.
+            _LAST_REPORT_DOWNLOAD_AT = time.monotonic()
             response = getattr(error, "response", None)
             status, reason, retry_after = _reporting_error_details(response) if response is not None else (None, "", None)
             log.warning(
@@ -833,9 +839,16 @@ def persist_intelligence_history(
     # Video titles, descriptions and tags are Authorized Data that must be
     # refreshed or deleted within 30 days. Deduplicate the RPC payload as well:
     # PostgreSQL cannot update the same unique revision twice in one INSERT.
+    metadata_payload_before_deduplication = len(metadata_payload)
     metadata_payload = _deduplicate_conflict_rows(
         metadata_payload, ("owner_key", "video_id", "metadata_hash")
     )
+    metadata_duplicates_removed = metadata_payload_before_deduplication - len(metadata_payload)
+    if metadata_duplicates_removed:
+        log.warning(
+            "Removed duplicate channel-intelligence metadata revisions count=%s",
+            metadata_duplicates_removed,
+        )
     metadata_written = 0
     for offset in range(0, len(metadata_payload), 250):
         batch = metadata_payload[offset:offset + 250]
