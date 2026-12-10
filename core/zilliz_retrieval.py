@@ -99,7 +99,8 @@ def search_video_metadata(
 
     hits = response[0] if isinstance(response, (list, tuple)) and response else []
     results = []
-    seen_chunk_ids = set()\n    seen_source_ids = set()
+    seen_chunk_ids = set()
+    seen_source_ids = set()
     for hit in hits:
         # PyMilvus returns Hit objects that implement Mapping but are not dicts.
         if not isinstance(hit, Mapping):
