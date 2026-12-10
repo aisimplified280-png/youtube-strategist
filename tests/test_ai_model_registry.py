@@ -28,6 +28,12 @@ class FreeModelRegistryTests(unittest.TestCase):
         self.assertIn("gemini-2.5-pro", ids)
         self.assertNotIn("gemini-3.1-pro-preview", ids)
         self.assertNotIn("gemini-4-argon", ids)
+        self.assertNotIn("gemini-2.5-flash-lite", ids)
+        self.assertIn("gemini-3.5-flash-lite", ids)
+        self.assertNotIn(
+            "gemini-2.5-flash-lite",
+            get_task_model_candidates("comments", "gemini"),
+        )
 
     def test_groq_registry_uses_only_general_text_models_for_normal_tasks(self):
         ids = get_free_model_ids("groq")
