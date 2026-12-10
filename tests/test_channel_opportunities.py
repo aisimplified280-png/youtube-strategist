@@ -119,7 +119,7 @@ class ChannelOpportunityRankingTests(unittest.TestCase):
             ],
         ]
 
-        ranked = connector.rank_channel_video_opportunities(rows)
+        ranked = connector.rank_channel_video_opportunities(rows, derived_metrics_allowed=True)
 
         self.assertEqual([row["video_id"] for row in ranked], ["aaaaaaaaaaa"])
         self.assertTrue(any("views in the scan period" in reason for reason in ranked[0]["reasons"]))
