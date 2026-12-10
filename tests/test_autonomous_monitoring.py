@@ -103,8 +103,20 @@ class TestCadenceAndDiagnosis(TestCase):
     def test_snapshot_default_disables_custom_performance_metrics(
         self, _list_ids, _query, _reach, ranker
     ):
+        _list_ids.return_value = (["abcdefghijk"], False)
         youtube = MagicMock()
-        youtube.videos().list().execute.return_value = {"items": []}
+        youtube.videos().list().execute.return_value = {
+            "items": [{
+                "id": "abcdefghijk",
+                "snippet": {
+                    "title": "Metadata-only test video",
+                    "channelId": "UC123",
+                    "publishedAt": "2026-11-01T00:00:00Z",
+                },
+                "contentDetails": {"duration": "PT1M"},
+                "statistics": {"viewCount": "10"},
+            }]
+        }
         snapshot = collect_channel_snapshot(
             youtube, MagicMock(), MagicMock(), MagicMock(),
             channel_id="UC123",
