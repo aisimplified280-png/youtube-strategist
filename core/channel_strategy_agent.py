@@ -21,6 +21,7 @@ import youtube_dashboard
 from core.growth_evidence import collect_growth_evidence, compact_growth_evidence
 from core.metadata_diff import metadata_changed_fields
 from core.growth_prioritization import prioritize_growth_actions
+from core.derived_metrics_policy import derived_metrics_disabled_message
 from core.channel_intelligence import discover_scheduled_uploads
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -216,6 +217,7 @@ def collect_channel_snapshot(
     catalogue_limit: Optional[int] = None,
     cadence: str = "daily",
     learning_context: Optional[List[Dict[str, Any]]] = None,
+    derived_metrics_allowed: bool = False,
 ) -> Dict[str, Any]:
     """Collect a cadence-aware comparison plus trend and full-channel video evidence.
 
@@ -231,6 +233,7 @@ def collect_channel_snapshot(
     cadence = str(cadence or "daily").strip().lower()
     if cadence not in {"daily", "weekly", "monthly"}:
         cadence = "daily"
+    derived_metrics_allowed = bool(derived_metrics_allowed)
 
     if cadence == "monthly":
         first_curr_month = date(today.year, today.month, 1)
@@ -435,7 +438,7 @@ def collect_channel_snapshot(
         subs = metrics.get("subscribersGained")
         subs_per_1000 = (
             round((subs / views) * 1000, 3)
-            if _number(subs) and _number(views) and views > 0
+            if derived_metrics_allowed and _number(subs) and _number(views) and views > 0
             else None
         )
         video_rows.append({
@@ -478,23 +481,24 @@ def collect_channel_snapshot(
             ),
         })
 
-    benchmarkable_rows = _benchmarkable_video_rows(video_rows)
+    benchmarks = {}
+    if derived_metrics_allowed:
+        benchmarkable_rows = _benchmarkable_video_rows(video_rows)
 
-    # Compute cohort medians for objective diagnosis
-    ctrs = [r["ctr_percent"] for r in benchmarkable_rows if _number(r.get("ctr_percent")) and _number(r.get("impressions")) and r["impressions"] >= 50]
-    avps = [r["average_view_percentage"] for r in benchmarkable_rows if _number(r.get("average_view_percentage"))]
-    view_counts = [r["views"] for r in benchmarkable_rows if _number(r.get("views"))]
+        # Custom cohort medians are available only after explicit approval.
+        ctrs = [r["ctr_percent"] for r in benchmarkable_rows if _number(r.get("ctr_percent")) and _number(r.get("impressions")) and r["impressions"] >= 50]
+        avps = [r["average_view_percentage"] for r in benchmarkable_rows if _number(r.get("average_view_percentage"))]
+        view_counts = [r["views"] for r in benchmarkable_rows if _number(r.get("views"))]
 
-    median_ctr = round(float(median(ctrs)), 2) if ctrs else 4.0
-    median_avp = round(float(median(avps)), 2) if avps else 40.0
-    median_views = round(float(median(view_counts)), 1) if view_counts else 100.0
-
-    benchmarks = {
-        "cohort": "Standard videos (>180 sec)",
-        "median_ctr_percent": median_ctr,
-        "median_average_view_percentage": median_avp,
-        "median_views": median_views,
-    }
+        median_ctr = round(float(median(ctrs)), 2) if ctrs else 4.0
+        median_avp = round(float(median(avps)), 2) if avps else 40.0
+        median_views = round(float(median(view_counts)), 1) if view_counts else 100.0
+        benchmarks = {
+            "cohort": "Standard videos (>180 sec)",
+            "median_ctr_percent": median_ctr,
+            "median_average_view_percentage": median_avp,
+            "median_views": median_views,
+        }
 
     # Rank every upload inside its own duration group. Under-3-minute uploads remain
     # format-unconfirmed (not assumed to be Shorts), but can still be compared with
@@ -507,7 +511,12 @@ def collect_channel_snapshot(
         if str(row.get("creator_content_type") or "UNSPECIFIED").upper()
         not in {"UNSPECIFIED", "MIXED"}
     ]
-    ranked = connector.rank_channel_video_opportunities(rankable_rows, limit=15)
+    ranked = (
+        connector.rank_channel_video_opportunities(
+            rankable_rows, limit=15, derived_metrics_allowed=True
+        )
+        if derived_metrics_allowed else []
+    )
     ranked_by_id = {str(item.get("video_id")): item for item in ranked}
     for row in video_rows:
         duration = row.get("duration_seconds")
@@ -522,6 +531,13 @@ def collect_channel_snapshot(
         imp = row.get("impressions")
         avp = row.get("average_view_percentage")
         subs_rate = row.get("subscribers_per_1000_views")
+
+        if not derived_metrics_allowed:
+            row["diagnosis"] = (
+                "format_unconfirmed" if is_unconfirmed_format else "not_scored"
+            )
+            row["diagnosis_reason"] = derived_metrics_disabled_message()
+            continue
 
         if (
             any(reason.startswith("Thumbnail CTR is ") for reason in reasons)
@@ -576,20 +592,26 @@ def collect_channel_snapshot(
 
     current = current_channel[0] if current_channel else {}
     previous = previous_channel[0] if previous_channel else {}
-    deltas = {
-        key: _growth(current.get(key), previous.get(key))
-        for key in ("views", "estimatedMinutesWatched", "subscribersGained", "subscribersLost")
-    }
+    deltas = (
+        {
+            key: _growth(current.get(key), previous.get(key))
+            for key in ("views", "estimatedMinutesWatched", "subscribersGained", "subscribersLost")
+        }
+        if derived_metrics_allowed else {}
+    )
     winners_by_views = sorted(
         (row for row in video_rows if _number(row.get("views"))),
         key=lambda row: row.get("views", 0),
         reverse=True,
     )[:5]
-    winners_by_subs = sorted(
-        (row for row in video_rows if _number(row.get("subscribers_gained"))),
-        key=lambda row: row.get("subscribers_per_1000_views") or 0,
-        reverse=True,
-    )[:5]
+    winners_by_subs = (
+        sorted(
+            (row for row in video_rows if _number(row.get("subscribers_gained"))),
+            key=lambda row: row.get("subscribers_per_1000_views") or 0,
+            reverse=True,
+        )[:5]
+        if derived_metrics_allowed else []
+    )
 
     growth_evidence = collect_growth_evidence(
         lambda metrics, **kwargs: _query_or_status(
@@ -602,6 +624,7 @@ def collect_channel_snapshot(
             "current_end": end_date.isoformat(),
         },
         max_videos=3,
+        derived_metrics_allowed=derived_metrics_allowed,
     )
 
     compact_video = lambda row: {
@@ -617,6 +640,8 @@ def collect_channel_snapshot(
     return {
         "channel_id": channel_id,
         "cadence": cadence,
+        "derived_metrics_allowed": derived_metrics_allowed,
+        "derived_metrics_status": "enabled" if derived_metrics_allowed else "disabled_pending_approval",
         "benchmarks": benchmarks,
         "metrics_period": {
             "cadence": cadence,
@@ -655,10 +680,13 @@ def collect_channel_snapshot(
         "video_analytics_statuses": analytics_statuses,
         "top_videos_by_views": [compact_video(row) for row in winners_by_views],
         "top_videos_by_subscriber_conversion": [compact_video(row) for row in winners_by_subs],
-        "unscored_short_duration_uploads": [
-            compact_video(row) for row in video_rows
-            if str(row.get("creator_content_type") or "UNSPECIFIED").upper() in {"UNSPECIFIED", "MIXED"}
-        ],
+        "unscored_short_duration_uploads": (
+            [compact_video(row) for row in video_rows]
+            if not derived_metrics_allowed else [
+                compact_video(row) for row in video_rows
+                if str(row.get("creator_content_type") or "UNSPECIFIED").upper() in {"UNSPECIFIED", "MIXED"}
+            ]
+        ),
         "opportunities": [compact_video(row) for row in ranked],
         "video_rows": video_rows,
     }
@@ -1175,6 +1203,7 @@ def _normalize_strategy_report(
         period_deltas=source_snapshot.get("period_deltas_percent") or {},
         channel_metrics_status=source_snapshot.get("channel_metrics_status") or "",
         previous_metrics_status=source_snapshot.get("previous_metrics_status") or "",
+        derived_metrics_allowed=bool(source_snapshot.get("derived_metrics_allowed", False)),
     )
     report["content_ideas"] = _dict_list(report.get("content_ideas"), 5)
     report["executive_summary"] = str(report.get("executive_summary") or "")[:4000]
@@ -1515,6 +1544,14 @@ def _build_compact_strategy_prompt(
                 and snapshot["growth_evidence"].get("status") == "available"
             ),
         )
+        if not snapshot.get("derived_metrics_allowed"):
+            prefix += (
+                "\nPOLICY — ADDITIONAL DERIVED METRICS ARE NOT APPROVED: Do not calculate or output "
+                "custom ratios, percentage deltas, peer/cohort medians, conversion rates, composite "
+                "scores, opportunity scores, or experiment outcomes from YouTube API Data. Quote "
+                "native API metrics only as supplied. Do not invent benchmarks or infer causation. "
+                "If performance scoring is required, classify the idea as Explore until approval.\n"
+            )
         evidence = _build_compact_strategy_evidence(
             snapshot,
             opportunity_count=opportunity_count,
