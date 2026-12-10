@@ -33,7 +33,6 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
         {"id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash-Lite", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "playlist", "default"], "role": "fast_structured"},
         {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["channel_strategy", "retention", "playlist", "default"], "role": "deep_reasoning"},
         {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
-        {"id": "gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "playlist", "default"], "role": "fast_structured"},
     ],
     "groq": [
         {"id": "openai/gpt-oss-120b", "name": "GPT-OSS 120B", "tier": "free", "supports_json": True, "context_tokens": 131072, "limits": {"rpm": 30, "rpd": 1000, "tpm": 8000, "tpd": 200000}, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "deep_reasoning"},
@@ -65,7 +64,7 @@ TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
         "openrouter": ("baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free", "particle-ai/particle-1:free", "~recursive/flint-latest:free"),
     },
     "batch_parser": {
-        "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
+        "gemini": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite"),
         "groq": ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
         "openrouter": ("google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free", "liquid/lfm-3-1.7b:free"),
     },
