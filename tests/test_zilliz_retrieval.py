@@ -108,6 +108,28 @@ class ZillizRetrievalTests(unittest.TestCase):
         self.assertEqual(results[0]["chunk_id"], "abcdefghijk:metadata:000")
         self.assertEqual(results[0]["source_id"], "abcdefghijk")
 
+    def test_search_rejects_invalid_source_ids_and_uses_canonical_source_url(self):
+        invalid = hit()
+        invalid["entity"]["source_id"] = "not-a-video"
+        invalid["entity"]["source_url"] = "https://evil.example/"
+        client = FakeClient(hits=[invalid])
+        results = search_video_metadata(
+            "Python beginner tutorials", owner_key=OWNER,
+            client=client, embedder=FakeEmbedder(),
+        )
+        self.assertEqual(results, [])
+
+        mismatched_url = hit()
+        mismatched_url["entity"]["source_url"] = "https://evil.example/"
+        results = search_video_metadata(
+            "Python beginner tutorials", owner_key=OWNER,
+            client=FakeClient(hits=[mismatched_url]), embedder=FakeEmbedder(),
+        )
+        self.assertEqual(
+            results[0]["source_url"],
+            "https://www.youtube.com/watch?v=abcdefghijk",
+        )
+
     def test_search_ignores_non_metadata_records(self):
         client = FakeClient(hits=[hit(source_type="other")])
         results = search_video_metadata("AI tools", owner_key=OWNER, client=client, embedder=FakeEmbedder())
