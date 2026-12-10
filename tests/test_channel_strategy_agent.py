@@ -699,5 +699,59 @@ class GeminiGroqFallbackTests(unittest.TestCase):
 
 
 
+class RankedPromptBudgetRegressionTests(unittest.TestCase):
+    def test_large_nested_optional_context_is_bounded_without_losing_ranked_opportunities(self):
+        huge_text = "audience insight " * 500
+        snapshot = {
+            "cadence": "daily",
+            "channel_metrics": {"views": 12000, "subscribersGained": 30},
+            "previous_channel_metrics": {"views": 10000, "subscribersGained": 24},
+            "opportunities": [
+                {
+                    "video_id": "trustedvideo1",
+                    "title": "AI tools tutorial",
+                    "creator_content_type": "VIDEO_ON_DEMAND",
+                    "views": 1200,
+                    "subscribers_gained": 8,
+                    "impressions": 5000,
+                    "ctr_percent": 2.4,
+                    "average_view_percentage": 42.0,
+                    "current_metadata": {
+                        "title": "AI tools tutorial",
+                        "description": "A grounded description of useful AI tools.",
+                        "tags": ["AI tools", "tutorial"],
+                    },
+                }
+            ],
+            "channel_intelligence": {
+                f"signal_{index}": [{"summary": huge_text, "detail": huge_text} for _ in range(20)]
+                for index in range(30)
+            },
+            "rag_metadata_context": huge_text * 10,
+            "growth_evidence": {
+                "status": "available",
+                "channel": {
+                    "audience_demographics": {
+                        "status": "available",
+                        "rows": [{"ageGroup": "18-24", "gender": "female", "viewerPercentage": 42.0}],
+                    }
+                },
+                "videos": [],
+            },
+        }
+
+        prompt = strategy_agent._build_compact_strategy_prompt(
+            snapshot,
+            cadence="daily",
+            learning_feedback=huge_text,
+            provider="ranked",
+        )
+
+        self.assertLessEqual(strategy_agent._estimate_strategy_input_tokens(prompt), 5600)
+        self.assertIn("trustedvideo1", prompt)
+        self.assertIn('"subscribers_gained":8', prompt)
+        self.assertIn("creator_content_type", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()
