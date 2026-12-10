@@ -309,6 +309,7 @@ class EvaluationClassifierTests(unittest.TestCase):
         self.assertEqual(deltas["subs_delta"], 1)
 
 
+@patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "true"})
 class ActionLevelLearningTests(unittest.TestCase):
     def test_overlapping_windows_for_one_action_count_as_one_result(self):
         evaluations = [
@@ -472,7 +473,6 @@ class ActionLevelLearningTests(unittest.TestCase):
         self.assertNotIn("Conclusive action-level examples:", feedback)
 
 
-@patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "true"})
 class DerivedMetricsApprovalGateTests(unittest.TestCase):
     @patch("core.strategy_learning.is_derived_metrics_allowed", return_value=False)
     def test_record_channel_evaluations_makes_no_analytics_or_store_calls(self, _gate):
@@ -492,6 +492,7 @@ class DerivedMetricsApprovalGateTests(unittest.TestCase):
         store.list_strategy_actions.assert_not_called()
 
 
+@patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "true"})
 class LearningFeedbackTests(unittest.TestCase):
     def test_prompt_learning_keeps_shorts_and_long_form_outcomes_separate(self):
         evaluations = []
