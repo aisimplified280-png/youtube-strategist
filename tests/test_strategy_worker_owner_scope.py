@@ -23,6 +23,8 @@ class StrategyWorkerOwnerScopeTests(unittest.TestCase):
         self.assertIn("metadata_only_strategy_snapshot(snapshot)", RUNNER)
         self.assertIn("prompt_snapshot, gemini_key", RUNNER)
         self.assertIn('strategy_report["growth_actions"] = []', RUNNER)
+        self.assertIn('proposal["decision"] = "review"', RUNNER)
+        self.assertIn('proposal["auto_publish"] = False', RUNNER)
 
 
 if __name__ == "__main__":
