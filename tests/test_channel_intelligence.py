@@ -310,6 +310,34 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertEqual(payload, b"csv-data")
         self.assertEqual(session.get.call_count, 2)
 
+    def test_reporting_api_download_retries_403_resource_exhausted(self):
+        from unittest.mock import patch
+        from core.channel_intelligence import _download_reporting_payload
+
+        throttled = MagicMock()
+        throttled.status_code = 403
+        throttled.headers = {}
+        throttled.json.return_value = {
+            "error": {"errors": [{"reason": "RESOURCE_EXHAUSTED"}]}
+        }
+        success = MagicMock()
+        success.status_code = 200
+        success.headers = {}
+        success.content = b"csv-data"
+        session = MagicMock()
+        session.get.side_effect = [throttled, success]
+
+        with (
+            patch("core.channel_intelligence.time.sleep"),
+            patch("core.channel_intelligence._LAST_REPORT_DOWNLOAD_AT", 0.0),
+        ):
+            payload = _download_reporting_payload(
+                session, {"id": "report-403", "downloadUrl": "https://example.invalid/report"}
+            )
+
+        self.assertEqual(payload, b"csv-data")
+        self.assertEqual(session.get.call_count, 2)
+
     def test_reporting_api_download_uses_persisted_rows_when_report_is_already_claimed(self):
         from unittest.mock import patch
 
