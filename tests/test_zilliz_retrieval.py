@@ -91,6 +91,26 @@ class ZillizRetrievalTests(unittest.TestCase):
         self.assertEqual(client.search_calls[0]["limit"], 5)
         self.assertEqual(embedder.received, ["query: Python beginner tutorials"])
 
+    def test_search_returns_unique_source_videos_and_fetches_extra_chunks(self):
+        first_chunk = hit()
+        duplicate_chunk = hit(chunk_id=f"{OWNER}:abcdefghijk:metadata:001")
+        second_video = hit(chunk_id=f"{OWNER}:bcdefghijkl:metadata:000")
+        second_video["entity"]["source_id"] = "bcdefghijkl"
+        second_video["entity"]["source_title"] = "Another Python tutorial"
+        second_video["entity"]["source_url"] = "https://www.youtube.com/watch?v=bcdefghijkl"
+        client = FakeClient(hits=[first_chunk, duplicate_chunk, second_video])
+
+        results = search_video_metadata(
+            "Python beginner tutorials",
+            owner_key=OWNER,
+            top_k=2,
+            client=client,
+            embedder=FakeEmbedder(),
+        )
+
+        self.assertEqual([item["source_id"] for item in results], ["abcdefghijk", "bcdefghijkl"])
+        self.assertEqual(client.search_calls[0]["limit"], 6)
+
     def test_search_accepts_pymilvus_mapping_hit_with_chunk_id(self):
         payload = hit()
         pymilvus_hit = UserDict({
@@ -142,7 +162,7 @@ class ZillizRetrievalTests(unittest.TestCase):
     def test_top_k_is_bounded(self):
         client = FakeClient(hits=[hit()])
         search_video_metadata("AI", owner_key=OWNER, top_k=100, client=client, embedder=FakeEmbedder())
-        self.assertEqual(client.search_calls[0]["limit"], 10)
+        self.assertEqual(client.search_calls[0]["limit"], 30)
 
     def test_context_includes_source_attribution(self):
         rendered = format_metadata_context([{
