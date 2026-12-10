@@ -84,7 +84,10 @@ def prepare_video_metadata(video: dict, *, owner_key: str, refreshed_at: str) ->
             f"Description excerpt: {description_chunk or 'No description'}"
         )
         rows.append({
-            "chunk_id": f"{video_id}:metadata:{index:03d}",
+            # The collection primary key must be tenant-scoped. A YouTube
+            # video can be connected by more than one app owner; a global
+            # video-only key would let one owner's upsert overwrite another's.
+            "chunk_id": f"{owner_key}:{video_id}:metadata:{index:03d}",
             "text": chunk_text[:8000],
             "source_type": "youtube_video_metadata",
             "source_id": video_id,
