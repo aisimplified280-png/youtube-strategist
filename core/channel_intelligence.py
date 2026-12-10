@@ -70,6 +70,27 @@ def _chunks(values: list[str], size: int = 100):
         yield values[offset:offset + size]
 
 
+def _deduplicate_conflict_rows(
+    rows: list[dict[str, Any]],
+    conflict_fields: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """Keep the latest occurrence of each PostgREST upsert conflict key.
+
+    PostgreSQL rejects a single INSERT ... ON CONFLICT statement when the
+    same constrained row appears more than once. Keep malformed rows distinct
+    so normal database validation still reports them instead of hiding them.
+    """
+    if not rows or not conflict_fields:
+        return list(rows or [])
+    unique: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for index, row in enumerate(rows):
+        key = tuple(row.get(field) for field in conflict_fields)
+        if any(value is None for value in key):
+            key = (*key, "__unkeyed_row__", index)
+        unique[key] = row
+    return list(unique.values())
+
+
 def time_window(hour: int) -> str:
     if 5 <= hour <= 9:
         return "early_morning"
@@ -702,9 +723,19 @@ def _persist_batches(
 ) -> int:
     if not rows:
         return 0
+    conflict_fields = tuple(
+        field.strip() for field in str(conflict or "").split(",") if field.strip()
+    )
+    unique_rows = _deduplicate_conflict_rows(rows, conflict_fields)
+    removed = len(rows) - len(unique_rows)
+    if removed:
+        log.warning(
+            "Removed duplicate channel-intelligence upsert rows path=%s count=%s conflict=%s",
+            path, removed, conflict,
+        )
     written = 0
-    for offset in range(0, len(rows), batch_size):
-        batch = rows[offset:offset + batch_size]
+    for offset in range(0, len(unique_rows), batch_size):
+        batch = unique_rows[offset:offset + batch_size]
         store._request(
             "POST", path,
             params={"on_conflict": conflict},
@@ -800,9 +831,11 @@ def persist_intelligence_history(
     )
 
     # Video titles, descriptions and tags are Authorized Data that must be
-    # refreshed or deleted within 30 days. The SQL RPC preserves the first
-    # observation timestamp while refreshing last_verified_at for the exact
-    # current revision. Old revisions not seen again expire after 30 days.
+    # refreshed or deleted within 30 days. Deduplicate the RPC payload as well:
+    # PostgreSQL cannot update the same unique revision twice in one INSERT.
+    metadata_payload = _deduplicate_conflict_rows(
+        metadata_payload, ("owner_key", "video_id", "metadata_hash")
+    )
     metadata_written = 0
     for offset in range(0, len(metadata_payload), 250):
         batch = metadata_payload[offset:offset + 250]
