@@ -892,7 +892,10 @@ def render_strategy_activity(store, youtube=None):
                 video_id = action.get("video_id") or ""
                 if video_id:
                     st.markdown(f"[Open video on YouTube](https://www.youtube.com/watch?v={video_id})")
-                st.write(action.get("reason") or "No rationale was recorded.")
+                if is_derived_metrics_allowed():
+                    st.write(action.get("reason") or "No rationale was recorded.")
+                else:
+                    st.caption(derived_metrics_disabled_message())
                 st.caption(f"Diagnosis: {action.get('diagnosis') or 'Not recorded'}")
 
                 # Make the reason for a review hold visible instead of making
