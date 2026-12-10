@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Callable
+from core.derived_metrics_policy import derived_metrics_disabled_message
 
 from core.growth_evidence_coverage import summarize_growth_evidence_coverage
 
@@ -204,6 +205,22 @@ def collect_growth_evidence(
     This makes four channel-level requests and four requests per shortlisted video.
     Search-term details are restricted to YT_SEARCH and sorted/capped at 25 rows.
     """
+    if not derived_metrics_allowed:
+        period_data = period if isinstance(period, dict) else {}
+        return {
+            "status": "disabled_pending_approval",
+            "period": {
+                key: str(value)[:32]
+                for key, value in period_data.items()
+                if key in {"current_start", "current_end"}
+            },
+            "video_scope_count": 0,
+            "videos": [],
+            "channel": {},
+            "collection_note": derived_metrics_disabled_message(),
+            "privacy_note": _PRIVACY_NOTE,
+        }
+
     try:
         video_limit = max(0, min(int(max_videos), 3))
     except (TypeError, ValueError):
