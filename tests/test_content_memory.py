@@ -13,7 +13,7 @@ class ContentMemoryTests(unittest.TestCase):
             "selection_basis": "low_ctr_vs_peers",
             "opportunity_type": "Low CTR vs similar uploads",
             "opportunity_evidence": "CTR 2% vs peer median 5%.",
-        }])
+        }], derived_metrics_allowed=True)
 
         self.assertEqual(len(brief), 1)
         self.assertEqual(brief[0]["confidence"], "Measured CTR signal")
