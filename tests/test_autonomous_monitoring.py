@@ -96,6 +96,28 @@ class TestFullCataloguePagination(TestCase):
 
 
 class TestCadenceAndDiagnosis(TestCase):
+    @patch("youtube_analytics_connector.rank_channel_video_opportunities")
+    @patch("youtube_dashboard.fetch_reach_metrics", return_value=({}, "no_rows"))
+    @patch("core.channel_strategy_agent._query_or_status", return_value=([], "available"))
+    @patch("core.channel_strategy_agent.list_channel_upload_ids", return_value=([], False))
+    def test_snapshot_default_disables_custom_performance_metrics(
+        self, _list_ids, _query, _reach, ranker
+    ):
+        youtube = MagicMock()
+        youtube.videos().list().execute.return_value = {"items": []}
+        snapshot = collect_channel_snapshot(
+            youtube, MagicMock(), MagicMock(), MagicMock(),
+            channel_id="UC123",
+            today=date(2026, 11, 15),
+        )
+        self.assertFalse(snapshot["derived_metrics_allowed"])
+        self.assertEqual(snapshot["derived_metrics_status"], "disabled_pending_approval")
+        self.assertEqual(snapshot["period_deltas_percent"], {})
+        self.assertEqual(snapshot["benchmarks"], {})
+        self.assertEqual(snapshot["opportunities"], [])
+        self.assertEqual(snapshot["top_videos_by_subscriber_conversion"], [])
+        ranker.assert_not_called()
+
     @patch("core.channel_strategy_agent.list_channel_upload_ids")
     @patch("youtube_dashboard.fetch_reach_metrics")
     @patch("core.channel_strategy_agent._query_or_status")
