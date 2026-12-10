@@ -162,13 +162,13 @@ class ContentMemoryTests(unittest.TestCase):
         with patch("content_memory.is_derived_metrics_allowed", return_value=True):
             store.append_scan({
                 "saved_at_utc": "2026-10-17T00:00:00+00:00",
-            "period_start": "2026-10-05",
-            "period_end": "2026-10-16",
-            "uploads_in_window": 3,
-            "measured_views_count": 2,
-            "usable_ctr_count": 1,
-            "candidate_count": 1,
-            "candidates": [{"video_id": "v1", "ctr": None}],
+                "period_start": "2026-10-05",
+                "period_end": "2026-10-16",
+                "uploads_in_window": 3,
+                "measured_views_count": 2,
+                "usable_ctr_count": 1,
+                "candidate_count": 1,
+                "candidates": [{"video_id": "v1", "ctr": None}],
                 "action_brief": [],
             })
 
