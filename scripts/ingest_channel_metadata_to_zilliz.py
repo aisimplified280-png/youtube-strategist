@@ -122,7 +122,7 @@ def _query_owner_chunks(client, owner_key: str) -> list[dict]:
     )
 
 
-def ingest(*, max_videos: int = 25) -> dict:
+def ingest(*, max_videos: int = MAX_INDEX_VIDEOS) -> dict:
     started = time.monotonic()
     safe_limit = _safe_video_limit(max_videos)
     store = SupabasePersistentStore.worker_client(
