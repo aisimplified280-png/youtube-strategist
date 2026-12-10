@@ -707,8 +707,14 @@ def render_strategy_activity(store, youtube=None):
 
             report = latest.get("strategy_report") or {}
             st.markdown("### AI strategy briefing")
-            if report.get("executive_summary"):
-                st.write(report["executive_summary"])
+            if is_derived_metrics_allowed():
+                if report.get("executive_summary"):
+                    st.write(report["executive_summary"])
+            else:
+                st.info(
+                    "Performance-derived summaries are hidden until the additional YouTube derived-metrics use case is approved. "
+                    "Raw native metrics remain available above."
+                )
             if model_used == "deterministic":
                 st.info(
                     "This run contains the deterministic analytics summary only. "
@@ -912,8 +918,11 @@ def render_strategy_activity(store, youtube=None):
                         evidence.get("cooldown_reason")
                         or "The seven-day metadata baseline/cooldown is not satisfied."
                     )
-                for reason in evidence.get("reasons") or []:
-                    st.caption(str(reason))
+                if is_derived_metrics_allowed():
+                    for reason in evidence.get("reasons") or []:
+                        st.caption(str(reason))
+                elif evidence.get("reasons"):
+                    st.caption(derived_metrics_disabled_message())
 
                 before = action.get("before_metadata") or {}
                 proposed = action.get("proposed_metadata") or {}
