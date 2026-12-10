@@ -1,6 +1,7 @@
 """Regression tests for sample-aware strategy action evaluation and learning feedback."""
 
 import unittest
+from unittest.mock import MagicMock, patch
 
 from core.strategy_learning import (
     _action_learning_family,
