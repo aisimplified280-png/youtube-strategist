@@ -17,6 +17,7 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 
 import youtube_analytics_connector as connector
+from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed, derived_metrics_disabled_message
 from core.youtube_reporting_cache import (
     find_active_reporting_job,
     list_reporting_items,
@@ -1017,8 +1018,12 @@ def rank_optimization_candidates(video_rows, *, limit=5):
     return recommendations[:limit]
 
 
-def rank_recent_video_opportunities(video_rows, candidate_video_ids, *, limit=8):
-    """Find low-CTR or low-view uploads using measured metrics and matched peers only."""
+def rank_recent_video_opportunities(
+    video_rows, candidate_video_ids, *, limit=8, derived_metrics_allowed: bool | None = None
+):
+    """Find performance opportunities only after explicit derived-metrics approval."""
+    if not is_derived_metrics_allowed(derived_metrics_allowed):
+        raise ValueError(derived_metrics_disabled_message())
     if not isinstance(limit, int) or limit < 1:
         raise ValueError("Opportunity limit must be a positive integer.")
 
