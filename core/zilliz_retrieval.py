@@ -127,7 +127,11 @@ def search_video_metadata(
         # The current PyMilvus Hit mapping exposes the primary key as chunk_id;
         # retain id as a compatibility fallback for dict-shaped/test responses.
         chunk_id = str(hit.get("chunk_id") or hit.get("id") or getattr(hit, "id", "") or "")
-        if not chunk_id or chunk_id in seen_chunk_ids:
+        expected_chunk_prefix = f"{owner}:{source_id}:metadata:"
+        if (
+            not chunk_id.startswith(expected_chunk_prefix)
+            or chunk_id in seen_chunk_ids
+        ):
             continue
         seen_chunk_ids.add(chunk_id)
         seen_source_ids.add(source_id)
