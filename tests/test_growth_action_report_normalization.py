@@ -62,6 +62,7 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
             "period_deltas_percent": {},
             "channel_metrics_status": "available",
             "previous_metrics_status": "available",
+            "derived_metrics_allowed": True,
         }
 
         normalized = _normalize_strategy_report(
@@ -175,6 +176,19 @@ class GrowthActionReportNormalizationTests(unittest.TestCase):
         action = _normalize_strategy_report(json.dumps(report), [])["growth_actions"][0]
         self.assertEqual(action["audience_discovery_evidence_status"], "not_claimed")
         self.assertEqual(action["audience_discovery_interpretation"], "")
+
+    def test_prompt_adds_global_derived_metrics_restriction_when_not_approved(self):
+        from core.channel_strategy_agent import _build_compact_strategy_prompt
+
+        prompt = _build_compact_strategy_prompt(
+            {"derived_metrics_allowed": False},
+            cadence="daily",
+            min_confidence_auto_publish=0.60,
+            learning_feedback="",
+            provider="gemini",
+        )
+        self.assertIn("ADDITIONAL DERIVED METRICS ARE NOT APPROVED", prompt)
+        self.assertIn("Do not calculate or output", prompt)
 
     def test_growth_evidence_is_not_used_as_a_priority_source(self):
         instructions = _strategy_prompt_instructions(
