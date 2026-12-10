@@ -88,7 +88,7 @@ class ZillizRetrievalTests(unittest.TestCase):
         self.assertEqual(results[0]["source_id"], "abcdefghijk")
         self.assertEqual(client.search_calls[0]["filter"], f'owner_key == "{OWNER}"')
         self.assertEqual(client.search_calls[0]["anns_field"], "embedding")
-        self.assertEqual(client.search_calls[0]["limit"], 5)
+        self.assertEqual(client.search_calls[0]["limit"], 15)
         self.assertEqual(embedder.received, ["query: Python beginner tutorials"])
 
     def test_search_returns_unique_source_videos_and_fetches_extra_chunks(self):
