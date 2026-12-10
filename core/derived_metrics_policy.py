@@ -89,5 +89,5 @@ def metadata_only_strategy_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
 def derived_metrics_disabled_message() -> str:
     return (
         "Custom performance scoring and empirical metric learning are disabled "
-        "until this YouTube API client's additional derived-metrics use case is approved."
+        "until YouTube approval is granted for this API client's additional derived-metrics use case."
     )
