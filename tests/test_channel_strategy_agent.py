@@ -544,6 +544,7 @@ class GeminiGroqFallbackTests(unittest.TestCase):
         ]
         snapshot = {
             "cadence": "daily",
+            "derived_metrics_allowed": True,
             "opportunities": opportunities,
             "top_videos_by_views": opportunities[:5],
             "top_videos_by_subscriber_conversion": opportunities[:5],
