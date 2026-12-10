@@ -92,7 +92,7 @@ class ChannelOpportunityRankingTests(unittest.TestCase):
             ],
         ]
 
-        self.assertEqual(connector.rank_channel_video_opportunities(rows), [])
+        self.assertEqual(connector.rank_channel_video_opportunities(rows, derived_metrics_allowed=True), [])
 
     def test_views_only_opportunity_does_not_invent_ctr(self):
         rows = [
