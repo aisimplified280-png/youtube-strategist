@@ -45,7 +45,7 @@ class FakeClient:
         pass
 
 
-def hit(owner=OWNER, *, chunk_id="abcdefghijk:metadata:000", source_type="youtube_video_metadata"):
+def hit(owner=OWNER, *, chunk_id=f"{OWNER}:abcdefghijk:metadata:000", source_type="youtube_video_metadata"):
     return {
         "id": chunk_id,
         "distance": 0.82,
@@ -105,7 +105,7 @@ class ZillizRetrievalTests(unittest.TestCase):
             embedder=FakeEmbedder(),
         )
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["chunk_id"], "abcdefghijk:metadata:000")
+        self.assertEqual(results[0]["chunk_id"], f"{OWNER}:abcdefghijk:metadata:000")
         self.assertEqual(results[0]["source_id"], "abcdefghijk")
 
     def test_search_rejects_invalid_source_ids_and_uses_canonical_source_url(self):
