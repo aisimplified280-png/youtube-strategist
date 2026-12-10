@@ -277,10 +277,10 @@ class TestAuditRegressions(unittest.TestCase):
             patch.object(connector, "_list_recent_upload_ids", return_value=[video_id]),
             patch.object(connector, "_fetch_video_details", return_value={video_id: detail}),
             patch.object(connector, "_query_analytics", return_value=[metric]),
-            patch.object(connector, "rank_channel_video_opportunities", side_effect=lambda rows, limit=10: rows),
+            patch.object(connector, "rank_channel_video_opportunities", side_effect=lambda rows, limit=10, derived_metrics_allowed=None: rows),
         ):
             scan = connector.discover_video_opportunities(
-                object(), object(), days=28, limit=10
+                object(), object(), days=28, limit=10, derived_metrics_allowed=True
             )
         self.assertEqual(len(scan["recommendations"]), 1)
         item = scan["recommendations"][0]
