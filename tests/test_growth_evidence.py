@@ -75,6 +75,19 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         self.assertEqual(evidence["video_scope_count"], 3)
         self.assertEqual(evidence["status"], "available")
 
+    def test_disabled_approval_shortlists_by_raw_views_not_conversion_ratio(self):
+        calls = []
+        evidence = collect_growth_evidence(
+            self._query(calls),
+            [VIDEO_A, VIDEO_B, VIDEO_C],
+            opportunities=[VIDEO_B],
+            max_videos=2,
+        )
+        self.assertEqual(
+            [video["video_id"] for video in evidence["videos"]],
+            ["video000001", "video000002"],
+        )
+
     def test_search_term_queries_are_youtube_search_only_sorted_and_capped(self):
         calls = []
         evidence = collect_growth_evidence(
