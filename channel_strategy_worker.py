@@ -31,7 +31,10 @@ from core.channel_strategy_agent import (
 )
 from core.llm import resolve_ai_profile
 from core.persistent_store import SupabasePersistentStore
-from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed
+from core.derived_metrics_policy import (
+    derived_metrics_allowed as is_derived_metrics_allowed,
+    metadata_only_strategy_snapshot,
+)
 from core.strategy_learning import (
     format_learning_feedback_for_prompt,
     record_channel_evaluations,
@@ -1299,9 +1302,14 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 # Observability must never break strategy generation or publishing gates.
                 log.warning("Could not persist AI strategy stream progress: %s", type(progress_error).__name__)
 
+        prompt_snapshot = (
+            snapshot
+            if derived_metrics_allowed
+            else metadata_only_strategy_snapshot(snapshot)
+        )
         try:
             strategy_report, model_used = generate_strategy_report(
-                snapshot, gemini_key,
+                prompt_snapshot, gemini_key,
                 model=model,
                 fallback_models=fallback_models,
                 cadence=cadence,
@@ -1327,6 +1335,18 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 "metadata_candidates": [],
             }
 
+        if not derived_metrics_allowed:
+            # The model receives metadata/RAG only. Never persist performance-derived
+            # patterns, scores, priorities, or audience interpretations while disabled.
+            strategy_report["patterns"] = []
+            strategy_report["growth_actions"] = []
+            strategy_report["executive_summary"] = (
+                "Performance-based analysis is disabled pending YouTube approval. "
+                "This run used current video metadata and related channel content only."
+            )
+            strategy_report["audience_discovery_interpretation"] = ""
+            strategy_report["audience_discovery_evidence_status"] = "not_claimed"
+
         # Retrieved metadata is prompt-only and must not enter persisted snapshots.
         snapshot.pop("rag_metadata_context", None)
 
@@ -1339,7 +1359,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             max(0, min(int(settings.get("max_metadata_reviews_per_run", 3)), 10))
         )
         candidates = _metadata_candidates(
-            snapshot, candidate_report, limit=candidate_limit,
+            prompt_snapshot, candidate_report, limit=candidate_limit,
         )
         if target_video_id:
             # Defense in depth: a focused run may never process another channel video.
