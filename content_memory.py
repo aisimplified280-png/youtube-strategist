@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed, derived_metrics_disabled_message
 
 SPREADSHEET_TITLE = "AI Simplified Lab Strategist Memory"
 SCAN_SHEET = "Weekly Scans"
@@ -80,8 +81,10 @@ def _candidate_snapshot(candidate):
     return {key: candidate.get(key) for key in CANDIDATE_FIELDS}
 
 
-def build_weekly_action_brief(candidates, *, limit=3):
-    """Turn measured opportunity signals into restrained, actionable next steps."""
+def build_weekly_action_brief(candidates, *, limit=3, derived_metrics_allowed=None):
+    """Turn measured opportunity signals into actions only after explicit approval."""
+    if not is_derived_metrics_allowed(derived_metrics_allowed):
+        return []
     brief = []
     for candidate in list(candidates or [])[:limit]:
         basis = candidate.get("selection_basis")
@@ -136,9 +139,23 @@ def build_scan_snapshot(
     measured_views_count,
     usable_ctr_count,
     candidates,
+    derived_metrics_allowed=None,
 ):
-    """Build a small, JSON-safe snapshot without saving full Analytics payloads."""
-    brief = build_weekly_action_brief(candidates)
+    """Build a small snapshot only when derived-metrics processing is approved."""
+    if not is_derived_metrics_allowed(derived_metrics_allowed):
+        return {
+            "saved_at_utc": _utc_now(),
+            "period_start": str(start_date),
+            "period_end": str(end_date),
+            "uploads_in_window": int(upload_count or 0),
+            "measured_views_count": None,
+            "usable_ctr_count": None,
+            "candidate_count": 0,
+            "candidates": [],
+            "action_brief": [],
+            "status": "disabled_pending_approval",
+        }
+    brief = build_weekly_action_brief(candidates, derived_metrics_allowed=True)
     compact_candidates = [_candidate_snapshot(item) for item in candidates or []]
     return {
         "saved_at_utc": _utc_now(),
@@ -294,6 +311,8 @@ class GoogleSheetsMemoryStore:
             raise MemoryStoreError(_http_error_message(error)) from None
 
     def append_scan(self, snapshot):
+        if not is_derived_metrics_allowed():
+            raise MemoryStoreError(derived_metrics_disabled_message())
         if not isinstance(snapshot, dict):
             raise ValueError("Scan snapshot must be a dictionary.")
         row = [
