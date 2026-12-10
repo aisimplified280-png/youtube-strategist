@@ -155,7 +155,7 @@ class ChannelStrategyClassificationTests(unittest.TestCase):
             {"video_id": "short000003", "format_group": "Under-3-minute uploads (format unconfirmed)", "ctr_period": period, "ctr_percent": 5.5, "impressions": 250, "views": 300, "average_view_percentage": 55},
             {"video_id": "short000004", "format_group": "Under-3-minute uploads (format unconfirmed)", "ctr_period": period, "ctr_percent": 4.8, "impressions": 250, "views": 300, "average_view_percentage": 58},
         ]
-        ranked = rank_channel_video_opportunities(rows, limit=10)
+        ranked = rank_channel_video_opportunities(rows, limit=10, derived_metrics_allowed=True)
         self.assertEqual([item["video_id"] for item in ranked], ["short000001"])
         self.assertTrue(ranked[0]["reasons"][0].startswith("Thumbnail CTR is "))
 
