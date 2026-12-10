@@ -16,6 +16,24 @@ def opportunity(video_id, diagnosis="packaging", score=4):
 
 
 class GrowthActionPrioritizationTests(unittest.TestCase):
+    def test_disabled_approval_forces_all_performance_actions_to_explore(self):
+        result = prioritize_growth_actions(
+            [{
+                "action": "Fix the low CTR",
+                "growth_area": "packaging",
+                "priority": "High",
+                "related_video_ids": ["video00001a"],
+            }],
+            [opportunity("video00001a", "packaging", 9)],
+            period_deltas={"views": -40.0},
+            channel_metrics_status="available",
+            previous_metrics_status="available",
+        )
+        self.assertEqual(result[0]["priority_tier"], "Explore")
+        self.assertEqual(result[0]["related_video_ids"], [])
+        self.assertEqual(result[0]["evidence_basis"], [])
+        self.assertIn("approval", result[0]["priority_reason"].lower())
+
     def test_high_priority_requires_a_link_to_a_matching_high_video_opportunity(self):
         result = prioritize_growth_actions(
             [{
