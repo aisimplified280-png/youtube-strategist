@@ -155,10 +155,14 @@ def main() -> None:
                 for item in matches
             ],
         })
-    if not any(item["result_count"] for item in report["queries"]):
+    missing_languages = [
+        item["language"] for item in report["queries"] if item["result_count"] < 1
+    ]
+    if missing_languages:
         raise RuntimeError(
-            "No owner-scoped semantic results. Raw vector-search diagnostics above "
-            "show whether Zilliz returned hits and how their response is structured."
+            "Owner-scoped multilingual retrieval returned no results for: "
+            + ", ".join(missing_languages)
+            + ". The smoke test requires at least one result for every configured language."
         )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 
