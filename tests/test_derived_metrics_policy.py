@@ -21,6 +21,7 @@ class DerivedMetricsPolicyTests(unittest.TestCase):
     def test_metadata_only_prompt_snapshot_removes_analytics_and_derived_fields(self):
         snapshot = {
             "derived_metrics_allowed": False,
+            "catalogue": {"uploads_found": 100, "videos_with_analytics": 80, "catalogue_limit": 2000},
             "channel_metrics": {"views": 500},
             "previous_channel_metrics": {"views": 600},
             "period_deltas_percent": {"views": -16.7},
@@ -46,6 +47,7 @@ class DerivedMetricsPolicyTests(unittest.TestCase):
         safe = metadata_only_strategy_snapshot(snapshot)
 
         self.assertEqual(safe["channel_metrics"], {})
+        self.assertEqual(safe["catalogue"], {"uploads_found": 100, "catalogue_limit": 2000})
         self.assertEqual(safe["period_deltas_percent"], {})
         self.assertEqual(safe["benchmarks"], {})
         self.assertEqual(safe["opportunities"], [])
