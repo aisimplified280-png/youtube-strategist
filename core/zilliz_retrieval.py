@@ -110,6 +110,12 @@ def search_video_metadata(
             continue
         if entity.get("source_type") != "youtube_video_metadata":
             continue
+        source_id = str(entity.get("source_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", source_id):
+            continue
+        # Reconstruct the canonical YouTube URL from the validated source ID;
+        # do not trust a URL field returned by the vector store for attribution.
+        source_url = f"https://www.youtube.com/watch?v={source_id}"
         # The current PyMilvus Hit mapping exposes the primary key as chunk_id;
         # retain id as a compatibility fallback for dict-shaped/test responses.
         chunk_id = str(hit.get("chunk_id") or hit.get("id") or getattr(hit, "id", "") or "")
@@ -121,9 +127,9 @@ def search_video_metadata(
             "score": float(hit.get("distance") or 0.0),
             "text": str(entity.get("text") or "")[:8000],
             "source_type": "youtube_video_metadata",
-            "source_id": str(entity.get("source_id") or ""),
+            "source_id": source_id,
             "source_title": str(entity.get("source_title") or ""),
-            "source_url": str(entity.get("source_url") or ""),
+            "source_url": source_url,
             "published_at": str(entity.get("published_at") or ""),
             "category_id": str(entity.get("category_id") or ""),
             "last_refreshed_at": str(entity.get("last_refreshed_at") or ""),
