@@ -75,7 +75,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         self.assertEqual(evidence["video_scope_count"], 3)
         self.assertEqual(evidence["status"], "available")
 
-    def test_disabled_approval_shortlists_by_raw_views_not_conversion_ratio(self):
+    def test_disabled_approval_skips_audience_and_discovery_api_calls(self):
         calls = []
         evidence = collect_growth_evidence(
             self._query(calls),
@@ -83,10 +83,9 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             opportunities=[VIDEO_B],
             max_videos=2,
         )
-        self.assertEqual(
-            [video["video_id"] for video in evidence["videos"]],
-            ["video000001", "video000002"],
-        )
+        self.assertEqual(evidence["status"], "disabled_pending_approval")
+        self.assertEqual(evidence["videos"], [])
+        self.assertEqual(calls, [])
 
     def test_search_term_queries_are_youtube_search_only_sorted_and_capped(self):
         calls = []
@@ -117,6 +116,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             [VIDEO_A],
             opportunities=[VIDEO_A],
             max_videos=1,
+            derived_metrics_allowed=True,
         )
         report = evidence["channel"]["geography"]
         self.assertEqual(report["status"], "no_rows")
@@ -130,6 +130,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             [VIDEO_A],
             opportunities=[VIDEO_A],
             max_videos=1,
+            derived_metrics_allowed=True,
         )
         self.assertEqual(evidence["channel"]["devices"]["status"], "unavailable")
         self.assertEqual(evidence["channel"]["geography"]["status"], "available")
@@ -140,6 +141,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         evidence = collect_growth_evidence(
             self._query(calls),
             [{"video_id": "invalid-id", "views": 10}],
+            derived_metrics_allowed=True,
         )
         self.assertEqual(evidence["video_scope_count"], 0)
         self.assertEqual(len(calls), 4)
