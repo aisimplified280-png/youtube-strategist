@@ -180,6 +180,14 @@ class ContentMemoryTests(unittest.TestCase):
             __import__("json").loads(kwargs["body"]["values"][0][7])[0]["ctr"]
         )
 
+    def test_append_scan_is_blocked_when_approval_is_disabled(self):
+        store = content_memory.GoogleSheetsMemoryStore.__new__(
+            content_memory.GoogleSheetsMemoryStore
+        )
+        with patch("content_memory.is_derived_metrics_allowed", return_value=False):
+            with self.assertRaises(content_memory.MemoryStoreError):
+                store.append_scan({"candidate_count": 1})
+
     def test_append_experiment_records_only_verified_status(self):
         store = content_memory.GoogleSheetsMemoryStore.__new__(
             content_memory.GoogleSheetsMemoryStore
