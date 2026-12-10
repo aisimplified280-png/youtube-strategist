@@ -11,6 +11,7 @@ import streamlit as st
 import youtube_analytics_connector as connector
 from core.strategy_learning import rollback_strategy_action
 from core.growth_experiment_measurement import summarize_growth_experiments
+from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed, derived_metrics_disabled_message
 from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource, validate_schedule_recommendation
 from core.metadata_diff import build_metadata_diff
 
@@ -80,9 +81,13 @@ def _load_activity_snapshot(store, active_section: str = "Overview") -> dict:
     if section == "Run & action history":
         data["recent_actions"] = store.list_strategy_actions(limit=40)
     if section == "Learning":
-        data["evaluations"] = store.list_action_evaluations(limit=100)
-        data["learning_actions"] = store.list_strategy_actions(limit=100)
         data["runs"] = store.list_strategy_runs(limit=30)
+        if is_derived_metrics_allowed():
+            data["evaluations"] = store.list_action_evaluations(limit=100)
+            data["learning_actions"] = store.list_strategy_actions(limit=100)
+        else:
+            data["evaluations"] = []
+            data["learning_actions"] = []
 
     st.session_state[key] = {"loaded_at": now, "data": data}
     return data
@@ -600,9 +605,9 @@ def render_strategy_activity(store, youtube=None):
             )
             metric_cols = st.columns(4)
             metric_items = [
-                ("Period views", channel_metrics.get("views"), deltas.get("views")),
-                ("Watch time (min)", channel_metrics.get("estimatedMinutesWatched"), deltas.get("estimatedMinutesWatched")),
-                ("Subscribers gained", channel_metrics.get("subscribersGained"), deltas.get("subscribersGained")),
+                ("Period views", channel_metrics.get("views"), deltas.get("views") if is_derived_metrics_allowed() else None),
+                ("Watch time (min)", channel_metrics.get("estimatedMinutesWatched"), deltas.get("estimatedMinutesWatched") if is_derived_metrics_allowed() else None),
+                ("Subscribers gained", channel_metrics.get("subscribersGained"), deltas.get("subscribersGained") if is_derived_metrics_allowed() else None),
                 ("Subscribers lost", channel_metrics.get("subscribersLost"), None),
             ]
             for col, (label, value, delta) in zip(metric_cols, metric_items):
@@ -713,6 +718,14 @@ def render_strategy_activity(store, youtube=None):
             patterns = report.get("patterns") or []
             actions = report.get("growth_actions") or []
             ideas = report.get("content_ideas") or []
+            if not is_derived_metrics_allowed():
+                if patterns or actions:
+                    st.info(
+                        "Historical performance-derived patterns and priorities are hidden while "
+                        "the YouTube derived-metrics approval switch is disabled."
+                    )
+                patterns = []
+                actions = []
             if patterns:
                 with st.expander(f"Patterns detected ({len(patterns)})", expanded=True):
                     for item in patterns:
@@ -1185,11 +1198,13 @@ def render_strategy_activity(store, youtube=None):
                 f"{title} · {_pretty_status(status_raw)} · "
                 f"{str(action.get('cadence') or 'daily').title()}"
             ):
-                st.caption(
+                action_caption = (
                     f"{_short_timestamp(action.get('created_at'))} · "
-                    f"{action.get('classification') or 'unknown'} · "
-                    f"{action.get('reason') or ''}"
+                    f"{action.get('classification') or 'unknown'}"
                 )
+                if is_derived_metrics_allowed() and action.get("reason"):
+                    action_caption += " · " + str(action.get("reason"))
+                st.caption(action_caption)
                 if action.get("error"):
                     st.error(_friendly_gemini_error(action.get("error")))
                     st.code(str(action.get("error"))[:2500])
@@ -1263,96 +1278,99 @@ def render_strategy_activity(store, youtube=None):
                 st.dataframe(report_rows, use_container_width=True, hide_index=True)
             st.caption(str(coverage.get("interpretation") or ""))
 
-        st.divider()
-        st.markdown("### Growth experiment measurement")
-        st.caption(
-            "Each published metadata edit counts once, even when it has 7-, 14- and 28-day "
-            "observations. Overlapping windows are not independent experiments."
-        )
-        summary = summarize_growth_experiments(evaluations, learning_actions)
-        coverage_cols = st.columns(4)
-        coverage_cols[0].metric("Published actions evaluated", summary["eligible_actions"])
-        coverage_cols[1].metric("Improved", summary["outcomes"]["improved"])
-        coverage_cols[2].metric("Declined", summary["outcomes"]["declined"])
-        coverage_cols[3].metric("Inconclusive", summary["outcomes"]["inconclusive"])
-        st.caption(
-            f"{summary['observation_rows']} observation rows collapsed into "
-            f"{summary['distinct_actions']} distinct actions. "
-            f"{summary['excluded_actions']} non-live/rollback actions excluded; "
-            f"{summary['unmatched_actions']} evaluations lacked a matching action record."
-        )
-        if not summary["actions"]:
-            st.info(
-                "No eligible published actions with matching evaluation history are available yet. "
-                "New edits need time to reach an observation window and meet minimum sample sizes."
-            )
+        if not is_derived_metrics_allowed():
+            st.info(derived_metrics_disabled_message() + " Stored historical evaluation rows are not loaded into the UI or learning prompt.")
         else:
-            action_rows = []
-            for item in summary["actions"]:
-                ctr_delta = item.get("ctr_delta_absolute")
-                views_delta = item.get("views_growth_percent")
-                avp_delta = item.get("average_view_percentage_delta")
-                action_rows.append({
-                    "Video ID": item["video_id"],
-                    "Diagnosis": item["diagnosis"].replace("_", " ").title(),
-                    "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
-                    "Outcome": item["outcome"].replace("_", " ").title(),
-                    "Window": f"{item['observation_days']} days" if item["observation_days"] else "N/A",
-                    "Windows observed": ", ".join(str(day) for day in item["observation_windows"]),
-                    "CTR change": f"{ctr_delta:+.2f} pp" if isinstance(ctr_delta, (int, float)) else "N/A",
-                    "Views change": f"{views_delta:+.1f}%" if isinstance(views_delta, (int, float)) else "N/A",
-                    "Retention change": f"{avp_delta:+.2f} pp" if isinstance(avp_delta, (int, float)) else "N/A",
-                    "Reason": item["reason"],
-                    "Evaluated": _short_timestamp(item.get("evaluated_at")),
-                })
-            st.dataframe(action_rows, use_container_width=True, hide_index=True)
-
-        if summary["formats"]:
-            st.markdown("#### Outcomes by confirmed video format")
-            format_labels = {
-                "SHORTS": "Shorts",
-                "VIDEO_ON_DEMAND": "Long-form",
-                "LIVE_STREAM": "Live stream",
-                "STORY": "Story",
-                "UNCONFIRMED": "Unconfirmed",
-            }
-            format_rows = [
-                {
-                    "Format": format_labels.get(item["creator_content_type"], item["creator_content_type"]),
-                    "Distinct actions": item["actions"],
-                    "Improved": item["improved"],
-                    "Declined": item["declined"],
-                    "Stable": item["no_change"],
-                    "Inconclusive": item["inconclusive"],
-                    "Learning signal": _pretty_status(item["learning_signal"]),
-                }
-                for item in summary["formats"]
-            ]
-            st.dataframe(format_rows, use_container_width=True, hide_index=True)
-
-        if summary["families"]:
-            st.markdown("#### Learning signals by format and strategy family")
-            family_rows = []
-            for item in summary["families"]:
-                family_rows.append({
-                    "Format": format_labels.get(item["creator_content_type"], item["creator_content_type"]),
-                    "Diagnosis": item["diagnosis"].replace("_", " ").title(),
-                    "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
-                    "Distinct actions": item["actions"],
-                    "Improved": item["improved"],
-                    "Declined": item["declined"],
-                    "No change": item["no_change"],
-                    "Inconclusive": item["inconclusive"],
-                    "Learning signal": _pretty_status(item["learning_signal"]),
-                })
-            st.dataframe(family_rows, use_container_width=True, hide_index=True)
+            st.divider()
+            st.markdown("### Growth experiment measurement")
             st.caption(
-                "Format cohorts are kept separate using YouTube Analytics creatorContentType. "
-                "A directional signal requires at least 5 distinct published actions, at least "
-                "3 conclusive outcomes, and a 75% outcome share. Older actions without a trusted "
-                "format remain Unconfirmed and are never guessed from duration. These patterns "
-                "are learning hints, not proof that a metadata change caused the result."
+                "Each published metadata edit counts once, even when it has 7-, 14- and 28-day "
+                "observations. Overlapping windows are not independent experiments."
             )
+            summary = summarize_growth_experiments(evaluations, learning_actions)
+            coverage_cols = st.columns(4)
+            coverage_cols[0].metric("Published actions evaluated", summary["eligible_actions"])
+            coverage_cols[1].metric("Improved", summary["outcomes"]["improved"])
+            coverage_cols[2].metric("Declined", summary["outcomes"]["declined"])
+            coverage_cols[3].metric("Inconclusive", summary["outcomes"]["inconclusive"])
+            st.caption(
+                f"{summary['observation_rows']} observation rows collapsed into "
+                f"{summary['distinct_actions']} distinct actions. "
+                f"{summary['excluded_actions']} non-live/rollback actions excluded; "
+                f"{summary['unmatched_actions']} evaluations lacked a matching action record."
+            )
+            if not summary["actions"]:
+                st.info(
+                    "No eligible published actions with matching evaluation history are available yet. "
+                    "New edits need time to reach an observation window and meet minimum sample sizes."
+                )
+            else:
+                action_rows = []
+                for item in summary["actions"]:
+                    ctr_delta = item.get("ctr_delta_absolute")
+                    views_delta = item.get("views_growth_percent")
+                    avp_delta = item.get("average_view_percentage_delta")
+                    action_rows.append({
+                        "Video ID": item["video_id"],
+                        "Diagnosis": item["diagnosis"].replace("_", " ").title(),
+                        "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
+                        "Outcome": item["outcome"].replace("_", " ").title(),
+                        "Window": f"{item['observation_days']} days" if item["observation_days"] else "N/A",
+                        "Windows observed": ", ".join(str(day) for day in item["observation_windows"]),
+                        "CTR change": f"{ctr_delta:+.2f} pp" if isinstance(ctr_delta, (int, float)) else "N/A",
+                        "Views change": f"{views_delta:+.1f}%" if isinstance(views_delta, (int, float)) else "N/A",
+                        "Retention change": f"{avp_delta:+.2f} pp" if isinstance(avp_delta, (int, float)) else "N/A",
+                        "Reason": item["reason"],
+                        "Evaluated": _short_timestamp(item.get("evaluated_at")),
+                    })
+                st.dataframe(action_rows, use_container_width=True, hide_index=True)
+
+            if summary["formats"]:
+                st.markdown("#### Outcomes by confirmed video format")
+                format_labels = {
+                    "SHORTS": "Shorts",
+                    "VIDEO_ON_DEMAND": "Long-form",
+                    "LIVE_STREAM": "Live stream",
+                    "STORY": "Story",
+                    "UNCONFIRMED": "Unconfirmed",
+                }
+                format_rows = [
+                    {
+                        "Format": format_labels.get(item["creator_content_type"], item["creator_content_type"]),
+                        "Distinct actions": item["actions"],
+                        "Improved": item["improved"],
+                        "Declined": item["declined"],
+                        "Stable": item["no_change"],
+                        "Inconclusive": item["inconclusive"],
+                        "Learning signal": _pretty_status(item["learning_signal"]),
+                    }
+                    for item in summary["formats"]
+                ]
+                st.dataframe(format_rows, use_container_width=True, hide_index=True)
+
+            if summary["families"]:
+                st.markdown("#### Learning signals by format and strategy family")
+                family_rows = []
+                for item in summary["families"]:
+                    family_rows.append({
+                        "Format": format_labels.get(item["creator_content_type"], item["creator_content_type"]),
+                        "Diagnosis": item["diagnosis"].replace("_", " ").title(),
+                        "Changed fields": ", ".join(item["changed_fields"]) or "Not recorded",
+                        "Distinct actions": item["actions"],
+                        "Improved": item["improved"],
+                        "Declined": item["declined"],
+                        "No change": item["no_change"],
+                        "Inconclusive": item["inconclusive"],
+                        "Learning signal": _pretty_status(item["learning_signal"]),
+                    })
+                st.dataframe(family_rows, use_container_width=True, hide_index=True)
+                st.caption(
+                    "Format cohorts are kept separate using YouTube Analytics creatorContentType. "
+                    "A directional signal requires at least 5 distinct published actions, at least "
+                    "3 conclusive outcomes, and a 75% outcome share. Older actions without a trusted "
+                    "format remain Unconfirmed and are never guessed from duration. These patterns "
+                    "are learning hints, not proof that a metadata change caused the result."
+                )
 
     elif active_section == "Settings":
         st.markdown("### Automation policy")
