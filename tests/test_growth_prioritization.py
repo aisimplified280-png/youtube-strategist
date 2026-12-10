@@ -25,6 +25,7 @@ class GrowthActionPrioritizationTests(unittest.TestCase):
                 "related_video_ids": ["video00001a"],
             }],
             [opportunity("video00001a", "packaging", 4)],
+            derived_metrics_allowed=True,
         )
         action = result[0]
         self.assertEqual(action["priority_tier"], "High")
@@ -41,6 +42,7 @@ class GrowthActionPrioritizationTests(unittest.TestCase):
                 "related_video_ids": ["video00002a"],
             }],
             [opportunity("video00002a", "retention", 2)],
+            derived_metrics_allowed=True,
         )
         self.assertEqual(result[0]["priority_tier"], "Medium")
         self.assertEqual(result[0]["evidence_level"], "direct_video")
@@ -83,6 +85,7 @@ class GrowthActionPrioritizationTests(unittest.TestCase):
             period_deltas={"estimatedMinutesWatched": -12.5},
             channel_metrics_status="available",
             previous_metrics_status="available",
+            derived_metrics_allowed=True,
         )
         self.assertEqual(result[0]["priority_tier"], "Medium")
         self.assertEqual(result[0]["evidence_level"], "channel_trend")
@@ -171,6 +174,7 @@ class GrowthActionPrioritizationTests(unittest.TestCase):
                 "related_video_ids": ["video00007a", "missing00001", "video00007a"],
             }],
             [opportunity("video00007a", "packaging", 4)],
+            derived_metrics_allowed=True,
         )
         self.assertEqual(result[0]["related_video_ids"], ["video00007a"])
         self.assertEqual(len(result[0]["evidence_basis"]), 1)
