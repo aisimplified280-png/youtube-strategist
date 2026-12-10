@@ -10,6 +10,7 @@ import youtube_analytics_connector as connector
 from core.metadata_diff import metadata_changed_fields
 
 log = logging.getLogger("youtube-strategy-learning")
+from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed
 
 EVALUATION_WINDOWS = (7, 14, 28)
 VIDEO_METRICS = (
@@ -389,7 +390,10 @@ def record_channel_evaluations(
     *,
     today: Optional[date] = None,
 ) -> List[Dict[str, Any]]:
-    """Scan published actions and record evaluations for mature observation windows."""
+    """Scan published actions only after derived-metrics approval is enabled."""
+    if not is_derived_metrics_allowed():
+        log.info("Skipping empirical action evaluations: derived-metrics approval is disabled.")
+        return []
     recorded = []
     actions = store.list_strategy_actions(status="auto_published", limit=50)
     actions.extend(store.list_strategy_actions(status="approved_published", limit=50))
@@ -696,7 +700,9 @@ def format_learning_feedback_for_prompt(
     owner_key: str,
     limit: int = 6,
 ) -> str:
-    """Format action-deduplicated, diagnosis/field-specific learning for Gemini."""
+    """Format action-level learning only after derived-metrics approval is enabled."""
+    if not is_derived_metrics_allowed():
+        return ""
     try:
         # Both methods apply the verified store owner's filter and cap reads at
         # 100 rows. Loading actions in one bounded call avoids one database
