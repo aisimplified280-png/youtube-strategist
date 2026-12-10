@@ -623,7 +623,7 @@ class YoutubeDashboardTests(unittest.TestCase):
         ]
 
         ranked = youtube_dashboard.rank_recent_video_opportunities(
-            rows, ["recent-low-ctr"]
+            rows, ["recent-low-ctr"], derived_metrics_allowed=True
         )
 
         self.assertEqual(len(ranked), 1)
@@ -661,7 +661,7 @@ class YoutubeDashboardTests(unittest.TestCase):
         ]
 
         ranked = youtube_dashboard.rank_recent_video_opportunities(
-            rows, ["recent-low-views"]
+            rows, ["recent-low-views"], derived_metrics_allowed=True
         )
 
         self.assertEqual(ranked[0]["selection_basis"], "low_views_vs_peers")
