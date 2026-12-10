@@ -19,6 +19,11 @@ class StrategyWorkerOwnerScopeTests(unittest.TestCase):
         self.assertLess(gate, evaluation)
         self.assertLess(bind, feedback)
 
+    def test_disabled_approval_uses_metadata_only_prompt_snapshot(self):
+        self.assertIn("metadata_only_strategy_snapshot(snapshot)", RUNNER)
+        self.assertIn("prompt_snapshot, gemini_key", RUNNER)
+        self.assertIn('strategy_report["growth_actions"] = []', RUNNER)
+
 
 if __name__ == "__main__":
     unittest.main()
