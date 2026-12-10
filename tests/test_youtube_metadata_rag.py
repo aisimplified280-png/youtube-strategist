@@ -71,6 +71,19 @@ class MetadataRagTests(unittest.TestCase):
         )
         self.assertNotEqual(before[0]["content_hash"], after[0]["content_hash"])
 
+    def test_chunk_primary_keys_are_isolated_between_owners(self):
+        other_owner = "b" * 64
+        first = prepare_video_metadata(
+            VIDEO, owner_key=OWNER_KEY, refreshed_at="2026-12-08T00:00:00Z"
+        )
+        second = prepare_video_metadata(
+            VIDEO, owner_key=other_owner, refreshed_at="2026-12-08T00:00:00Z"
+        )
+        self.assertNotEqual(first[0]["chunk_id"], second[0]["chunk_id"])
+        self.assertTrue(first[0]["chunk_id"].startswith(OWNER_KEY + ":"))
+        self.assertTrue(second[0]["chunk_id"].startswith(other_owner + ":"))
+        self.assertLessEqual(len(first[0]["chunk_id"]), 128)
+
     def test_invalid_video_id_rejected(self):
         with self.assertRaises(ValueError):
             prepare_video_metadata(
