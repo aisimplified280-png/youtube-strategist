@@ -46,6 +46,14 @@ def metadata_only_strategy_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
             if key in row
         })
 
+    catalogue = safe.get("catalogue")
+    if isinstance(catalogue, dict):
+        safe["catalogue"] = {
+            key: catalogue.get(key)
+            for key in ("uploads_found", "catalogue_limit")
+            if key in catalogue
+        }
+
     safe.update({
         "derived_metrics_allowed": False,
         "derived_metrics_status": "disabled_pending_approval",
