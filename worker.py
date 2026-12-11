@@ -1,9 +1,8 @@
-"""Independent worker for durable metadata proposal jobs.
+"""Independent worker for durable metadata batch jobs.
 
-Required environment:
-SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, YOUTUBE_STRATEGIST_STATE_SECRET,
-GEMINI_API_KEY (selected batch provider by default).
-This worker prepares metadata proposals for owner review and processes explicitly approved full-metadata editor audits. It never publishes unapproved batch proposals.
+User-initiated Batch Metadata instructions authorize publication after strict
+per-video validation. Separate editor and Channel Strategist approval safeguards
+remain independent and unchanged.
 """
 from __future__ import annotations
 
@@ -227,6 +226,15 @@ def process_one_job(store, cipher, groq_key, gemini_key, worker_run_id=None, wor
                     preloaded_fetch_errors=preloaded_fetch_errors,
                 )
                 row = (prepared.get("rows") or [{}])[0]
+                # The explicit spreadsheet/text batch instruction is the owner's
+                # authorization. Publish only after fresh owner/freshness/digest/
+                # YouTube validation, and isolate every video from its neighbours.
+                if row.get("status") == "ready":
+                    batch_metadata.publish_validated_batch_rows(
+                        youtube,
+                        [row],
+                        [row.get("video_id")],
+                    )
                 _persist_row(store, job_id, owner_key, record, row)
                 record["status"] = row.get("status") or "failed"
                 if record["status"] in {"invalid", "failed", "verification_unavailable"}:
@@ -269,9 +277,9 @@ def process_one_job(store, cipher, groq_key, gemini_key, worker_run_id=None, wor
         if pending_count:
             final_status = "running"
         elif ready_count:
-            final_status = "review"
-        elif any(status in {"verified", "no_change"} for status in final_statuses):
-            final_status = "completed"
+            # A READY row after the auto-publish stage indicates an incomplete
+            # worker path. Never silently leave it in a manual-review queue.
+            final_status = "failed"
         else:
             final_status = "failed" if failed else "completed"
         store._request("PATCH", "batch_jobs", params={
