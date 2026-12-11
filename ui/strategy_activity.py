@@ -65,88 +65,130 @@ def _invalidate_activity_cache(store) -> None:
 
 
 def _render_custom_strategy_request(store, latest_run, secrets):
-    """Answer plain-language questions using the latest saved strategy evidence."""
+    """Render a focused, conversational workspace for channel questions."""
     owner_key = str(getattr(store, "owner_key", "") or "owner")
     history_key = f"strategy_custom_qa_history_{owner_key}"
     history = st.session_state.setdefault(history_key, [])
     evidence = (latest_run or {}).get("metrics_snapshot") or {}
     has_evidence = isinstance(evidence, dict) and bool(evidence)
-    with st.container(border=True):
-        st.markdown("### Ask the Strategist")
-        st.caption(
-            "Ask a normal question or give a plain-language instruction. Answers use the latest saved "
-            "Channel Strategist scan; this does not fetch live analytics, create metadata proposals, or publish changes."
-        )
-        if latest_run:
-            run_date = _short_timestamp(latest_run.get("started_at") or latest_run.get("created_at"))
-            st.caption(f"Evidence snapshot: {run_date} · {str(latest_run.get('cadence') or 'latest').title()} run")
-        else:
-            st.info("No saved Channel Strategist scan is available yet.")
-        with st.form("strategy_custom_question_form", clear_on_submit=True):
-            question = st.text_area(
-                "Your question or instruction",
-                max_chars=1600,
-                height=100,
-                disabled=not has_evidence,
-                placeholder=(
-                    "Examples: Which growth bottleneck should I address first? "
-                    "Why does Search contribute more watch time than Shorts Feed? "
-                    "Suggest content topics based on the available discovery evidence."
-                ),
-                key="strategy_custom_question_input",
+
+    st.markdown("### Ask the Strategist")
+    st.caption(
+        "A conversation about your channel, grounded in the latest saved strategy scan. "
+        "Ask follow-up questions, explore opportunities, and request practical recommendations."
+    )
+
+    if latest_run:
+        run_date = _short_timestamp(latest_run.get("started_at") or latest_run.get("created_at"))
+        cadence = str(latest_run.get("cadence") or "latest").replace("_", " ").title()
+        meta_cols = st.columns([2, 2, 1])
+        meta_cols[0].caption(f"**Evidence snapshot**  \n{run_date}")
+        meta_cols[1].caption(f"**Scan type**  \n{cadence}")
+        meta_cols[2].caption(f"**Conversation**  \n{len(history)} messages")
+    else:
+        st.info("Run Channel Strategist once to create a channel snapshot. Your questions will use that saved evidence.")
+
+    if not has_evidence:
+        return
+
+    toolbar_col, clear_col = st.columns([5, 1])
+    with toolbar_col:
+        st.caption("Your questions are advisory. Nothing is edited or published from this chat.")
+    with clear_col:
+        if st.button("Clear", key="strategy_custom_qa_clear", help="Clear this conversation"):
+            st.session_state[history_key] = []
+            st.rerun()
+
+    suggestions = [
+        "What are my three biggest growth opportunities?",
+        "Which discovery sources should I focus on?",
+        "What should I improve first on my long-form videos?",
+    ]
+    st.caption("Try asking")
+    suggestion_cols = st.columns(3)
+    selected_prompt = None
+    for index, (column, prompt) in enumerate(zip(suggestion_cols, suggestions)):
+        with column:
+            if st.button(
+                prompt,
+                key=f"strategy_custom_qa_suggestion_{index}",
+                use_container_width=True,
+                help="Send this question to the strategist",
+            ):
+                selected_prompt = prompt
+
+    for item in history[-10:]:
+        question = str(item.get("question") or "").strip()
+        response = item.get("response") or {}
+        if question:
+            with st.chat_message("user"):
+                st.write(question)
+        with st.chat_message("assistant"):
+            st.markdown(response.get("answer") or "No answer was returned.")
+            findings = response.get("key_findings") or []
+            actions = response.get("recommended_actions") or []
+            gaps = response.get("data_gaps") or []
+            followups = response.get("suggested_followups") or []
+            if findings or actions or gaps or followups:
+                with st.expander("Evidence, recommendations and data limits"):
+                    for finding in findings:
+                        if not isinstance(finding, dict):
+                            continue
+                        st.markdown(f"**{finding.get('finding') or 'Finding'}**")
+                        if finding.get("evidence"):
+                            st.write(f"Evidence: {finding['evidence']}")
+                        if finding.get("implication"):
+                            st.caption(f"Why it matters: {finding['implication']}")
+                    if actions:
+                        st.markdown("**Recommended next steps**")
+                        for action in actions:
+                            if not isinstance(action, dict):
+                                continue
+                            priority = str(action.get("priority") or "unranked").title()
+                            st.markdown(f"- **{priority}: {action.get('action') or 'Review opportunity'}**")
+                            if action.get("reason"):
+                                st.caption(action["reason"])
+                    if gaps:
+                        st.markdown("**Data not available in this scan**")
+                        for gap in gaps:
+                            st.markdown(f"- {gap}")
+                    if followups:
+                        st.markdown("**Possible follow-up questions**")
+                        for followup in followups:
+                            st.markdown(f"- {followup}")
+            st.caption(
+                f"{response.get('provider', 'unknown')} · {response.get('model', 'unknown')}"
             )
-            submitted = st.form_submit_button(
-                "Ask Strategist", type="primary", disabled=not has_evidence, use_container_width=True
-            )
-        if submitted:
-            clean_question = str(question or "").strip()
-            if not clean_question:
-                st.warning("Enter a question before submitting.")
-            else:
-                try:
-                    with st.spinner("Reviewing your latest channel evidence…"):
-                        response = answer_channel_question(
-                            snapshot=evidence, question=clean_question, secrets=secrets, history=history[-2:],
-                            strategy_report=(latest_run or {}).get("strategy_report") or {},
-                            run_context={
-                                "cadence": (latest_run or {}).get("cadence"),
-                                "status": (latest_run or {}).get("status"),
-                                "started_at": (latest_run or {}).get("started_at"),
-                                "metrics_period": (latest_run or {}).get("metrics_period") or {},
-                                "model_name": (latest_run or {}).get("model_name"),
-                            },
-                        )
-                    history.append({"question": clean_question, "response": response})
-                    del history[:-3]
-                    st.session_state[history_key] = history
-                except Exception as error:
-                    st.error(f"Could not complete this request: {type(error).__name__}: {str(error)[:400]}")
-        for index, item in enumerate(history[-3:]):
-            response = item.get("response") or {}
-            with st.expander(f"Request: {str(item.get('question') or '')[:85]}", expanded=index == len(history[-3:]) - 1):
-                st.markdown("**Your request**")
-                st.write(item.get("question") or "")
-                st.markdown("**Strategist's answer**")
-                st.write(response.get("answer") or "No answer was returned.")
-                for finding in response.get("key_findings") or []:
-                    st.markdown(f"**{finding.get('finding') or 'Finding'}**")
-                    if finding.get("evidence"):
-                        st.write(f"Evidence: {finding['evidence']}")
-                    if finding.get("implication"):
-                        st.caption(f"Implication: {finding['implication']}")
-                actions = response.get("recommended_actions") or []
-                if actions:
-                    st.markdown("**Recommended next steps**")
-                    for action in actions:
-                        st.markdown(f"**{str(action.get('priority') or 'Unranked').title()}: {action.get('action') or 'Review opportunity'}**")
-                        if action.get("reason"):
-                            st.write(action["reason"])
-                for gap in response.get("data_gaps") or []:
-                    st.caption(f"Data limitation: {gap}")
-                followups = response.get("suggested_followups") or []
-                if followups:
-                    st.caption("Useful follow-ups: " + " · ".join(str(value) for value in followups))
-                st.caption(f"Generated with {response.get('provider', 'unknown')} · {response.get('model', 'unknown')}")
+
+    typed_question = st.chat_input(
+        "Ask anything about your channel strategy…",
+        key="strategy_custom_qa_chat_input",
+        max_chars=1600,
+    )
+    question = str(selected_prompt or typed_question or "").strip()
+    if question:
+        try:
+            with st.spinner("Reviewing your channel evidence…"):
+                response = answer_channel_question(
+                    snapshot=evidence,
+                    question=question,
+                    secrets=secrets,
+                    history=history[-2:],
+                    strategy_report=(latest_run or {}).get("strategy_report") or {},
+                    run_context={
+                        "cadence": (latest_run or {}).get("cadence"),
+                        "status": (latest_run or {}).get("status"),
+                        "started_at": (latest_run or {}).get("started_at"),
+                        "metrics_period": (latest_run or {}).get("metrics_period") or {},
+                        "model_name": (latest_run or {}).get("model_name"),
+                    },
+                )
+            history.append({"question": question, "response": response})
+            del history[:-10]
+            st.session_state[history_key] = history
+            st.rerun()
+        except Exception as error:
+            st.error(f"Could not complete this request: {type(error).__name__}: {str(error)[:400]}")
 
 def _load_activity_snapshot(store, active_section: str = "Overview") -> dict:
     """Load and cache only the read-only data required by the active section."""
@@ -158,7 +200,7 @@ def _load_activity_snapshot(store, active_section: str = "Overview") -> dict:
         return cached.get("data") or {}
 
     data = {"settings": store.get_strategy_settings()}
-    if section in {"Overview", "Run & action history"}:
+    if section in {"Overview", "Ask Strategist", "Run & action history"}:
         data["runs"] = store.list_strategy_runs(limit=30)
     if section == "Overview":
         data["watchdog_events"] = store.list_strategy_watchdog_events(limit=12)
@@ -488,7 +530,7 @@ def render_strategy_activity(store, youtube=None, secrets=None):
 
     active_section = st.segmented_control(
         "Strategist section",
-        options=["Overview", "Review queue", "Run & action history", "Learning", "Settings"],
+        options=["Overview", "Ask Strategist", "Review queue", "Run & action history", "Learning", "Settings"],
         default="Overview",
         key="strategy_active_section",
         label_visibility="collapsed",
@@ -546,7 +588,8 @@ def render_strategy_activity(store, youtube=None, secrets=None):
         if latest_run is None:
             latest_runs = store.list_strategy_runs(limit=1)
             latest_run = latest_runs[0] if latest_runs else None
-        _render_custom_strategy_request(store, latest_run, secrets)
+        if active_section == "Ask Strategist":
+            _render_custom_strategy_request(store, latest_run, secrets)
     except Exception as error:
         st.warning(f"Could not load strategist activity: {error}")
         return
