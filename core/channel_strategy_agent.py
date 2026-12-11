@@ -1547,7 +1547,7 @@ def _build_compact_strategy_prompt(
         if not snapshot.get("derived_metrics_allowed"):
             prefix += (
                 "\nPOLICY — ADDITIONAL DERIVED METRICS ARE NOT APPROVED: This is a metadata-only "
-                "run. Do not use Analytics/Reporting performance data, calculate or output custom "
+                "run. Do not use Analytics/Reporting performance data. Do not calculate or output custom "
                 "ratios, percentage deltas, peer/cohort medians, conversion rates, composite scores, "
                 "opportunity scores, or experiment outcomes. Do not assign performance diagnoses. "
                 "Use current video metadata and supplied metadata RAG only. Do not invent benchmarks "
