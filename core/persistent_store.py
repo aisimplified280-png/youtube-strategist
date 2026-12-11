@@ -6,6 +6,7 @@ Never send this key to browser/client-side code or log it.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 from urllib.parse import quote
@@ -13,6 +14,9 @@ from urllib.parse import quote
 import requests
 
 from core.http import create_pooled_session
+
+
+log = logging.getLogger(__name__)
 
 
 class PersistentStoreError(RuntimeError):
@@ -212,13 +216,29 @@ class SupabasePersistentStore:
         } for index, row in enumerate(input_rows, 1)]
         if rows_payload:
             self._request("POST", "batch_job_rows", payload=rows_payload, prefer="return=minimal")
+
+        # Dispatch only after all row records are durable. A separate Supabase
+        # watchdog retries missed GitHub Actions starts, so enqueue remains safe
+        # even when the immediate dispatch API is temporarily unavailable.
+        try:
+            job["worker_dispatch"] = self.request_batch_worker(
+                job["id"], trigger_source="enqueue"
+            )
+        except PersistentStoreError as exc:
+            log.warning(
+                "Batch %s was saved, but immediate worker dispatch failed; "
+                "the Supabase watchdog will retry it: %s",
+                job.get("id"),
+                str(exc)[:300],
+            )
+            job["worker_dispatch"] = {"status": "watchdog_fallback"}
         return job
 
     def list_jobs(self, limit: int = 3, before: Optional[str] = None) -> list[Dict[str, Any]]:
         """Return a compact page of recent batch runs; older runs load only on request."""
         params = {
             "owner_key": f"eq.{self.owner_key}",
-            "select": "id,conversation_id,created_at,source_type,status,total_count,processed_count,failed_count,last_error,started_at,finished_at,updated_at",
+            "select": "id,conversation_id,created_at,source_type,status,total_count,processed_count,failed_count,last_error,worker_id,lease_expires_at,started_at,finished_at,updated_at",
             "order": "created_at.desc",
             "limit": str(max(1, min(int(limit), 100))),
         }
@@ -230,6 +250,33 @@ class SupabasePersistentStore:
         rows = self._request("GET", "batch_jobs", params={
             "id": f"eq.{job_id}", "owner_key": f"eq.{self.owner_key}",
             "select": "*", "limit": "1",
+        })
+        return rows[0] if rows else None
+
+    def request_batch_worker(self, job_id: str, trigger_source: str = "owner_retry") -> Dict[str, Any]:
+        """Request an idempotent background-worker dispatch for one queued job."""
+        if trigger_source not in {"enqueue", "watchdog", "owner_retry", "manual_recovery"}:
+            raise ValueError("Unsupported batch worker trigger source.")
+        result = self._request(
+            "POST",
+            "rpc/request_batch_worker",
+            payload={
+                "p_batch_job_id": str(job_id),
+                "p_trigger_source": trigger_source,
+            },
+        )
+        if isinstance(result, dict):
+            return result
+        if isinstance(result, list) and result and isinstance(result[0], dict):
+            return result[0]
+        return {"status": "unknown"}
+
+    def get_latest_worker_run(self) -> Optional[Dict[str, Any]]:
+        """Return the latest worker heartbeat for the owner-only status panel."""
+        rows = self._request("GET", "batch_worker_runs", params={
+            "select": "id,worker_id,github_run_id,trigger_event,status,jobs_claimed,started_at,heartbeat_at,finished_at,last_error",
+            "order": "started_at.desc",
+            "limit": "1",
         })
         return rows[0] if rows else None
 
