@@ -191,9 +191,9 @@ class WorkerProposalPersistenceTests(unittest.TestCase):
             ) as prepare_batch,
             patch.object(
                 worker.batch_metadata,
-                "publish_approved_batch_rows",
+                "publish_validated_batch_rows",
                 side_effect=lambda youtube, rows, selected_ids, **kwargs: (
-                    rows[0].update(status="verified", result_message="Verified on YouTube")
+                    rows[0].update(status="verified", result_message="Published and verified")
                     or {"success_count": 1, "failure_count": 0}
                 ),
             ) as publish_batch,
@@ -204,10 +204,10 @@ class WorkerProposalPersistenceTests(unittest.TestCase):
         self.assertEqual(record_snapshot.call_count, 0, "Proposal staging must not touch the monitor snapshot ledger.")
         self.assertEqual(len(fetch_snippets.call_args.args[1]), 25)
         self.assertEqual(prepare_batch.call_count, 25)
-        self.assertEqual(publish_batch.call_count, 0, "The background proposal worker must never publish.")
-        self.assertTrue(all(row["status"] == "ready" for row in store.rows))
+        self.assertEqual(publish_batch.call_count, 25, "Each explicitly requested batch row should publish independently after validation.")
+        self.assertTrue(all(row["status"] == "verified" for row in store.rows))
         self.assertTrue(all(row["attempt_count"] == 1 for row in store.rows))
-        self.assertEqual(store.job_updates[-1]["status"], "review")
+        self.assertEqual(store.job_updates[-1]["status"], "completed")
         self.assertEqual(store.job_updates[-1]["processed_count"], 25)
         self.assertEqual(store.job_updates[-1]["failed_count"], 0)
 
