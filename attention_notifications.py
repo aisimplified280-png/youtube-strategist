@@ -130,7 +130,7 @@ def build_stalled_batch_message(rows: list[dict], app_url: str = DEFAULT_APP_URL
     )
     return {
         "title": "Metadata batch worker is delayed",
-        "message": "\\n".join(lines),
+        "message": "\n".join(lines),
         "priority": "5",
         "tags": "rotating_light",
         "click": app_url,
