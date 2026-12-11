@@ -1,8 +1,8 @@
 """Spreadsheet and text-based batch metadata staging and publishing.
 
-Shares one unified pipeline for Excel/CSV/TSV imports and natural-language text instructions.
-Enforces strict ownership checks, conditional title angles, fail-closed approval,
-sequential publishing, and post-write verification.
+Shares one pipeline for spreadsheet imports and natural-language instructions.
+User-initiated batches publish per video only after strict owner, freshness, digest,
+and YouTube metadata validation; approval-gated editor workflows remain separate.
 """
 
 import csv
