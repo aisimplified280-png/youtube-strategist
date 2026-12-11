@@ -114,12 +114,12 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
 
 
     def test_channel_strategist_sections_are_separated(self):
-        """Monitoring, review, history, learning and policy controls are separate user work areas."""
+        """Monitoring, chat, review, history, learning and policy controls are separate user work areas."""
         activity_path = os.path.join(os.path.dirname(__file__), "..", "ui", "strategy_activity.py")
         with open(activity_path, "r", encoding="utf-8") as f:
             activity_code = f.read()
 
-        self.assertIn('options=["Overview", "Review queue", "Run & action history", "Learning", "Settings"]', activity_code)
+        self.assertIn('options=["Overview", "Ask Strategist", "Review queue", "Run & action history", "Learning", "Settings"]', activity_code)
         self.assertIn("st.segmented_control(", activity_code)
         self.assertNotIn("st.tabs(", activity_code)
         self.assertIn("def _load_activity_snapshot(store, active_section", activity_code)
