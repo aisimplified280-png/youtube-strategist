@@ -15,6 +15,7 @@ import re
 import time
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -1516,7 +1517,7 @@ def _batch_timestamp_label(raw: str) -> str:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone().strftime("%d %b, %I:%M %p")
+        return parsed.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%d %b, %I:%M %p IST")
     except ValueError:
         return value[:19].replace("T", " ")
 
