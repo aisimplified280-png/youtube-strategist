@@ -472,6 +472,76 @@ class MetadataConnectorTests(unittest.TestCase):
         self.assertEqual(audit_entries[0]["proposal_id"], digest[:20])
         self.assertEqual(audit_entries[0]["result"], "success")
 
+    def test_rollback_ignores_youtube_read_only_localized_snippet(self):
+        youtube = FakeYoutube({"video-1": make_snippet()})
+        original = make_snippet()
+        updated = dict(original, title="Approved updated title")
+        update_digest = connector.metadata_proposal_digest(
+            "video-1", original, updated
+        )
+
+        update_result = connector.apply_approved_dashboard_proposal(
+            youtube,
+            "video-1",
+            original,
+            updated,
+            update_digest,
+            audit_callback=lambda _entry: None,
+        )
+        self.assertEqual(update_result["result"], "success")
+
+        # YouTube can refresh this read-only localized representation after a
+        # title/description update. It is not a writable snippet field and must
+        # not prevent restoring the original approved metadata.
+        youtube._snippets["video-1"]["localized"] = {
+            "title": "Approved updated title"
+        }
+        current = connector.fetch_video_snippet(youtube, "video-1")
+        restore = dict(original)
+        restore_digest = connector.metadata_proposal_digest(
+            "video-1", current, restore
+        )
+
+        rollback_result = connector.apply_approved_dashboard_proposal(
+            youtube,
+            "video-1",
+            current,
+            restore,
+            restore_digest,
+            audit_callback=lambda _entry: None,
+        )
+
+        self.assertEqual(rollback_result["result"], "success")
+        self.assertEqual(youtube._snippets["video-1"]["title"], "Original title")
+        self.assertEqual(
+            youtube._videos.write_calls[-1]["body"]["snippet"]["title"],
+            "Original title",
+        )
+        self.assertNotIn(
+            "localized",
+            youtube._videos.write_calls[-1]["body"]["snippet"],
+        )
+
+    def test_proposal_cannot_write_localized_snippet_even_when_value_changes(self):
+        youtube = FakeYoutube({"video-1": make_snippet()})
+        before = make_snippet()
+        proposed = dict(before, title="New title")
+        proposed["localized"] = {"title": "A different derived title"}
+        digest = connector.metadata_proposal_digest("video-1", before, proposed)
+
+        result = connector.apply_approved_dashboard_proposal(
+            youtube,
+            "video-1",
+            before,
+            proposed,
+            digest,
+            audit_callback=lambda _entry: None,
+        )
+
+        self.assertEqual(result["result"], "success")
+        self.assertEqual(len(youtube._videos.write_calls), 1)
+        self.assertNotIn("localized", youtube._videos.write_calls[0]["body"]["snippet"])
+
     def test_revised_proposal_invalidates_old_approval_and_only_latest_applies(self):
         youtube = FakeYoutube({"video-1": make_snippet()})
         with TemporaryDirectory() as temp_dir:
