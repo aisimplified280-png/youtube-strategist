@@ -1,8 +1,8 @@
 """Spreadsheet and text-based batch metadata staging and publishing.
 
-Shares one unified pipeline for Excel/CSV/TSV imports and natural-language text instructions.
-Enforces strict ownership checks, conditional title angles, fail-closed approval,
-sequential publishing, and post-write verification.
+Shares one pipeline for spreadsheet imports and natural-language instructions.
+User-initiated batches publish per video only after strict owner, freshness, digest,
+and YouTube metadata validation; approval-gated editor workflows remain separate.
 """
 
 import csv
@@ -428,6 +428,104 @@ def batch_metadata_readback_mismatches(actual: Dict[str, Any], expected: Dict[st
     if actual.get("categoryId") != expected.get("categoryId"):
         mismatches.append("categoryId")
     return mismatches
+
+
+
+def publish_validated_batch_rows(
+    youtube,
+    rows: List[Dict[str, Any]],
+    selected_ids,
+    *,
+    audit_callback=None,
+) -> Dict[str, Any]:
+    """Publish explicitly requested batch rows independently after live preflight.
+
+    The user's batch instruction is the authorization. Each row still has to pass
+    digest, metadata, owner-channel and freshness checks. A failure is isolated to
+    that video; successful videos are never rolled back because another row failed.
+    """
+    result = {
+        "success_count": 0,
+        "failure_count": 0,
+        "blocked_count": 0,
+        "blocked": False,
+        "message": "",
+        "results": [],
+    }
+    selected = list(dict.fromkeys(str(value) for value in (selected_ids or []) if value))
+    by_id = {
+        str(row.get("video_id") or ""): row
+        for row in rows
+        if row.get("video_id")
+    }
+    if not selected:
+        result.update(blocked=True, message="No valid video rows were selected.")
+        return result
+
+    for video_id in selected:
+        row = by_id.get(video_id)
+        if row is None or row.get("status") != "ready":
+            result["failure_count"] += 1
+            result["results"].append({"video_id": video_id, "status": "failed", "message": "Row is not READY."})
+            if row is not None:
+                row["status"] = "failed"
+                row["result_message"] = "Automatic publishing was blocked because this row was not READY."
+            continue
+
+        before = row.get("before") or {}
+        proposed = row.get("proposed") or {}
+        try:
+            expected_digest = connector.metadata_proposal_digest(video_id, before, proposed)
+            if not row.get("digest") or row["digest"] != expected_digest:
+                raise ValueError("Proposal digest mismatch; the proposal changed after preparation.")
+            if not isinstance(proposed, dict) or not proposed:
+                raise ValueError("Proposed metadata is empty.")
+            if set(proposed) - set(before) - {"title", "description", "tags"}:
+                raise ValueError("Proposal contains unsupported metadata fields.")
+            connector._validate_metadata(proposed)
+
+            live = connector.fetch_video_snippet(youtube, video_id)
+            if not isinstance(live, dict) or live.get("channelId") != connector.CHANNEL_ID:
+                raise ValueError("Owner-channel verification failed.")
+            stale_fields = batch_metadata_readback_mismatches(live, before)
+            if stale_fields:
+                raise ValueError(
+                    "Live YouTube metadata changed after preparation: "
+                    + ", ".join(stale_fields)
+                    + "."
+                )
+
+            fingerprint = compute_batch_approval_fingerprint([row], review_revision=1)
+            row_result = publish_approved_batch_rows(
+                youtube,
+                [row],
+                [video_id],
+                approved=True,
+                approval_fingerprint=fingerprint,
+                review_revision=1,
+                audit_callback=audit_callback,
+            )
+            if row.get("status") == "verified" and row_result.get("success_count") == 1:
+                result["success_count"] += 1
+                result["results"].append({"video_id": video_id, "status": "verified", "message": row.get("result_message", "")})
+            else:
+                result["failure_count"] += 1
+                if row.get("status") not in {"failed", "verification_unavailable", "blocked"}:
+                    row["status"] = "failed"
+                    row["result_message"] = row_result.get("message") or "YouTube did not confirm the metadata update."
+                result["results"].append({"video_id": video_id, "status": row.get("status", "failed"), "message": row.get("result_message", "")})
+        except Exception as error:
+            row["status"] = "failed"
+            row["attempted"] = False
+            row["result_message"] = f"Automatic publish validation failed: {type(error).__name__}: {error}"
+            result["failure_count"] += 1
+            result["results"].append({"video_id": video_id, "status": "failed", "message": row["result_message"]})
+
+    result["message"] = (
+        f"Published and verified {result['success_count']} video(s); "
+        f"{result['failure_count']} video(s) need attention."
+    )
+    return result
 
 
 def publish_approved_batch_rows(

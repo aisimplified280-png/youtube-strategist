@@ -32,9 +32,9 @@ def render_batch_metadata(youtube, persistent_store, owner_subject: str, secrets
     """Queue metadata batch work without a chat composer or conversation history."""
     st.header("Batch Metadata")
     st.caption(
-        "Prepare metadata proposals for multiple owner-channel videos using a spreadsheet "
-        "or plain-language instructions. Every proposal stays in the review queue; nothing "
-        "is published automatically."
+        "Apply metadata changes to multiple owner-channel videos using a spreadsheet "
+        "or plain-language instructions. Each video is validated independently and "
+        "published automatically only when every safety check passes."
     )
     if youtube is None:
         st.info("Connect the channel owner's YouTube account before preparing a metadata batch.")
@@ -85,7 +85,7 @@ def render_batch_metadata(youtube, persistent_store, owner_subject: str, secrets
                     st.success(
                         f"Queued {len(parsed.get('rows') or [])} video row(s) "
                         f"for background preparation (job {str(job.get('id', ''))[:8]}). "
-                        "Review each proposal before publishing."
+                        "The worker will validate and publish safe changes automatically; any failed rows will be reported separately."
                     )
                     st.rerun()
             except Exception as error:
@@ -124,17 +124,17 @@ def render_batch_metadata(youtube, persistent_store, owner_subject: str, secrets
                 st.success(
                     f"Queued {len(parsed.get('rows') or [])} video row(s) "
                     f"for background preparation (job {str(job.get('id', ''))[:8]}). "
-                    "Review each proposal before publishing."
+                    "Safe rows are published automatically after validation; failed rows are isolated for attention."
                 )
                 st.rerun()
             except Exception as error:
                 st.error(f"Could not prepare this batch: {type(error).__name__}: {str(error)[:350]}")
 
     st.divider()
-    st.subheader("Batch jobs and review")
+    st.subheader("Batch jobs and results")
     st.caption(
         "Each queued batch requests a background worker immediately. An independent "
-        "Supabase watchdog retries missed worker starts every two minutes. Approvals "
-        "remain explicit, proposal-bound and verified against live YouTube metadata."
+        "Supabase watchdog retries missed worker starts every two minutes. Every video "
+        "is checked against live YouTube metadata before publishing and verified afterward."
     )
     _render_persistent_batch_jobs(youtube, owner_subject)
