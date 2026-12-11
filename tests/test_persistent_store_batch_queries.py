@@ -68,6 +68,8 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         selected = request.call_args.kwargs["params"]["select"]
         self.assertIn("status", selected)
         self.assertIn("processed_count", selected)
+        self.assertIn("worker_id", selected)
+        self.assertIn("lease_expires_at", selected)
         self.assertIn("conversation_id", selected)
         self.assertNotIn("input_payload", selected)
         self.assertNotIn("instruction_text", selected)
@@ -370,6 +372,82 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
         self.assertEqual(params["status"], "eq.approved")
         self.assertEqual(params["owner_key"], f"eq.{self.store.owner_key}")
         self.assertEqual(request.call_args.kwargs["json"]["status"], "publishing")
+
+    def test_enqueue_batch_dispatches_only_after_all_rows_are_saved(self):
+        job = {"id": "job-123", "status": "queued"}
+        row = {
+            "row_number": 1,
+            "video_id": "abcdefghijk",
+            "context_title": "Example video",
+            "status": "parsed",
+            "errors": [],
+        }
+        with patch.object(
+            self.store,
+            "_request",
+            side_effect=[ [job], [], {"status": "dispatch_submitted", "batch_job_id": "job-123"} ],
+        ) as request:
+            result = self.store.enqueue_batch(
+                "conversation-1",
+                "Improve titles",
+                {"rows": [row]},
+                source_type="text",
+            )
+
+        self.assertEqual(result["id"], "job-123")
+        self.assertEqual(result["worker_dispatch"]["status"], "dispatch_submitted")
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(request.call_args_list[0].args[:2], ("POST", "batch_jobs"))
+        self.assertEqual(request.call_args_list[1].args[:2], ("POST", "batch_job_rows"))
+        self.assertEqual(request.call_args_list[2].args[:2], ("POST", "rpc/request_batch_worker"))
+        self.assertEqual(
+            request.call_args_list[2].kwargs["payload"],
+            {"p_batch_job_id": "job-123", "p_trigger_source": "enqueue"},
+        )
+
+    def test_enqueue_batch_keeps_saved_job_when_immediate_dispatch_fails(self):
+        job = {"id": "job-456", "status": "queued"}
+        with patch.object(
+            self.store,
+            "_request",
+            side_effect=[[job], [], PersistentStoreError("GitHub dispatch unavailable")],
+        ) as request:
+            result = self.store.enqueue_batch(
+                None,
+                "Improve descriptions",
+                {"rows": [{"row_number": 1, "video_id": "abcdefghijk", "status": "parsed"}]},
+                source_type="text",
+            )
+
+        self.assertEqual(result["id"], "job-456")
+        self.assertEqual(result["worker_dispatch"]["status"], "watchdog_fallback")
+        self.assertEqual(request.call_count, 3)
+
+    def test_request_batch_worker_uses_idempotent_supabase_rpc(self):
+        with patch.object(
+            self.store,
+            "_request",
+            return_value={"status": "dispatch_accepted", "batch_job_id": "job-1"},
+        ) as request:
+            result = self.store.request_batch_worker("job-1", trigger_source="owner_retry")
+
+        self.assertEqual(result["status"], "dispatch_accepted")
+        self.assertEqual(request.call_args.args[:2], ("POST", "rpc/request_batch_worker"))
+        self.assertEqual(
+            request.call_args.kwargs["payload"],
+            {"p_batch_job_id": "job-1", "p_trigger_source": "owner_retry"},
+        )
+
+    def test_get_latest_worker_run_uses_most_recent_heartbeat_projection(self):
+        heartbeat = {"id": 9, "status": "running", "heartbeat_at": "2026-12-11T10:00:00Z"}
+        with patch.object(self.store, "_request", return_value=[heartbeat]) as request:
+            result = self.store.get_latest_worker_run()
+
+        self.assertEqual(result, heartbeat)
+        self.assertEqual(request.call_args.args[:2], ("GET", "batch_worker_runs"))
+        self.assertEqual(request.call_args.kwargs["params"]["order"], "started_at.desc")
+        self.assertEqual(request.call_args.kwargs["params"]["limit"], "1")
+        self.assertIn("heartbeat_at", request.call_args.kwargs["params"]["select"])
 
     def test_get_job_rows_uses_only_review_fields(self):
         with patch(

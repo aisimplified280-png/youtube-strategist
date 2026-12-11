@@ -133,7 +133,8 @@ def render_batch_metadata(youtube, persistent_store, owner_subject: str, secrets
     st.divider()
     st.subheader("Batch jobs and review")
     st.caption(
-        "The background worker prepares each row. Approvals remain explicit, "
-        "proposal-bound and verified against the live YouTube metadata."
+        "Each queued batch requests a background worker immediately. An independent "
+        "Supabase watchdog retries missed worker starts every two minutes. Approvals "
+        "remain explicit, proposal-bound and verified against live YouTube metadata."
     )
     _render_persistent_batch_jobs(youtube, owner_subject)

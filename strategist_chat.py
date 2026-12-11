@@ -14,7 +14,8 @@ import json
 import re
 import time
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -1494,6 +1495,34 @@ def _batch_jobs_have_active_work(rows):
 
 
 
+def _batch_age_minutes(created_at: str) -> Optional[int]:
+    """Return the age of a persisted batch timestamp in whole minutes."""
+    raw = str(created_at or "").strip()
+    if not raw:
+        return None
+    try:
+        created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return max(0, int((datetime.now(timezone.utc) - created.astimezone(timezone.utc)).total_seconds() // 60))
+
+
+def _batch_timestamp_label(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not value:
+        return "not recorded"
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%d %b, %I:%M %p IST")
+    except ValueError:
+        return value[:19].replace("T", " ")
+
+
+
 def _render_persistent_batch_jobs(youtube, subject=None):
     """Render the batch panel and auto-poll only while a queued/running job exists."""
     store = st.session_state.get("_copilot_persistent_store")
@@ -1624,6 +1653,31 @@ def _render_persistent_batch_jobs_content(youtube, subject=None, initial_jobs=No
                 except Exception as error:
                     st.error(f"Could not load older batch runs: {error}")
         st.caption(f"Showing {len(jobs)} recent and previously loaded runs")
+
+        try:
+            latest_worker = store.get_latest_worker_run()
+        except Exception as error:
+            latest_worker = None
+            st.caption(f"Worker heartbeat is currently unavailable: {type(error).__name__}")
+
+        if latest_worker:
+            worker_status = str(latest_worker.get("status") or "unknown").replace("_", " ").title()
+            heartbeat_at = latest_worker.get("heartbeat_at") or latest_worker.get("started_at")
+            heartbeat_label = _batch_timestamp_label(heartbeat_at)
+            heartbeat_age = _batch_age_minutes(heartbeat_at)
+            worker_run_label = latest_worker.get("github_run_id") or latest_worker.get("worker_id") or "worker"
+            if worker_status == "Running" and heartbeat_age is not None and heartbeat_age >= 15:
+                st.warning(
+                    f"Worker heartbeat is stale ({heartbeat_age} minutes old). "
+                    "The database watchdog will recover expired jobs."
+                )
+            elif worker_status == "Running":
+                st.info(f"Worker active · heartbeat {heartbeat_label} · run {worker_run_label}")
+            else:
+                st.caption(f"Last worker run: {worker_status} · heartbeat {heartbeat_label} · run {worker_run_label}")
+        else:
+            st.caption("No worker heartbeat has been recorded yet.")
+
         job_id = labels[selected_label]
         st.session_state["_copilot_active_job_id"] = job_id
         job = next((item for item in jobs if str(item.get("id")) == str(job_id)), None)
@@ -1641,6 +1695,35 @@ def _render_persistent_batch_jobs_content(youtube, subject=None, initial_jobs=No
                 "Completed video proposals are saved as they finish and appear below; "
                 "you do not need to wait for all videos."
             )
+            age_minutes = _batch_age_minutes(job.get("created_at"))
+            if status == "queued" and age_minutes is not None and age_minutes >= 5:
+                st.warning(
+                    f"This batch has been queued for {age_minutes} minutes. "
+                    "The independent Supabase watchdog retries missed worker starts."
+                )
+            lease_expires_at = str(job.get("lease_expires_at") or "")
+            lease_expired = False
+            if lease_expires_at:
+                try:
+                    lease_time = datetime.fromisoformat(lease_expires_at.replace("Z", "+00:00"))
+                    if lease_time.tzinfo is None:
+                        lease_time = lease_time.replace(tzinfo=timezone.utc)
+                    lease_expired = lease_time <= datetime.now(timezone.utc)
+                except ValueError:
+                    lease_expired = False
+            retry_allowed = status == "queued" or (status == "running" and lease_expired)
+            if retry_allowed and st.button(
+                "Request worker run now",
+                key=f"batch_worker_retry_{job_id}",
+                help="Safely requests a worker run. Active workers and recent dispatches are deduplicated.",
+            ):
+                try:
+                    dispatch = store.request_batch_worker(job_id, trigger_source="owner_retry")
+                    dispatch_status = str(dispatch.get("status") or "requested").replace("_", " ")
+                    st.success(f"Worker request: {dispatch_status}. The watchdog remains enabled as backup.")
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"Could not request the worker: {type(error).__name__}: {str(error)[:250]}")
         if status in {"failed", "cancelled"}:
             if job.get("last_error"):
                 st.error(str(job["last_error"]))

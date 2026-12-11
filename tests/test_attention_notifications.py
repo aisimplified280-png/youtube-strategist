@@ -43,6 +43,42 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         self.assertIn("Recheck older drafts", message["message"])
         self.assertIn("never published automatically", message["message"])
 
+    def test_stalled_batch_alert_is_clear_that_nothing_was_published(self):
+        old_created = (datetime.now(timezone.utc) - timedelta(minutes=18)).isoformat()
+        message = attention.build_stalled_batch_message([{
+            "id": "ab6544dd-de05-4a19-a7d1-e3c434088480",
+            "total_count": 14,
+            "created_at": old_created,
+        }])
+        self.assertEqual(message["title"], "Metadata batch worker is delayed")
+        self.assertIn("Batch ab6544dd", message["message"])
+        self.assertIn("queued 18 min", message["message"])
+        self.assertIn("No batch metadata is published automatically", message["message"])
+
+    def test_stalled_batch_loader_uses_ten_minute_cutoff_and_one_time_marker(self):
+        with patch.object(attention, "_supabase_request", return_value=[{"id": "batch-1"}]) as request:
+            result = attention._load_stalled_batch_jobs("https://example.supabase.co", "service")
+        self.assertEqual(result, [{"id": "batch-1"}])
+        self.assertEqual(request.call_args.args[2], "batch_jobs")
+        params = request.call_args.args[3]
+        self.assertEqual(params["status"], "eq.queued")
+        self.assertTrue(params["created_at"].startswith("lt."))
+        self.assertEqual(params["worker_stall_notified_at"], "is.null")
+        self.assertIn("worker_stall_notified_at", params["select"])
+
+    def test_stalled_batch_notification_marker_is_only_set_while_still_queued(self):
+        row = {"id": "batch-1"}
+        with patch.object(attention, "_supabase_request", return_value=[{"id": "batch-1"}]) as request:
+            self.assertTrue(attention._mark_stalled_batch_notified(
+                "https://example.supabase.co", "service", row
+            ))
+        args, kwargs = request.call_args
+        self.assertEqual(args[2], "batch_jobs")
+        self.assertEqual(args[3]["status"], "eq.queued")
+        self.assertEqual(args[3]["worker_stall_notified_at"], "is.null")
+        self.assertEqual(kwargs["method"], "PATCH")
+        self.assertIn("worker_stall_notified_at", kwargs["payload"])
+
     def test_failure_message_warns_against_blind_retries(self):
         message = attention.build_failure_message([{
             "video_title": "AI memory",

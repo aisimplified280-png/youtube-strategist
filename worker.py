@@ -88,6 +88,26 @@ def _snapshot_allows_publish(snapshot: dict) -> bool:
     )
 
 
+def _touch_worker_run(store, run_id, **values):
+    """Best-effort heartbeat updates; telemetry must never interrupt job processing."""
+    if not run_id:
+        return
+    payload = {"heartbeat_at": datetime.now(timezone.utc).isoformat()}
+    payload.update({key: value for key, value in values.items() if key in {
+        "status", "jobs_claimed", "finished_at", "last_error",
+    }})
+    try:
+        store._request(
+            "PATCH",
+            "batch_worker_runs",
+            params={"id": f"eq.{run_id}"},
+            payload=payload,
+            prefer="return=minimal",
+        )
+    except Exception:
+        log.warning("Could not refresh the background worker heartbeat.", exc_info=True)
+
+
 def _persist_row(store, job_id: str, owner_key: str, row_record: dict, row: dict):
     proposed = row.get("proposed") or {}
     before = row.get("before") or {}
@@ -120,14 +140,15 @@ def _persist_row(store, job_id: str, owner_key: str, row_record: dict, row: dict
     }, prefer="return=minimal")
 
 
-def process_one_job(store, cipher, groq_key, gemini_key):
-    worker_id = f"{socket.gethostname()}-{os.getpid()}"
-    job = store.claim_next_job(worker_id, lease_seconds=600)
+def process_one_job(store, cipher, groq_key, gemini_key, worker_run_id=None, worker_id=None):
+    worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
+    job = store.claim_next_job(worker_id, lease_seconds=900)
     if not job:
         return False
 
     job_id = job["id"]
     owner_key = job["owner_key"]
+    _touch_worker_run(store, worker_run_id)
     log.info("Claimed batch job %s", job_id)
     try:
         creds = _get_owner_credentials(store, owner_key, cipher)
@@ -192,6 +213,7 @@ def process_one_job(store, cipher, groq_key, gemini_key):
                 processed += 1
                 if record.get("status") in {"invalid", "failed", "verification_unavailable"}:
                     failed += 1
+                _touch_worker_run(store, worker_run_id)
                 continue
             payload = record.get("input_payload") or {}
             one_batch = {"rows": [payload]}
@@ -225,9 +247,10 @@ def process_one_job(store, cipher, groq_key, gemini_key):
                 "id": f"eq.{job_id}", "owner_key": f"eq.{owner_key}",
             }, payload={
                 "processed_count": processed, "failed_count": failed,
-                "lease_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+                "lease_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }, prefer="return=minimal")
+            _touch_worker_run(store, worker_run_id)
 
         # Re-read statuses before finalizing: the owner may have approved
         # already-ready rows while this worker continued staging later rows.
@@ -260,6 +283,7 @@ def process_one_job(store, cipher, groq_key, gemini_key):
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }, prefer="return=minimal")
         log.info("Finished batch job %s: %s (%s/%s)", job_id, final_status, processed, len(final_statuses))
+        _touch_worker_run(store, worker_run_id)
     except Exception as exc:
         log.exception("Batch job %s failed", job_id)
         store._request("PATCH", "batch_jobs", params={
@@ -282,32 +306,85 @@ def main():
     cipher = _cipher(state_secret)
     max_jobs = int(os.getenv("WORKER_MAX_JOBS", "10"))
     idle_seconds = int(os.getenv("WORKER_IDLE_SECONDS", "15"))
+    worker_id = f"{socket.gethostname()}-{os.getpid()}"
+    github_run_id = os.getenv("GITHUB_RUN_ID", "").strip() or None
+    trigger_event = os.getenv("GITHUB_EVENT_NAME", "local").strip() or "local"
+    started_at = datetime.now(timezone.utc).isoformat()
+    worker_run_id = None
+
+    # A heartbeat row makes the real worker activity visible in Metadata Editor
+    # and prevents the database watchdog from dispatching duplicate runners.
+    try:
+        run_rows = store._request(
+            "POST",
+            "batch_worker_runs",
+            payload={
+                "worker_id": worker_id,
+                "github_run_id": github_run_id,
+                "trigger_event": trigger_event,
+                "status": "running",
+                "jobs_claimed": 0,
+                "started_at": started_at,
+                "heartbeat_at": started_at,
+            },
+            prefer="return=representation",
+        )
+        worker_run_id = run_rows[0].get("id") if run_rows else None
+    except Exception:
+        # Keep the worker useful during a telemetry-table rollout or transient
+        # Supabase outage. The batch lease remains the source of truth.
+        log.warning("Could not create the background worker heartbeat row.", exc_info=True)
+
     processed = 0
-    while processed < max_jobs:
-        if process_one_job(store, cipher, groq_key, gemini_key):
-            processed += 1
-        else:
-            if processed:
+    try:
+        while processed < max_jobs:
+            if process_one_job(
+                store, cipher, groq_key, gemini_key,
+                worker_run_id=worker_run_id,
+                worker_id=worker_id,
+            ):
+                processed += 1
+                _touch_worker_run(store, worker_run_id, jobs_claimed=processed)
+            else:
+                if processed:
+                    break
+                time.sleep(idle_seconds)
+                # One idle poll is enough for scheduled Actions invocations.
                 break
-            time.sleep(idle_seconds)
-            # One idle poll is enough for scheduled Actions invocations.
-            break
 
-    # Discord approvals enter the same durable metadata audit queue as Streamlit.
-    # The background worker remains the only component that performs YouTube writes.
-    try:
-        approved_count = process_approved_metadata_editor_audits(store, cipher, limit=max_jobs)
-        if approved_count:
-            log.info("Claimed %s approved metadata editor proposal(s).", approved_count)
-    except Exception:
-        log.exception("Could not process approved metadata editor proposals.")
+        # Discord approvals enter the same durable metadata audit queue as Streamlit.
+        # The background worker remains the only component that performs YouTube writes.
+        try:
+            approved_count = process_approved_metadata_editor_audits(store, cipher, limit=max_jobs)
+            if approved_count:
+                log.info("Claimed %s Discord-approved metadata-editor proposal(s).", approved_count)
+        except Exception:
+            log.exception("Could not process approved metadata-editor proposals.")
 
-    try:
-        strategy_count = process_discord_approved_strategy_actions(store, cipher, limit=max_jobs)
-        if strategy_count:
-            log.info("Claimed %s Discord-approved channel strategy proposal(s).", strategy_count)
-    except Exception:
-        log.exception("Could not process Discord-approved channel strategy proposals.")
+        try:
+            strategy_count = process_discord_approved_strategy_actions(store, cipher, limit=max_jobs)
+            if strategy_count:
+                log.info("Claimed %s Discord-approved channel strategy proposal(s).", strategy_count)
+        except Exception:
+            log.exception("Could not process Discord-approved strategy actions.")
+    except Exception as exc:
+        _touch_worker_run(
+            store,
+            worker_run_id,
+            status="failed",
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            last_error=f"{type(exc).__name__}: {str(exc)[:1000]}",
+        )
+        raise
+    else:
+        _touch_worker_run(
+            store,
+            worker_run_id,
+            status="completed",
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            jobs_claimed=processed,
+            last_error=None,
+        )
 
 
 def process_discord_approved_strategy_actions(store, cipher, limit: int = 10) -> int:

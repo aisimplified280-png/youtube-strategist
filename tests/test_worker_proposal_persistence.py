@@ -36,6 +36,44 @@ class WorkerProposalPersistenceTests(unittest.TestCase):
             "eligible": True, "is_baseline": False, "changed_since_previous": False,
         }))
 
+    def test_worker_run_heartbeat_is_best_effort_and_updates_progress(self):
+        class HeartbeatStore:
+            def __init__(self):
+                self.calls = []
+
+            def _request(self, method, path, *, params=None, payload=None, prefer=None):
+                self.calls.append((method, path, params, payload, prefer))
+                return []
+
+        store = HeartbeatStore()
+        worker._touch_worker_run(
+            store,
+            12,
+            status="running",
+            jobs_claimed=2,
+            last_error="ignored value is preserved only when allowed",
+            ignored_field="never persisted",
+        )
+
+        self.assertEqual(len(store.calls), 1)
+        method, path, params, payload, prefer = store.calls[0]
+        self.assertEqual((method, path), ("PATCH", "batch_worker_runs"))
+        self.assertEqual(params, {"id": "eq.12"})
+        self.assertIn("heartbeat_at", payload)
+        self.assertEqual(payload["status"], "running")
+        self.assertEqual(payload["jobs_claimed"], 2)
+        self.assertNotIn("ignored_field", payload)
+        self.assertEqual(prefer, "return=minimal")
+
+    def test_worker_heartbeat_failure_does_not_interrupt_job_processing(self):
+        class FailingHeartbeatStore:
+            def _request(self, *_args, **_kwargs):
+                raise RuntimeError("telemetry unavailable")
+
+        with patch.object(worker.log, "warning") as warning:
+            worker._touch_worker_run(FailingHeartbeatStore(), 12, status="completed")
+        warning.assert_called_once()
+
     def test_persists_all_title_angles_and_recommendation_context(self):
         store = RecordingStore()
         row_record = {"id": "row-123"}
