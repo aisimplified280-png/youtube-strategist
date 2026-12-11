@@ -1,7 +1,7 @@
 """Tests for evidence-backed channel video opportunity ranking."""
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import youtube_analytics_connector as connector
 
@@ -10,6 +10,15 @@ PERIOD = "2026-10-01 to 2026-10-28"
 
 
 class ChannelOpportunityRankingTests(unittest.TestCase):
+    def test_ranker_returns_no_custom_scores_when_approval_is_disabled(self):
+        with patch("youtube_analytics_connector.is_derived_metrics_allowed", return_value=False):
+            self.assertEqual(
+                connector.rank_channel_video_opportunities(
+                    [{"video_id": "abcdefghijk", "views": 10, "impressions": 100, "ctr_percent": 1.0}]
+                ),
+                [],
+            )
+
     def test_ctr_recommendation_uses_same_period_format_cohort(self):
         rows = [
             {
@@ -43,7 +52,7 @@ class ChannelOpportunityRankingTests(unittest.TestCase):
             ],
         ]
 
-        ranked = connector.rank_channel_video_opportunities(rows)
+        ranked = connector.rank_channel_video_opportunities(rows, derived_metrics_allowed=True)
 
         self.assertEqual([row["video_id"] for row in ranked], ["aaaaaaaaaaa"])
         self.assertIn("Thumbnail CTR is 1.00%", ranked[0]["reasons"][0])
@@ -83,7 +92,7 @@ class ChannelOpportunityRankingTests(unittest.TestCase):
             ],
         ]
 
-        self.assertEqual(connector.rank_channel_video_opportunities(rows), [])
+        self.assertEqual(connector.rank_channel_video_opportunities(rows, derived_metrics_allowed=True), [])
 
     def test_views_only_opportunity_does_not_invent_ctr(self):
         rows = [
@@ -110,7 +119,7 @@ class ChannelOpportunityRankingTests(unittest.TestCase):
             ],
         ]
 
-        ranked = connector.rank_channel_video_opportunities(rows)
+        ranked = connector.rank_channel_video_opportunities(rows, derived_metrics_allowed=True)
 
         self.assertEqual([row["video_id"] for row in ranked], ["aaaaaaaaaaa"])
         self.assertTrue(any("views in the scan period" in reason for reason in ranked[0]["reasons"]))

@@ -64,6 +64,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             self._query(calls),
             [VIDEO_A, VIDEO_B, VIDEO_C, VIDEO_D],
             opportunities=[VIDEO_B, VIDEO_A],
+            derived_metrics_allowed=True,
             period={"current_start": "2026-11-01", "current_end": "2026-11-28"},
         )
         self.assertEqual(len(calls), 16)
@@ -74,6 +75,18 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         self.assertEqual(evidence["video_scope_count"], 3)
         self.assertEqual(evidence["status"], "available")
 
+    def test_disabled_approval_skips_audience_and_discovery_api_calls(self):
+        calls = []
+        evidence = collect_growth_evidence(
+            self._query(calls),
+            [VIDEO_A, VIDEO_B, VIDEO_C],
+            opportunities=[VIDEO_B],
+            max_videos=2,
+        )
+        self.assertEqual(evidence["status"], "disabled_pending_approval")
+        self.assertEqual(evidence["videos"], [])
+        self.assertEqual(calls, [])
+
     def test_search_term_queries_are_youtube_search_only_sorted_and_capped(self):
         calls = []
         evidence = collect_growth_evidence(
@@ -81,6 +94,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             [VIDEO_A],
             opportunities=[VIDEO_A],
             max_videos=1,
+            derived_metrics_allowed=True,
         )
         search_calls = [
             (metrics, kwargs)
@@ -102,6 +116,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             [VIDEO_A],
             opportunities=[VIDEO_A],
             max_videos=1,
+            derived_metrics_allowed=True,
         )
         report = evidence["channel"]["geography"]
         self.assertEqual(report["status"], "no_rows")
@@ -115,6 +130,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             [VIDEO_A],
             opportunities=[VIDEO_A],
             max_videos=1,
+            derived_metrics_allowed=True,
         )
         self.assertEqual(evidence["channel"]["devices"]["status"], "unavailable")
         self.assertEqual(evidence["channel"]["geography"]["status"], "available")
@@ -125,6 +141,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
         evidence = collect_growth_evidence(
             self._query(calls),
             [{"video_id": "invalid-id", "views": 10}],
+            derived_metrics_allowed=True,
         )
         self.assertEqual(evidence["video_scope_count"], 0)
         self.assertEqual(len(calls), 4)
@@ -135,6 +152,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             self._query(calls),
             [VIDEO_A, VIDEO_B, VIDEO_C, VIDEO_D],
             opportunities=[VIDEO_A, VIDEO_B, VIDEO_C, VIDEO_D],
+            derived_metrics_allowed=True,
         )
         for report in evidence["channel"].values():
             report["rows"] = [{"views": index, "country": "IN", "ignored": "x"} for index in range(20)]
@@ -149,6 +167,7 @@ class GrowthEvidenceCollectionTests(unittest.TestCase):
             self._query(calls),
             [VIDEO_A, VIDEO_B, VIDEO_C],
             opportunities=[VIDEO_A, VIDEO_B, VIDEO_C],
+            derived_metrics_allowed=True,
         )
         compact = compact_growth_evidence(evidence, max_videos=1, row_limit=2)
         self.assertEqual(len(compact["videos"]), 1)

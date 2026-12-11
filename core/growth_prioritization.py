@@ -9,6 +9,7 @@ those rows may be threshold-suppressed and are descriptive context only.
 from __future__ import annotations
 
 from typing import Any
+from core.derived_metrics_policy import derived_metrics_disabled_message
 
 
 _AREA_ALIASES = {
@@ -132,6 +133,7 @@ def prioritize_growth_actions(
     period_deltas: dict[str, Any] | None = None,
     channel_metrics_status: str = "",
     previous_metrics_status: str = "",
+    derived_metrics_allowed: bool = False,
 ) -> list[dict[str, Any]]:
     """Rank growth actions by measured support, never by the model's own priority.
 
@@ -140,6 +142,33 @@ def prioritize_growth_actions(
     relevant negative channel trend. Explore means no qualifying support exists.
     The output is a triage order, not a forecast or estimate of causal impact.
     """
+    if not derived_metrics_allowed:
+        normalized = []
+        for original_index, source_action in enumerate(actions or []):
+            if not isinstance(source_action, dict):
+                continue
+            action = dict(source_action)
+            model_priority = action.get("priority")
+            if model_priority is not None:
+                action["model_priority"] = str(model_priority)[:40]
+            action.update({
+                "growth_area": _normalize_area(action.get("growth_area")),
+                "related_video_ids": [],
+                "priority": "Explore",
+                "priority_tier": "Explore",
+                "priority_rank": None,
+                "evidence_level": "exploratory",
+                "priority_reason": derived_metrics_disabled_message(),
+                "evidence_basis": [],
+                "_priority_sort": (_TIER_ORDER["Explore"], 0.0, original_index),
+            })
+            normalized.append(action)
+        normalized.sort(key=lambda item: item["_priority_sort"])
+        for rank, action in enumerate(normalized, 1):
+            action["priority_rank"] = rank
+            action.pop("_priority_sort", None)
+        return normalized
+
     source_rows = [
         row for row in (opportunities or [])
         if isinstance(row, dict) and str(row.get("video_id") or "").strip()

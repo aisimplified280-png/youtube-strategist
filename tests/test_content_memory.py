@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import content_memory
 
@@ -13,7 +13,7 @@ class ContentMemoryTests(unittest.TestCase):
             "selection_basis": "low_ctr_vs_peers",
             "opportunity_type": "Low CTR vs similar uploads",
             "opportunity_evidence": "CTR 2% vs peer median 5%.",
-        }])
+        }], derived_metrics_allowed=True)
 
         self.assertEqual(len(brief), 1)
         self.assertEqual(brief[0]["confidence"], "Measured CTR signal")
@@ -26,7 +26,7 @@ class ContentMemoryTests(unittest.TestCase):
             "video_id": "v2",
             "title": "Sparse data",
             "selection_basis": "lowest_observed_views",
-        }])
+        }], derived_metrics_allowed=True)
 
         self.assertEqual(brief[0]["confidence"], "Limited evidence")
         self.assertIn("manual review only", brief[0]["first_action"])
@@ -38,7 +38,7 @@ class ContentMemoryTests(unittest.TestCase):
              "selection_basis": "low_views_vs_peers"}
             for i in range(7)
         ]
-        brief = content_memory.build_weekly_action_brief(candidates)
+        brief = content_memory.build_weekly_action_brief(candidates, derived_metrics_allowed=True)
         self.assertEqual(len(brief), 3)
 
     def test_scan_snapshot_keeps_missing_metrics_missing(self):
@@ -56,6 +56,7 @@ class ContentMemoryTests(unittest.TestCase):
                 "ctr": None,
                 "selection_basis": "lowest_observed_views",
             }],
+            derived_metrics_allowed=True,
         )
 
         self.assertEqual(snapshot["candidate_count"], 1)
@@ -63,6 +64,22 @@ class ContentMemoryTests(unittest.TestCase):
         self.assertIsNone(snapshot["candidates"][0]["impressions"])
         self.assertEqual(snapshot["usable_ctr_count"], 0)
         self.assertEqual(len(snapshot["action_brief"]), 1)
+
+    def test_weekly_brief_is_disabled_by_default(self):
+        self.assertEqual(
+            content_memory.build_weekly_action_brief([{"video_id": "v1"}]),
+            [],
+        )
+        snapshot = content_memory.build_scan_snapshot(
+            start_date="2026-10-05",
+            end_date="2026-10-16",
+            upload_count=4,
+            measured_views_count=3,
+            usable_ctr_count=2,
+            candidates=[{"video_id": "v1"}],
+        )
+        self.assertEqual(snapshot["status"], "disabled_pending_approval")
+        self.assertEqual(snapshot["candidate_count"], 0)
 
     def test_metrics_snapshot_does_not_invent_baselines(self):
         snapshot = content_memory.metrics_snapshot_from_session({}, "missing")
@@ -142,17 +159,18 @@ class ContentMemoryTests(unittest.TestCase):
         store.sheets = Mock()
         store.sheets.spreadsheets.return_value = spreadsheets
 
-        store.append_scan({
-            "saved_at_utc": "2026-10-17T00:00:00+00:00",
-            "period_start": "2026-10-05",
-            "period_end": "2026-10-16",
-            "uploads_in_window": 3,
-            "measured_views_count": 2,
-            "usable_ctr_count": 1,
-            "candidate_count": 1,
-            "candidates": [{"video_id": "v1", "ctr": None}],
-            "action_brief": [],
-        })
+        with patch("content_memory.is_derived_metrics_allowed", return_value=True):
+            store.append_scan({
+                "saved_at_utc": "2026-10-17T00:00:00+00:00",
+                "period_start": "2026-10-05",
+                "period_end": "2026-10-16",
+                "uploads_in_window": 3,
+                "measured_views_count": 2,
+                "usable_ctr_count": 1,
+                "candidate_count": 1,
+                "candidates": [{"video_id": "v1", "ctr": None}],
+                "action_brief": [],
+            })
 
         values.append.assert_called_once()
         kwargs = values.append.call_args.kwargs
@@ -161,6 +179,14 @@ class ContentMemoryTests(unittest.TestCase):
         self.assertIsNone(
             __import__("json").loads(kwargs["body"]["values"][0][7])[0]["ctr"]
         )
+
+    def test_append_scan_is_blocked_when_approval_is_disabled(self):
+        store = content_memory.GoogleSheetsMemoryStore.__new__(
+            content_memory.GoogleSheetsMemoryStore
+        )
+        with patch("content_memory.is_derived_metrics_allowed", return_value=False):
+            with self.assertRaises(content_memory.MemoryStoreError):
+                store.append_scan({"candidate_count": 1})
 
     def test_append_experiment_records_only_verified_status(self):
         store = content_memory.GoogleSheetsMemoryStore.__new__(

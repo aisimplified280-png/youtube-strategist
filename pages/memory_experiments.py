@@ -9,6 +9,7 @@ import streamlit as st
 from core.auth import is_demo_mode
 from core.demo_data import DEMO_EXPERIMENTS
 from ui.components import demo_banner, status_pill, empty_state
+from core.derived_metrics_policy import derived_metrics_allowed as is_derived_metrics_allowed, derived_metrics_disabled_message
 import content_memory
 
 
@@ -55,6 +56,13 @@ def render_memory_experiments(memory_credentials=None):
 
     st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
 
+    if not is_derived_metrics_allowed():
+        st.info(
+            derived_metrics_disabled_message()
+            + " Historical performance comparisons and scored scan summaries are hidden; "
+            "metadata change records remain available."
+        )
+
     # Tabs: Approved Experiments vs Weekly Scans
     tab_exp, tab_scans = st.tabs(["🎯 Approved Experiments Timeline", "📋 Weekly Scan Snapshots"])
 
@@ -86,7 +94,7 @@ def render_memory_experiments(memory_credentials=None):
                         st.caption("AFTER (APPLIED)")
                         st.markdown(f"> **{exp.get('after_title', exp.get('title', ''))}**")
 
-                    if exp.get("views_before") and exp.get("views_after_7d"):
+                    if is_derived_metrics_allowed() and exp.get("views_before") and exp.get("views_after_7d"):
                         st.markdown("---")
                         metric_cols = st.columns(2)
                         with metric_cols[0]:
@@ -119,12 +127,13 @@ def render_memory_experiments(memory_credentials=None):
                 with st.container(border=True):
                     st.markdown(f"**Scan Period:** {scan.get('period', 'Recent period')}")
                     st.caption(f"Saved: {scan.get('saved_at', 'Session')}")
-                    sc_cols = st.columns(4)
-                    with sc_cols[0]:
-                        st.metric("Uploads in Window", scan.get("uploads", 0))
-                    with sc_cols[1]:
-                        st.metric("Measured Views", scan.get("measured_views", 0))
-                    with sc_cols[2]:
-                        st.metric("Usable CTR Rows", scan.get("usable_ctr", 0))
-                    with sc_cols[3]:
-                        st.metric("Priority Candidates", scan.get("candidates_count", 0))
+                    if is_derived_metrics_allowed():
+                        sc_cols = st.columns(4)
+                        with sc_cols[0]:
+                            st.metric("Uploads in Window", scan.get("uploads", 0))
+                        with sc_cols[1]:
+                            st.metric("Measured Views", scan.get("measured_views", 0))
+                        with sc_cols[2]:
+                            st.metric("Usable CTR Rows", scan.get("usable_ctr", 0))
+                        with sc_cols[3]:
+                            st.metric("Priority Candidates", scan.get("candidates_count", 0))

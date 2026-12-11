@@ -44,6 +44,18 @@ class GrowthEvidenceCoverageTests(unittest.TestCase):
         self.assertEqual(result["report_count"], 16)
         self.assertEqual(result["unknown"], 16)
 
+    def test_approval_gated_reports_are_not_misreported_as_unavailable(self):
+        result = summarize_growth_evidence_coverage({
+            "status": "disabled_pending_approval",
+            "channel": {},
+            "videos": [],
+        })
+        self.assertEqual(result["status"], "disabled_pending_approval")
+        self.assertEqual(result["report_count"], 0)
+        self.assertEqual(result["available"], 0)
+        self.assertEqual(result["unavailable"], 0)
+        self.assertIn("disabled", result["interpretation"].lower())
+
     def test_missing_report_is_unknown_not_zero(self):
         result = summarize_growth_evidence_coverage({})
         self.assertEqual(result["status"], "no_data")

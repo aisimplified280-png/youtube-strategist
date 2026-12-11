@@ -31,6 +31,10 @@ from core.channel_strategy_agent import (
 )
 from core.llm import resolve_ai_profile
 from core.persistent_store import SupabasePersistentStore
+from core.derived_metrics_policy import (
+    derived_metrics_allowed as is_derived_metrics_allowed,
+    metadata_only_strategy_snapshot,
+)
 from core.strategy_learning import (
     format_learning_feedback_for_prompt,
     record_channel_evaluations,
@@ -74,6 +78,7 @@ def _compact_snapshot(snapshot: dict) -> dict:
         key: snapshot.get(key)
         for key in (
             "metrics_period", "catalogue", "channel_intelligence", "channel_metrics",
+            "derived_metrics_allowed", "derived_metrics_status",
             "previous_channel_metrics", "period_deltas_percent",
             "channel_metrics_status", "previous_metrics_status",
             "daily_trend_status", "daily_trend", "traffic_sources_status",
@@ -1097,13 +1102,18 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
     try:
         counters["verification_unavailable"] += _recover_interrupted_actions(store, owner_key)
 
-        # Run empirical learning loop pass before strategic evaluation
-        try:
-            record_channel_evaluations(store, analytics, reporting, credentials, owner_key)
-        except Exception as eval_error:
-            log.warning("Non-fatal learning loop evaluation check error: %s", eval_error)
-
-        learning_feedback = format_learning_feedback_for_prompt(store, owner_key)
+        # Custom evaluation deltas and learned outcomes remain disabled until
+        # the additional YouTube derived-metrics use case is approved.
+        derived_metrics_allowed = is_derived_metrics_allowed()
+        if derived_metrics_allowed:
+            try:
+                record_channel_evaluations(store, analytics, reporting, credentials, owner_key)
+            except Exception as eval_error:
+                log.warning("Non-fatal learning loop evaluation check error: %s", eval_error)
+            learning_feedback = format_learning_feedback_for_prompt(store, owner_key)
+        else:
+            log.info("Derived metrics approval disabled; skipping evaluation API calls and learning feedback.")
+            learning_feedback = ""
 
         catalogue_limit_raw = os.getenv("STRATEGY_CATALOGUE_LIMIT", "all").strip()
         catalogue_limit = None if catalogue_limit_raw.lower() in {"none", "0", "all", "unlimited", ""} else int(catalogue_limit_raw)
@@ -1112,6 +1122,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             youtube, analytics, reporting, credentials, OWNER_CHANNEL_ID,
             catalogue_limit=catalogue_limit,
             cadence=cadence,
+            derived_metrics_allowed=derived_metrics_allowed,
         )
         # Collect historical daily performance and scheduled-upload inventory as
         # a separate, non-blocking intelligence layer. The existing strategy scan
@@ -1119,10 +1130,6 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         try:
             scheduled_inventory = snapshot.get("scheduled_uploads") or []
             channel_timezone = os.getenv("STRATEGY_CHANNEL_TIMEZONE", "Asia/Kolkata")
-            derived_metrics_allowed = (
-                os.getenv("STRATEGY_DERIVED_METRICS_ALLOWED", "false").strip().lower()
-                in {"1", "true", "yes", "approved"}
-            )
             intelligence = collect_channel_intelligence(
                 reporting=reporting,
                 credentials=credentials,
@@ -1295,9 +1302,14 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 # Observability must never break strategy generation or publishing gates.
                 log.warning("Could not persist AI strategy stream progress: %s", type(progress_error).__name__)
 
+        prompt_snapshot = (
+            snapshot
+            if derived_metrics_allowed
+            else metadata_only_strategy_snapshot(snapshot)
+        )
         try:
             strategy_report, model_used = generate_strategy_report(
-                snapshot, gemini_key,
+                prompt_snapshot, gemini_key,
                 model=model,
                 fallback_models=fallback_models,
                 cadence=cadence,
@@ -1323,6 +1335,18 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
                 "metadata_candidates": [],
             }
 
+        if not derived_metrics_allowed:
+            # The model receives metadata/RAG only. Never persist performance-derived
+            # patterns, scores, priorities, or audience interpretations while disabled.
+            strategy_report["patterns"] = []
+            strategy_report["growth_actions"] = []
+            strategy_report["executive_summary"] = (
+                "Performance-based analysis is disabled pending YouTube approval. "
+                "This run used current video metadata and related channel content only."
+            )
+            strategy_report["audience_discovery_interpretation"] = ""
+            strategy_report["audience_discovery_evidence_status"] = "not_claimed"
+
         # Retrieved metadata is prompt-only and must not enter persisted snapshots.
         snapshot.pop("rag_metadata_context", None)
 
@@ -1335,8 +1359,17 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             max(0, min(int(settings.get("max_metadata_reviews_per_run", 3)), 10))
         )
         candidates = _metadata_candidates(
-            snapshot, candidate_report, limit=candidate_limit,
+            prompt_snapshot, candidate_report, limit=candidate_limit,
         )
+        if not derived_metrics_allowed:
+            # No metadata-only proposal may bypass the owner's review queue.
+            for item in candidate_report.get("metadata_candidates") or []:
+                if isinstance(item, dict):
+                    item["decision"] = "review"
+            for proposal in candidates:
+                if isinstance(proposal, dict):
+                    proposal["decision"] = "review"
+                    proposal["auto_publish"] = False
         if target_video_id:
             # Defense in depth: a focused run may never process another channel video.
             candidates = [

@@ -19,6 +19,22 @@ _REPORT_NAMES = (
 def summarize_growth_evidence_coverage(evidence: Any) -> dict[str, Any]:
     """Summarize report availability without copying report rows or inferring zeros."""
     source = evidence if isinstance(evidence, dict) else {}
+    if str(source.get("status") or "").strip().lower() == "disabled_pending_approval":
+        return {
+            "status": "disabled_pending_approval",
+            "scope": "Audience and discovery reports are not requested until derived-metrics approval.",
+            "shortlisted_video_count": 0,
+            "report_count": 0,
+            "available": 0,
+            "no_rows": 0,
+            "unavailable": 0,
+            "unknown": 0,
+            "reports": [],
+            "interpretation": (
+                "Audience and discovery report collection is disabled pending approval; "
+                "no conclusion about report availability or channel performance is made."
+            ),
+        }
     channel = source.get("channel") if isinstance(source.get("channel"), dict) else {}
     videos = source.get("videos") if isinstance(source.get("videos"), list) else []
     reports: list[dict[str, str]] = []

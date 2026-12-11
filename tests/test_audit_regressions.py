@@ -25,6 +25,11 @@ import youtube_analytics_connector as connector
 class TestAuditRegressions(unittest.TestCase):
 
     # 1. Critical — approval tied to exact proposal
+    def test_opportunity_scan_is_blocked_without_derived_metrics_approval(self):
+        with patch("youtube_analytics_connector.is_derived_metrics_allowed", return_value=False):
+            with self.assertRaisesRegex(ValueError, "approval"):
+                connector.discover_video_opportunities(object(), object())
+
     def test_proposal_digest_changes_on_any_metadata_revision(self):
         video_id = "test-video-1"
         before_snippet = {
@@ -277,10 +282,10 @@ class TestAuditRegressions(unittest.TestCase):
             patch.object(connector, "_list_recent_upload_ids", return_value=[video_id]),
             patch.object(connector, "_fetch_video_details", return_value={video_id: detail}),
             patch.object(connector, "_query_analytics", return_value=[metric]),
-            patch.object(connector, "rank_channel_video_opportunities", side_effect=lambda rows, limit=10: rows),
+            patch.object(connector, "rank_channel_video_opportunities", side_effect=lambda rows, limit=10, derived_metrics_allowed=None: rows),
         ):
             scan = connector.discover_video_opportunities(
-                object(), object(), days=28, limit=10
+                object(), object(), days=28, limit=10, derived_metrics_allowed=True
             )
         self.assertEqual(len(scan["recommendations"]), 1)
         item = scan["recommendations"][0]

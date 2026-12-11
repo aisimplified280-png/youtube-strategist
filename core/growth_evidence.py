@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Callable
+from core.derived_metrics_policy import derived_metrics_disabled_message
 
 from core.growth_evidence_coverage import summarize_growth_evidence_coverage
 
@@ -151,8 +152,10 @@ def _video_shortlist(
     video_rows: list[dict[str, Any]],
     opportunities: list[dict[str, Any]] | None,
     limit: int,
+    *,
+    derived_metrics_allowed: bool = False,
 ) -> list[dict[str, Any]]:
-    """Prioritize scored opportunities, then conversion and view winners."""
+    """Prioritize approved scored opportunities or raw-view rows only."""
     chosen: list[dict[str, Any]] = []
     seen: set[str] = set()
 
@@ -166,17 +169,18 @@ def _video_shortlist(
             chosen.append(row)
             seen.add(video_id)
 
-    add(list(opportunities or []))
-    add(sorted(
-        video_rows,
-        key=lambda row: (
-            row.get("subscribers_per_1000_views")
-            if isinstance(row.get("subscribers_per_1000_views"), (int, float))
-            else -1,
-            row.get("views") if isinstance(row.get("views"), (int, float)) else -1,
-        ),
-        reverse=True,
-    ))
+    if derived_metrics_allowed:
+        add(list(opportunities or []))
+        add(sorted(
+            video_rows,
+            key=lambda row: (
+                row.get("subscribers_per_1000_views")
+                if isinstance(row.get("subscribers_per_1000_views"), (int, float))
+                else -1,
+                row.get("views") if isinstance(row.get("views"), (int, float)) else -1,
+            ),
+            reverse=True,
+        ))
     add(sorted(
         video_rows,
         key=lambda row: (
@@ -194,12 +198,29 @@ def collect_growth_evidence(
     opportunities: list[dict[str, Any]] | None = None,
     period: dict[str, Any] | None = None,
     max_videos: int = 3,
+    derived_metrics_allowed: bool = False,
 ) -> dict[str, Any]:
     """Collect channel audience reports plus detailed reports for at most 3 videos.
 
     This makes four channel-level requests and four requests per shortlisted video.
     Search-term details are restricted to YT_SEARCH and sorted/capped at 25 rows.
     """
+    if not derived_metrics_allowed:
+        period_data = period if isinstance(period, dict) else {}
+        return {
+            "status": "disabled_pending_approval",
+            "period": {
+                key: str(value)[:32]
+                for key, value in period_data.items()
+                if key in {"current_start", "current_end"}
+            },
+            "video_scope_count": 0,
+            "videos": [],
+            "channel": {},
+            "collection_note": derived_metrics_disabled_message(),
+            "privacy_note": _PRIVACY_NOTE,
+        }
+
     try:
         video_limit = max(0, min(int(max_videos), 3))
     except (TypeError, ValueError):
@@ -209,6 +230,7 @@ def collect_growth_evidence(
         [row for row in (video_rows or []) if isinstance(row, dict)],
         opportunities,
         video_limit,
+        derived_metrics_allowed=derived_metrics_allowed,
     )
 
     channel_reports = {}
