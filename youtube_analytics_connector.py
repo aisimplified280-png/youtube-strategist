@@ -1436,7 +1436,11 @@ def apply_approved_dashboard_proposal(
         proposed_snippet["defaultAudioLanguage"] = before_snippet["defaultAudioLanguage"]
 
     for field in before_snippet:
-        if field in ("defaultAudioLanguage",):
+        # YouTube's snippet.localized is a read-only, derived representation of
+        # the title/description for the request locale. It can change as a side
+        # effect of a legitimate title/description update, so it must never be
+        # treated as an editable field during approval or compensating rollback.
+        if field in {"defaultAudioLanguage", "localized"}:
             continue
         if field not in mutable_fields and (
             before_snippet[field] != proposed_snippet.get(field)
@@ -1445,6 +1449,10 @@ def apply_approved_dashboard_proposal(
                 f"The proposal attempts to change unsupported snippet field: {field}."
             )
     for field in proposed_snippet:
+        # Ignore the same read-only derived field if it appears only in the
+        # proposed snapshot; _writable_snippet never sends it to videos.update.
+        if field == "localized":
+            continue
         if field not in before_snippet and field not in mutable_fields:
             raise MetadataValidationError(
                 f"The proposal adds unsupported snippet field: {field}."
