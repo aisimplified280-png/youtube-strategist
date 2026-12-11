@@ -7,6 +7,7 @@ from core.youtube_metadata_rag import (
     embed_metadata_rows,
     prepare_video_metadata,
 )
+from scripts.ingest_channel_metadata_to_zilliz import _safe_video_limit, MAX_INDEX_VIDEOS
 
 
 OWNER_KEY = "a" * 64
@@ -31,6 +32,12 @@ class FakeEmbedder:
 
 
 class MetadataRagTests(unittest.TestCase):
+    def test_rag_ingestion_limit_covers_full_channel_not_25_video_pilot(self):
+        self.assertEqual(_safe_video_limit(MAX_INDEX_VIDEOS), MAX_INDEX_VIDEOS)
+        self.assertEqual(_safe_video_limit(323), 323)
+        self.assertEqual(_safe_video_limit(MAX_INDEX_VIDEOS + 1), MAX_INDEX_VIDEOS)
+        self.assertEqual(MAX_INDEX_VIDEOS, 2000)
+
     def test_prepares_owner_scoped_metadata_only(self):
         rows = prepare_video_metadata(
             VIDEO, owner_key=OWNER_KEY, refreshed_at="2026-12-08T00:00:00Z"
@@ -70,6 +77,19 @@ class MetadataRagTests(unittest.TestCase):
             refreshed_at="2026-12-08T00:00:00Z",
         )
         self.assertNotEqual(before[0]["content_hash"], after[0]["content_hash"])
+
+    def test_chunk_primary_keys_are_isolated_between_owners(self):
+        other_owner = "b" * 64
+        first = prepare_video_metadata(
+            VIDEO, owner_key=OWNER_KEY, refreshed_at="2026-12-08T00:00:00Z"
+        )
+        second = prepare_video_metadata(
+            VIDEO, owner_key=other_owner, refreshed_at="2026-12-08T00:00:00Z"
+        )
+        self.assertNotEqual(first[0]["chunk_id"], second[0]["chunk_id"])
+        self.assertTrue(first[0]["chunk_id"].startswith(OWNER_KEY + ":"))
+        self.assertTrue(second[0]["chunk_id"].startswith(other_owner + ":"))
+        self.assertLessEqual(len(first[0]["chunk_id"]), 128)
 
     def test_invalid_video_id_rejected(self):
         with self.assertRaises(ValueError):

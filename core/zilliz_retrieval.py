@@ -56,6 +56,9 @@ def search_video_metadata(
     if len(cleaned_query) > 2000:
         raise ValueError("Retrieval queries are limited to 2,000 characters.")
     limit = max(1, min(int(top_k), 10))
+    # Search beyond top_k because long descriptions can contribute several
+    # high-scoring chunks from the same upload. Return unique source videos.
+    search_limit = min(30, limit * 3)
     name = str(collection_name or "").strip()
     if not name:
         raise ValueError("A collection name is required.")
@@ -77,7 +80,7 @@ def search_video_metadata(
             data=[query_vector],
             anns_field="embedding",
             filter=owner_filter,
-            limit=limit,
+            limit=search_limit,
             output_fields=RESULT_FIELDS,
             search_params={"metric_type": "COSINE", "params": {}},
         )
@@ -97,6 +100,7 @@ def search_video_metadata(
     hits = response[0] if isinstance(response, (list, tuple)) and response else []
     results = []
     seen_chunk_ids = set()
+    seen_source_ids = set()
     for hit in hits:
         # PyMilvus returns Hit objects that implement Mapping but are not dicts.
         if not isinstance(hit, Mapping):
@@ -110,20 +114,35 @@ def search_video_metadata(
             continue
         if entity.get("source_type") != "youtube_video_metadata":
             continue
+        source_id = str(entity.get("source_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", source_id):
+            continue
+        # Multiple chunks from one upload should not consume multiple result
+        # slots. Search requests extra chunks above, then keep the best hit.
+        if source_id in seen_source_ids:
+            continue
+        # Reconstruct the canonical YouTube URL from the validated source ID;
+        # do not trust a URL field returned by the vector store for attribution.
+        source_url = f"https://www.youtube.com/watch?v={source_id}"
         # The current PyMilvus Hit mapping exposes the primary key as chunk_id;
         # retain id as a compatibility fallback for dict-shaped/test responses.
         chunk_id = str(hit.get("chunk_id") or hit.get("id") or getattr(hit, "id", "") or "")
-        if not chunk_id or chunk_id in seen_chunk_ids:
+        expected_chunk_prefix = f"{owner}:{source_id}:metadata:"
+        if (
+            not chunk_id.startswith(expected_chunk_prefix)
+            or chunk_id in seen_chunk_ids
+        ):
             continue
         seen_chunk_ids.add(chunk_id)
+        seen_source_ids.add(source_id)
         results.append({
             "chunk_id": chunk_id,
             "score": float(hit.get("distance") or 0.0),
             "text": str(entity.get("text") or "")[:8000],
             "source_type": "youtube_video_metadata",
-            "source_id": str(entity.get("source_id") or ""),
+            "source_id": source_id,
             "source_title": str(entity.get("source_title") or ""),
-            "source_url": str(entity.get("source_url") or ""),
+            "source_url": source_url,
             "published_at": str(entity.get("published_at") or ""),
             "category_id": str(entity.get("category_id") or ""),
             "last_refreshed_at": str(entity.get("last_refreshed_at") or ""),

@@ -97,7 +97,7 @@ The repository now contains an exact-ID registry in `core/ai_model_registry.py`.
 The verified free candidates in this snapshot are:
 
 - General reasoning: `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`
-- Lightweight structured tasks: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`
+- Lightweight structured tasks: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`
 - General and complex reasoning benchmark candidates: `gemini-2.5-flash`, `gemini-2.5-pro`
 
 Do not infer free-tier access from the `/models` API listing alone. That endpoint lists accessible model IDs, not necessarily free-tier eligibility. This registry excludes `gemini-3.1-pro-preview` and the Gemini 4 family from free-only routing. Gemini free-tier prompts may be used by Google to improve products; private channel data therefore remains subject to owner privacy review and applicable opt-in policy.

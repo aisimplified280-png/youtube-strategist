@@ -45,7 +45,7 @@ class FakeClient:
         pass
 
 
-def hit(owner=OWNER, *, chunk_id="abcdefghijk:metadata:000", source_type="youtube_video_metadata"):
+def hit(owner=OWNER, *, chunk_id=f"{OWNER}:abcdefghijk:metadata:000", source_type="youtube_video_metadata"):
     return {
         "id": chunk_id,
         "distance": 0.82,
@@ -88,8 +88,28 @@ class ZillizRetrievalTests(unittest.TestCase):
         self.assertEqual(results[0]["source_id"], "abcdefghijk")
         self.assertEqual(client.search_calls[0]["filter"], f'owner_key == "{OWNER}"')
         self.assertEqual(client.search_calls[0]["anns_field"], "embedding")
-        self.assertEqual(client.search_calls[0]["limit"], 5)
+        self.assertEqual(client.search_calls[0]["limit"], 15)
         self.assertEqual(embedder.received, ["query: Python beginner tutorials"])
+
+    def test_search_returns_unique_source_videos_and_fetches_extra_chunks(self):
+        first_chunk = hit()
+        duplicate_chunk = hit(chunk_id=f"{OWNER}:abcdefghijk:metadata:001")
+        second_video = hit(chunk_id=f"{OWNER}:bcdefghijkl:metadata:000")
+        second_video["entity"]["source_id"] = "bcdefghijkl"
+        second_video["entity"]["source_title"] = "Another Python tutorial"
+        second_video["entity"]["source_url"] = "https://www.youtube.com/watch?v=bcdefghijkl"
+        client = FakeClient(hits=[first_chunk, duplicate_chunk, second_video])
+
+        results = search_video_metadata(
+            "Python beginner tutorials",
+            owner_key=OWNER,
+            top_k=2,
+            client=client,
+            embedder=FakeEmbedder(),
+        )
+
+        self.assertEqual([item["source_id"] for item in results], ["abcdefghijk", "bcdefghijkl"])
+        self.assertEqual(client.search_calls[0]["limit"], 6)
 
     def test_search_accepts_pymilvus_mapping_hit_with_chunk_id(self):
         payload = hit()
@@ -105,8 +125,30 @@ class ZillizRetrievalTests(unittest.TestCase):
             embedder=FakeEmbedder(),
         )
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["chunk_id"], "abcdefghijk:metadata:000")
+        self.assertEqual(results[0]["chunk_id"], f"{OWNER}:abcdefghijk:metadata:000")
         self.assertEqual(results[0]["source_id"], "abcdefghijk")
+
+    def test_search_rejects_invalid_source_ids_and_uses_canonical_source_url(self):
+        invalid = hit()
+        invalid["entity"]["source_id"] = "not-a-video"
+        invalid["entity"]["source_url"] = "https://evil.example/"
+        client = FakeClient(hits=[invalid])
+        results = search_video_metadata(
+            "Python beginner tutorials", owner_key=OWNER,
+            client=client, embedder=FakeEmbedder(),
+        )
+        self.assertEqual(results, [])
+
+        mismatched_url = hit()
+        mismatched_url["entity"]["source_url"] = "https://evil.example/"
+        results = search_video_metadata(
+            "Python beginner tutorials", owner_key=OWNER,
+            client=FakeClient(hits=[mismatched_url]), embedder=FakeEmbedder(),
+        )
+        self.assertEqual(
+            results[0]["source_url"],
+            "https://www.youtube.com/watch?v=abcdefghijk",
+        )
 
     def test_search_ignores_non_metadata_records(self):
         client = FakeClient(hits=[hit(source_type="other")])
@@ -120,7 +162,7 @@ class ZillizRetrievalTests(unittest.TestCase):
     def test_top_k_is_bounded(self):
         client = FakeClient(hits=[hit()])
         search_video_metadata("AI", owner_key=OWNER, top_k=100, client=client, embedder=FakeEmbedder())
-        self.assertEqual(client.search_calls[0]["limit"], 10)
+        self.assertEqual(client.search_calls[0]["limit"], 30)
 
     def test_context_includes_source_attribution(self):
         rendered = format_metadata_context([{

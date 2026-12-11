@@ -36,11 +36,19 @@ from worker import _cipher
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 log = logging.getLogger("youtube-metadata-rag-ingestion")
 MAX_CATALOGUE_ITEMS = 10000
+# At most eight 1,400-character chunks per 9,000-character description;
+# keep the owner's full chunk inventory within Milvus' bounded query limit.
+MAX_INDEX_VIDEOS = 2000
 QUERY_LIMIT = 16384
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _safe_video_limit(value: int) -> int:
+    """Bound the full-catalogue refresh to the safe owner-inventory capacity."""
+    return max(1, min(int(value), MAX_INDEX_VIDEOS))
 
 
 def _list_upload_ids(youtube) -> tuple[list[str], bool]:
@@ -76,9 +84,9 @@ def _list_upload_ids(youtube) -> tuple[list[str], bool]:
                 video_ids.append(video_id)
         page_token = page.get("nextPageToken")
         if not page_token:
-            return video_ids, True
+            return list(dict.fromkeys(video_ids)), True
     # Do not prune any older vector documents when the inventory scan was capped.
-    return video_ids[:MAX_CATALOGUE_ITEMS], False
+    return list(dict.fromkeys(video_ids[:MAX_CATALOGUE_ITEMS])), False
 
 
 def _fetch_video_metadata(youtube, video_ids: list[str]) -> list[dict]:
@@ -114,9 +122,9 @@ def _query_owner_chunks(client, owner_key: str) -> list[dict]:
     )
 
 
-def ingest(*, max_videos: int = 25) -> dict:
+def ingest(*, max_videos: int = MAX_INDEX_VIDEOS) -> dict:
     started = time.monotonic()
-    safe_limit = max(1, min(int(max_videos), 25))
+    safe_limit = _safe_video_limit(max_videos)
     store = SupabasePersistentStore.worker_client(
         os.environ["SUPABASE_URL"],
         os.environ["SUPABASE_SERVICE_ROLE_KEY"],
@@ -127,8 +135,13 @@ def ingest(*, max_videos: int = 25) -> dict:
     # OAuth grant verifies ownership of the configured channel.
     owner_key, youtube = resolve_channel_owner(store, cipher, connector.CHANNEL_ID)
     all_video_ids, catalogue_complete = _list_upload_ids(youtube)
-    pilot_ids = all_video_ids[:safe_limit]
-    videos = _fetch_video_metadata(youtube, pilot_ids)
+    if len(all_video_ids) > safe_limit:
+        raise RuntimeError(
+            f"RAG refresh is all-or-nothing: the owner catalogue has {len(all_video_ids)} "
+            f"videos but the configured safe limit is {safe_limit}. Increase RAG_MAX_VIDEOS "
+            f"(maximum {MAX_INDEX_VIDEOS}) before retrying; no partial index was written."
+        )
+    videos = _fetch_video_metadata(youtube, all_video_ids)
     refreshed_at = _utc_now()
 
     prepared_rows = []
@@ -151,7 +164,6 @@ def ingest(*, max_videos: int = 25) -> dict:
         )
         client.load_collection(collection_name=DEFAULT_COLLECTION)
         existing = _query_owner_chunks(client, owner_key)
-        existing_ids = {str(row.get("chunk_id")) for row in existing if row.get("chunk_id")}
         desired_ids = {str(row["chunk_id"]) for row in embedded_rows}
         ingested_video_ids = {str(row["video_id"]) for row in videos}
 
@@ -195,24 +207,24 @@ def ingest(*, max_videos: int = 25) -> dict:
             "embedding_dimension": DEFAULT_VECTOR_DIMENSION,
             "catalogue_video_ids_scanned": len(all_video_ids),
             "catalogue_scan_complete": catalogue_complete,
-            "pilot_limit": safe_limit,
+            "video_limit": safe_limit,
             "videos_with_metadata": len(videos),
             "chunks_prepared": len(prepared_rows),
             "chunks_upserted": upserted,
             "stale_chunks_deleted": deleted,
             "elapsed_seconds": round(time.monotonic() - started, 2),
-            "note": "Metadata-only pilot. No transcript, comment, analytics or derived metric data was ingested.",
+            "note": "Full owner-catalogue metadata refresh. No transcripts, comments, analytics or derived metrics were ingested.",
         }
     finally:
         client.close()
 
 
 def main() -> None:
-    raw_limit = os.getenv("RAG_MAX_VIDEOS", "25")
+    raw_limit = os.getenv("RAG_MAX_VIDEOS", str(MAX_INDEX_VIDEOS))
     try:
         max_videos = int(raw_limit)
     except (TypeError, ValueError):
-        max_videos = 25
+        max_videos = MAX_INDEX_VIDEOS
     try:
         result = ingest(max_videos=max_videos)
     except Exception as exc:
