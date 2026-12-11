@@ -104,6 +104,71 @@ def build_comment_drafts_message(rows: list[dict], app_url: str = DEFAULT_APP_UR
     }
 
 
+def build_stalled_batch_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
+    """Alert on old queued batches without implying any YouTube write took place."""
+    lines = [f"{len(rows)} metadata batch job(s) have been waiting for the background worker."]
+    now = datetime.now(timezone.utc)
+    for row in rows[:6]:
+        created_raw = str(row.get("created_at") or "")
+        age_minutes = None
+        try:
+            created = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            age_minutes = max(0, int((now - created.astimezone(timezone.utc)).total_seconds() // 60))
+        except ValueError:
+            pass
+        short_id = _safe_text(row.get("id") or "unknown", 8)
+        total = int(row.get("total_count") or 0)
+        age_note = f" — queued {age_minutes} min" if age_minutes is not None else ""
+        lines.append(f"• Batch {short_id} — {total} video row(s){age_note}")
+    if len(rows) > 6:
+        lines.append(f"• Plus {len(rows) - 6} more queued batch(es).")
+    lines.append(
+        "The Supabase watchdog is retrying the worker dispatch. No batch metadata is published automatically; "
+        "open Metadata Editor to inspect progress or request a worker run."
+    )
+    return {
+        "title": "Metadata batch worker is delayed",
+        "message": "\\n".join(lines),
+        "priority": "5",
+        "tags": "rotating_light",
+        "click": app_url,
+    }
+
+
+def _load_stalled_batch_jobs(base_url: str, service_key: str) -> list[dict]:
+    stale_before = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    return _supabase_request(base_url, service_key, "batch_jobs", {
+        "status": "eq.queued",
+        "created_at": f"lt.{stale_before}",
+        "worker_stall_notified_at": "is.null",
+        "select": "id,status,total_count,created_at,updated_at,worker_stall_notified_at",
+        "order": "created_at.asc",
+        "limit": "20",
+    })
+
+
+def _mark_stalled_batch_notified(
+    base_url: str,
+    service_key: str,
+    row: dict,
+) -> bool:
+    updated = _supabase_request(
+        base_url,
+        service_key,
+        "batch_jobs",
+        {
+            "id": f"eq.{row['id']}",
+            "status": "eq.queued",
+            "worker_stall_notified_at": "is.null",
+        },
+        method="PATCH",
+        payload={"worker_stall_notified_at": _now_iso(), "updated_at": _now_iso()},
+    )
+    return bool(updated)
+
+
 def build_failure_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
     lines = [f"{len(rows)} recent item(s) need attention after an unsuccessful or unverified operation."]
     for row in rows[:6]:
@@ -315,6 +380,20 @@ def main() -> int:
         metadata_pending, comment_pending, metadata_failures, comment_failures = _load_attention_rows(
             base_url, service_key, owner_key
         )
+        stalled_batches = _load_stalled_batch_jobs(base_url, service_key)
+        if stalled_batches:
+            send_discord_message(
+                build_stalled_batch_message(stalled_batches, app_url),
+                webhook_url=webhook_url,
+            )
+            for batch in stalled_batches:
+                try:
+                    _mark_stalled_batch_notified(base_url, service_key, batch)
+                except Exception:
+                    log.exception(
+                        "Could not save stalled-batch notification marker for %s.",
+                        batch.get("id"),
+                    )
         _send_group(
             metadata_pending,
             "metadata_editor_audits",
@@ -343,6 +422,7 @@ def main() -> int:
             "Discord owner attention: %s metadata drafts, %s comment drafts, %s metadata issues, %s comment issues.",
             len(metadata_pending), len(comment_pending), len(metadata_failures), len(comment_failures),
         )
+        log.info("Discord owner attention: %s stale queued metadata batches.", len(stalled_batches))
     except Exception:
         # Notifications never change worker publishing success/failure.
         log.exception("Could not scan or send owner-attention notifications.")
