@@ -326,5 +326,73 @@ class AtomicBatchPublishingTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(live[row["video_id"]]["title"], row["before"]["title"])
 
+
+
+class AutomaticBatchPublishingTests(unittest.TestCase):
+    def _row(self, video_id, title):
+        before = make_snippet(title=f"Old {title}")
+        proposed = {**before, "title": f"New {title}"}
+        row = {
+            "video_id": video_id,
+            "before": before,
+            "proposed": proposed,
+            "status": "ready",
+            "attempted": False,
+        }
+        row["digest"] = connector.metadata_proposal_digest(video_id, before, proposed)
+        return row
+
+    def test_validated_batch_publishes_and_verifies_without_manual_approval(self):
+        row = self._row(VIDEO_ID, "one")
+        live = {**row["before"], "channelId": connector.CHANNEL_ID}
+        verified = {**row["proposed"], "channelId": connector.CHANNEL_ID}
+        with patch.object(batch_metadata.connector, "fetch_video_snippet", side_effect=[live, verified]), patch.object(
+            batch_metadata.connector, "apply_approved_dashboard_proposal", return_value={"result": "success"}
+        ) as apply:
+            result = batch_metadata.publish_validated_batch_rows(object(), [row], [VIDEO_ID])
+
+        self.assertEqual(result["success_count"], 1)
+        self.assertEqual(result["failure_count"], 0)
+        self.assertEqual(row["status"], "verified")
+        apply.assert_called_once()
+
+    def test_failure_for_one_video_does_not_rollback_or_block_another(self):
+        first = self._row("Video000001", "one")
+        second = self._row("Video000002", "two")
+        first_live = {**first["before"], "channelId": connector.CHANNEL_ID}
+        second_live = {**second["before"], "channelId": connector.CHANNEL_ID}
+        second_verified = {**second["proposed"], "channelId": connector.CHANNEL_ID}
+        with patch.object(
+            batch_metadata.connector,
+            "fetch_video_snippet",
+            side_effect=[first_live, second_live, second_verified],
+        ), patch.object(
+            batch_metadata.connector,
+            "apply_approved_dashboard_proposal",
+            side_effect=[RuntimeError("simulated write failure"), {"result": "success"}],
+        ) as apply:
+            result = batch_metadata.publish_validated_batch_rows(
+                object(), [first, second], [first["video_id"], second["video_id"]]
+            )
+
+        self.assertEqual(result["success_count"], 1)
+        self.assertEqual(result["failure_count"], 1)
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(second["status"], "verified")
+        self.assertEqual(apply.call_count, 2)
+
+    def test_stale_live_metadata_blocks_only_that_row_before_write(self):
+        row = self._row(VIDEO_ID, "one")
+        stale = {**row["before"], "title": "Changed outside the batch", "channelId": connector.CHANNEL_ID}
+        with patch.object(batch_metadata.connector, "fetch_video_snippet", return_value=stale), patch.object(
+            batch_metadata.connector, "apply_approved_dashboard_proposal"
+        ) as apply:
+            result = batch_metadata.publish_validated_batch_rows(object(), [row], [VIDEO_ID])
+
+        self.assertEqual(result["success_count"], 0)
+        self.assertEqual(result["failure_count"], 1)
+        self.assertEqual(row["status"], "failed")
+        apply.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
