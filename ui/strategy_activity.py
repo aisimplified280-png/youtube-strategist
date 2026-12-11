@@ -13,6 +13,7 @@ from core.strategy_learning import rollback_strategy_action
 from core.growth_experiment_measurement import summarize_growth_experiments
 from core.metadata.resource import apply_approved_resource_proposal, normalize_video_resource, validate_schedule_recommendation
 from core.metadata_diff import build_metadata_diff
+from core.channel_strategy_qa import answer_channel_question
 
 
 def _pretty_status(value: str) -> str:
@@ -62,6 +63,90 @@ def _invalidate_activity_cache(store) -> None:
         if str(key).startswith(prefix):
             st.session_state.pop(key, None)
 
+
+def _render_custom_strategy_request(store, latest_run, secrets):
+    """Answer plain-language questions using the latest saved strategy evidence."""
+    owner_key = str(getattr(store, "owner_key", "") or "owner")
+    history_key = f"strategy_custom_qa_history_{owner_key}"
+    history = st.session_state.setdefault(history_key, [])
+    evidence = (latest_run or {}).get("metrics_snapshot") or {}
+    has_evidence = isinstance(evidence, dict) and bool(evidence)
+    with st.container(border=True):
+        st.markdown("### Ask the Strategist")
+        st.caption(
+            "Ask a normal question or give a plain-language instruction. Answers use the latest saved "
+            "Channel Strategist scan; this does not fetch live analytics, create metadata proposals, or publish changes."
+        )
+        if latest_run:
+            run_date = _short_timestamp(latest_run.get("started_at") or latest_run.get("created_at"))
+            st.caption(f"Evidence snapshot: {run_date} · {str(latest_run.get('cadence') or 'latest').title()} run")
+        else:
+            st.info("No saved Channel Strategist scan is available yet.")
+        with st.form("strategy_custom_question_form", clear_on_submit=True):
+            question = st.text_area(
+                "Your question or instruction",
+                max_chars=1600,
+                height=100,
+                disabled=not has_evidence,
+                placeholder=(
+                    "Examples: Which growth bottleneck should I address first? "
+                    "Why does Search contribute more watch time than Shorts Feed? "
+                    "Suggest content topics based on the available discovery evidence."
+                ),
+                key="strategy_custom_question_input",
+            )
+            submitted = st.form_submit_button(
+                "Ask Strategist", type="primary", disabled=not has_evidence, use_container_width=True
+            )
+        if submitted:
+            clean_question = str(question or "").strip()
+            if not clean_question:
+                st.warning("Enter a question before submitting.")
+            else:
+                try:
+                    with st.spinner("Reviewing your latest channel evidence…"):
+                        response = answer_channel_question(
+                            snapshot=evidence, question=clean_question, secrets=secrets, history=history[-2:],
+                            strategy_report=(latest_run or {}).get("strategy_report") or {},
+                            run_context={
+                                "cadence": (latest_run or {}).get("cadence"),
+                                "status": (latest_run or {}).get("status"),
+                                "started_at": (latest_run or {}).get("started_at"),
+                                "metrics_period": (latest_run or {}).get("metrics_period") or {},
+                                "model_name": (latest_run or {}).get("model_name"),
+                            },
+                        )
+                    history.append({"question": clean_question, "response": response})
+                    del history[:-3]
+                    st.session_state[history_key] = history
+                except Exception as error:
+                    st.error(f"Could not complete this request: {type(error).__name__}: {str(error)[:400]}")
+        for index, item in enumerate(history[-3:]):
+            response = item.get("response") or {}
+            with st.expander(f"Request: {str(item.get('question') or '')[:85]}", expanded=index == len(history[-3:]) - 1):
+                st.markdown("**Your request**")
+                st.write(item.get("question") or "")
+                st.markdown("**Strategist's answer**")
+                st.write(response.get("answer") or "No answer was returned.")
+                for finding in response.get("key_findings") or []:
+                    st.markdown(f"**{finding.get('finding') or 'Finding'}**")
+                    if finding.get("evidence"):
+                        st.write(f"Evidence: {finding['evidence']}")
+                    if finding.get("implication"):
+                        st.caption(f"Implication: {finding['implication']}")
+                actions = response.get("recommended_actions") or []
+                if actions:
+                    st.markdown("**Recommended next steps**")
+                    for action in actions:
+                        st.markdown(f"**{str(action.get('priority') or 'Unranked').title()}: {action.get('action') or 'Review opportunity'}**")
+                        if action.get("reason"):
+                            st.write(action["reason"])
+                for gap in response.get("data_gaps") or []:
+                    st.caption(f"Data limitation: {gap}")
+                followups = response.get("suggested_followups") or []
+                if followups:
+                    st.caption("Useful follow-ups: " + " · ".join(str(value) for value in followups))
+                st.caption(f"Generated with {response.get('provider', 'unknown')} · {response.get('model', 'unknown')}")
 
 def _load_activity_snapshot(store, active_section: str = "Overview") -> dict:
     """Load and cache only the read-only data required by the active section."""
@@ -388,8 +473,9 @@ def _render_live_gemini_progress(store):
         st.caption("This panel refreshes every 2 seconds while the worker is running.")
 
 
-def render_strategy_activity(store, youtube=None):
+def render_strategy_activity(store, youtube=None, secrets=None):
     """Render a separated, user-centred channel strategist workspace."""
+    secrets = secrets or {}
     if not store:
         st.info("Connect the owner workspace to load the Channel Strategist.")
         return
@@ -456,6 +542,11 @@ def render_strategy_activity(store, youtube=None):
         recent_actions = snapshot.get("recent_actions") or []
         evaluations = snapshot.get("evaluations") or []
         learning_actions = snapshot.get("learning_actions") or []
+        latest_run = runs[0] if runs else None
+        if latest_run is None:
+            latest_runs = store.list_strategy_runs(limit=1)
+            latest_run = latest_runs[0] if latest_runs else None
+        _render_custom_strategy_request(store, latest_run, secrets)
     except Exception as error:
         st.warning(f"Could not load strategist activity: {error}")
         return

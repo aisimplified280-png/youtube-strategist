@@ -432,7 +432,7 @@ def render_app():
     elif active_workspace == "Comments Inbox":
         render_comments_inbox(youtube, persistent_store, subject, secrets)
     elif active_workspace == "Channel Strategist":
-        render_strategy_activity(persistent_store, youtube=youtube)
+        render_strategy_activity(persistent_store, youtube=youtube, secrets=secrets)
     elif active_workspace == "Playlist Intelligence":
         render_playlist_intelligence(youtube, secrets, analytics=analytics)
     elif active_workspace == "Retention Intelligence":
