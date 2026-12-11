@@ -142,7 +142,7 @@ def _persist_row(store, job_id: str, owner_key: str, row_record: dict, row: dict
 
 def process_one_job(store, cipher, groq_key, gemini_key, worker_run_id=None, worker_id=None):
     worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
-    job = store.claim_next_job(worker_id, lease_seconds=600)
+    job = store.claim_next_job(worker_id, lease_seconds=900)
     if not job:
         return False
 
@@ -247,7 +247,7 @@ def process_one_job(store, cipher, groq_key, gemini_key, worker_run_id=None, wor
                 "id": f"eq.{job_id}", "owner_key": f"eq.{owner_key}",
             }, payload={
                 "processed_count": processed, "failed_count": failed,
-                "lease_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+                "lease_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }, prefer="return=minimal")
             _touch_worker_run(store, worker_run_id)
