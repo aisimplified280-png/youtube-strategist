@@ -25,7 +25,15 @@ RESULT_TABLE = "ai_model_benchmark_batch_results"
 PROVIDERS = ("gemini", "groq", "openrouter")
 CORE_TASKS = ("metadata_editor", "channel_strategy", "playlist", "retention", "comments")
 MAX_SESSIONS = 30
-MAX_OUTPUT_TOKENS = 800
+# Per-task budgets avoid truncating longer strategy and retention contracts.
+TASK_OUTPUT_TOKEN_BUDGETS = {
+    "metadata_editor": 1400,
+    "channel_strategy": 3200,
+    "playlist": 1800,
+    "retention": 3200,
+    "comments": 1200,
+}
+DEFAULT_OUTPUT_TOKEN_BUDGET = 1800
 
 
 def config_from_environment() -> dict[str, Any]:
@@ -326,7 +334,7 @@ def run_campaign_session(
         else:
             try:
                 result = run_synthetic_benchmark(
-                    config, case, provider, model_id, max_output_tokens=MAX_OUTPUT_TOKENS
+                    config, case, provider, model_id, max_output_tokens=TASK_OUTPUT_TOKEN_BUDGETS.get(item["task"], DEFAULT_OUTPUT_TOKEN_BUDGET)
                 )
                 attempt = {
                     "task": item["task"], "provider": provider, "model_id": model_id,

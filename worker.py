@@ -131,7 +131,9 @@ def _persist_row(store, job_id: str, owner_key: str, row_record: dict, row: dict
             "result_message": row.get("result_message") or "",
             "proposed_title": row.get("proposed_title") or proposed.get("title", ""),
         },
-        "errors": row.get("errors") or ([row.get("result_message")] if row.get("result_message") else []),
+        # Success/result text belongs in proposal_details.result_message, never in errors.
+        # Keep this array reserved for actual validation or publication failures.
+        "errors": [str(message)[:500] for message in (row.get("errors") or []) if str(message).strip()],
         "approval_digest": digest,
         "attempt_count": int(row_record.get("attempt_count") or 0) + 1,
         "finished_at": datetime.now(timezone.utc).isoformat(),

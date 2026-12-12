@@ -3,6 +3,7 @@ import unittest
 from core.ai_benchmark_campaign import (
     CORE_TASKS,
     MAX_SESSIONS,
+    TASK_OUTPUT_TOKEN_BUDGETS,
     PROVIDERS,
     build_benchmark_plan,
 )
@@ -82,6 +83,12 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
                 for model_id in candidates:
                     self.assertGreaterEqual(counts.get(model_id, 0), 2)
                     self.assertGreaterEqual(len(fixtures.get(model_id, set())), 2)
+
+    def test_long_form_tasks_have_token_budgets_above_the_old_truncation_limit(self):
+        self.assertGreaterEqual(TASK_OUTPUT_TOKEN_BUDGETS["channel_strategy"], 3000)
+        self.assertGreaterEqual(TASK_OUTPUT_TOKEN_BUDGETS["retention"], 3000)
+        self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["metadata_editor"], 800)
+        self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["comments"], 800)
 
     def test_campaign_is_limited_to_thirty_daily_sessions(self):
         self.assertEqual(MAX_SESSIONS, 30)
