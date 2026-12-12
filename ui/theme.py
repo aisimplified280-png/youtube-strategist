@@ -8,7 +8,7 @@ def inject_theme():
     st.markdown(
         """
         <style>
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
 
         /* Root Typography & Foundation */
         *, *::before, *::after {
@@ -19,7 +19,7 @@ def inject_theme():
             max-width: 100vw;
         }
         html, body, [class*="css"] {
-            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
         pre, code {
@@ -33,12 +33,13 @@ def inject_theme():
         }
 
         code, pre, .mono {
-            font-family: 'JetBrains Mono', monospace !important;
+            font-family: 'IBM Plex Mono', monospace !important;
         }
 
-        /* Container constraints & padding - Claude-inspired central column (850-900px) */
+        /* Productive workspaces need room for tables, charts and side-by-side review. */
         .block-container {
-            max-width: 880px !important;
+            width: min(100% - 2rem, 1440px) !important;
+            max-width: 1440px !important;
             /* Keep the app's own brand/status controls clear of Streamlit's fixed header. */
             padding-top: 4.5rem !important;
             padding-bottom: 5rem !important;
@@ -46,9 +47,25 @@ def inject_theme():
             padding-right: 1.25rem !important;
         }
 
-        /* Mobile touch responsiveness: min 44px targets */
-        button, [role="button"], input, select, textarea {
-            min-height: 44px;
+        /* Compact productive controls; preserve comfortable touch targets on phones. */
+        [data-testid="stButton"] button, [data-testid="stLinkButton"] a {
+            min-height: 40px;
+        }
+        input, select, textarea {
+            min-height: 40px;
+        }
+        :root {
+            --asl-page: #0B1220;
+            --asl-surface: #111827;
+            --asl-surface-raised: #172235;
+            --asl-border: #263247;
+            --asl-text: #F1F5F9;
+            --asl-muted: #94A3B8;
+            --asl-brand: #FF1E44;
+            --asl-success: #34D399;
+            --asl-warning: #FBBF24;
+            --asl-danger: #F87171;
+            --asl-info: #60A5FA;
         }
 
         /* Video Context Card */
@@ -402,6 +419,9 @@ def inject_theme():
             }
             [data-testid="stFileUploader"] {
                 width: 100%;
+            }
+            button, [role="button"], input, select, textarea {
+                min-height: 44px;
             }
             [data-testid="stButton"] button {
                 min-height: 2.85rem;

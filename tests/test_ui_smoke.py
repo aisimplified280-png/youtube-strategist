@@ -33,7 +33,7 @@ class UISmokeTests(unittest.TestCase):
             css = f.read()
 
         # Responsive layout constraints
-        self.assertIn("max-width: 880px", css)
+        self.assertIn("max-width: 1440px", css)
         self.assertIn("min-height: 44px", css)
         self.assertIn("overflow-x: hidden", css)
         self.assertIn("word-break: break-word", css)
