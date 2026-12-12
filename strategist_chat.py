@@ -1523,6 +1523,33 @@ def _batch_timestamp_label(raw: str) -> str:
 
 
 
+def _get_latest_batch_worker_run(store):
+    """Read heartbeat telemetry compatibly across long-lived Streamlit store instances.
+
+    Streamlit can retain an instance of the store class while modules are reloaded.
+    If that instance predates get_latest_worker_run(), query through its stable
+    _request method instead of hiding a healthy worker behind AttributeError.
+    """
+    getter = getattr(store, "get_latest_worker_run", None)
+    if callable(getter):
+        try:
+            return getter()
+        except AttributeError:
+            # Fall through to the stable REST helper for older/incompatible objects.
+            pass
+
+    request = getattr(store, "_request", None)
+    if not callable(request):
+        return None
+    rows = request("GET", "batch_worker_runs", params={
+        "select": "id,worker_id,github_run_id,trigger_event,status,jobs_claimed,started_at,heartbeat_at,finished_at,last_error",
+        "order": "started_at.desc",
+        "limit": "1",
+    })
+    return rows[0] if isinstance(rows, list) and rows else None
+
+
+
 def _render_persistent_batch_jobs(youtube, subject=None):
     """Render the batch panel and auto-poll only while a queued/running job exists."""
     store = st.session_state.get("_copilot_persistent_store")
@@ -1655,7 +1682,7 @@ def _render_persistent_batch_jobs_content(youtube, subject=None, initial_jobs=No
         st.caption(f"Showing {len(jobs)} recent and previously loaded runs")
 
         try:
-            latest_worker = store.get_latest_worker_run()
+            latest_worker = _get_latest_batch_worker_run(store)
         except Exception as error:
             latest_worker = None
             st.caption(f"Worker heartbeat is currently unavailable: {type(error).__name__}")

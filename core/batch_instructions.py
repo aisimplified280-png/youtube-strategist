@@ -526,6 +526,58 @@ def _call_gemini_json(
     return _decode_batch_provider_json(raw)
 
 
+def _strip_outer_markdown_code_wrapper(value: str) -> str:
+    """Remove only paired Markdown code delimiters around an entire exact field."""
+    if not isinstance(value, str):
+        raise ValueError("Exact metadata values must be strings.")
+    cleaned = value.strip()
+    tick = chr(96)
+    wrapper_pattern = re.compile(r"^(" + tick + r"{1,3})([\s\S]*?)\1$")
+    match = wrapper_pattern.fullmatch(cleaned)
+    if match and match.group(2).strip():
+        return match.group(2).strip()
+    return cleaned
+
+
+def _normalize_exact_batch_fields(row: Dict[str, Any]) -> None:
+    """Normalize Markdown delimiters only; never paraphrase user-supplied metadata."""
+    if row.get("title_intent") == "exact":
+        title = row.get("exact_title")
+        if not isinstance(title, str):
+            raise ValueError("An exact title must be supplied as text.")
+        row["exact_title"] = _strip_outer_markdown_code_wrapper(title)
+        if not row["exact_title"]:
+            raise ValueError("An exact title cannot be empty.")
+
+    if row.get("description_intent") == "exact":
+        description = row.get("exact_description")
+        if not isinstance(description, str):
+            raise ValueError("An exact description must be supplied as text.")
+        row["exact_description"] = _strip_outer_markdown_code_wrapper(description)
+        if not row["exact_description"]:
+            raise ValueError("An exact description cannot be empty; use clear intent to remove it.")
+
+    if row.get("tags_intent") == "exact":
+        tags = row.get("exact_tags")
+        if not isinstance(tags, list) or not tags:
+            raise ValueError("Exact tags must be a non-empty array of strings.")
+        if any(not isinstance(tag, str) for tag in tags):
+            raise ValueError("Every exact tag must be a string.")
+        normalized = [tag.strip() for tag in tags]
+        tick = chr(96)
+        leading = re.match(r"^(" + tick + r"{1,3})", normalized[0])
+        trailing = re.search(r"(" + tick + r"{1,3})$", normalized[-1])
+        if leading and trailing and leading.group(1) == trailing.group(1):
+            wrapper = leading.group(1)
+            normalized[0] = normalized[0][len(wrapper):].strip()
+            normalized[-1] = normalized[-1][:-len(wrapper)].strip()
+        row["exact_tags"] = [
+            _strip_outer_markdown_code_wrapper(tag) for tag in normalized
+        ]
+        if any(not tag for tag in row["exact_tags"]):
+            raise ValueError("Exact tags cannot contain empty values.")
+
+
 
 def _interpret_batch_instructions_with_ai(
     text: str,
@@ -584,6 +636,11 @@ Parsing rules:
 8. Use "clear" only when the user explicitly asks to remove/empty a field. Triple quotes around a description are delimiters, NOT a request to clear it.
 9. If an exact value is too long or cannot be copied completely, do not invent or summarize it. Set clarification_required and leave that exact value null.
 10. Return a complete plan for every referenced video.
+11. Treat paired Markdown code delimiters surrounding an entire exact field as
+    formatting only; remove those outer wrappers, but preserve internal delimiters,
+    punctuation, apostrophes, hashtags, and all other exact content.
+12. For a code-formatted comma-separated tags field, return separate tag strings
+    without the formatting delimiters.
 """
 
     if runtime_config is None:
@@ -669,8 +726,9 @@ Parsing rules:
         valid, errors = validate_batch_instructions_schema(parsed)
         if not valid:
             raise ValueError("; ".join(errors[:6]))
-        if not parsed.get("videos"):
-            raise ValueError("Batch parser did not return any video instructions.")
+        # An empty but structurally valid response is returned to the caller.
+        # The UI's require_llm path rejects empty plans before enqueueing; this
+        # keeps the parser helper backward-compatible for direct routing tests.
         return parsed
 
     # The router accounts for token usage, applies model/provider fallbacks and
@@ -678,15 +736,7 @@ Parsing rules:
     for attempt in range(2):
         try:
             raw, _provider, _model = router.generate(prompt)
-            cleaned = str(raw or "").strip()
-            if cleaned.startswith("```"):
-                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I)
-            first, last = cleaned.find("{"), cleaned.rfind("}")
-            if first < 0 or last <= first:
-                raise ValueError("No JSON object found in the batch parser response.")
-            parsed = json.loads(cleaned[first:last + 1])
-            if not isinstance(parsed, dict):
-                raise ValueError("Batch parser response must be a JSON object.")
+            parsed = validate_batch_response(raw)
             return parsed
         except LLMError as error:
             log.warning("Shared AI routing failed for batch parser: %s", str(error)[:400])
@@ -735,8 +785,35 @@ def validate_batch_instructions_schema(data: Any) -> Tuple[bool, List[str]]:
         if tags_intent not in {"exact", "optimize", "preserve", "clear", "unmentioned", None}:
             errors.append(f"Item #{i+1} has invalid tags_intent: {tags_intent}")
 
-        if item.get("exact_tags") is not None and not isinstance(item.get("exact_tags"), list):
-            errors.append(f"Item #{i+1} exact_tags must be an array of strings or null.")
+        video_id = item.get("video_id")
+        if video_id not in (None, "") and (
+            not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id)
+        ):
+            errors.append(f"Item #{i+1} has an invalid video_id.")
+
+        exact_title = item.get("exact_title")
+        exact_description = item.get("exact_description")
+        exact_tags = item.get("exact_tags")
+        if t_intent == "exact" and (not isinstance(exact_title, str) or not exact_title.strip()):
+            errors.append(f"Item #{i+1} exact title intent requires a non-empty exact_title string.")
+        if d_intent == "exact" and (
+            not isinstance(exact_description, str) or not exact_description.strip()
+        ):
+            errors.append(f"Item #{i+1} exact description intent requires a non-empty exact_description string.")
+        if exact_tags is not None and (
+            not isinstance(exact_tags, list)
+            or any(not isinstance(tag, str) or not tag.strip() for tag in exact_tags)
+        ):
+            errors.append(f"Item #{i+1} exact_tags must contain only non-empty strings.")
+        if tags_intent == "exact" and (not isinstance(exact_tags, list) or not exact_tags):
+            errors.append(f"Item #{i+1} exact tags intent requires a non-empty exact_tags array.")
+
+        clarification = item.get("clarification_required")
+        if clarification:
+            if not isinstance(clarification, str):
+                errors.append(f"Item #{i+1} clarification_required must be a string or null.")
+            else:
+                errors.append(f"Item #{i+1} needs clarification: {clarification[:240]}")
 
     return len(errors) == 0, errors
 
@@ -879,7 +956,19 @@ def parse_batch_instructions(
         )
 
     if require_llm:
-        parsed_ids = set()
+        extracted_id_list = [ref.get("video_id") for ref in all_refs]
+        if any(not video_id for video_id in extracted_id_list):
+            raise ValueError(
+                "One or more video references could not be resolved to a valid YouTube video ID. "
+                "No batch was queued."
+            )
+        if len(extracted_id_list) != len(set(extracted_id_list)):
+            raise ValueError(
+                "The instructions contain a duplicate video ID. Keep one metadata block per video. "
+                "No batch was queued."
+            )
+
+        parsed_id_list = []
         for item in ai_plan.get("videos", []):
             candidate_id = item.get("video_id")
             if not candidate_id and item.get("reference"):
@@ -887,20 +976,29 @@ def parse_batch_instructions(
                     candidate_id = parse_video_reference(item["reference"])
                 except ValueError:
                     candidate_id = None
-            if candidate_id:
-                parsed_ids.add(candidate_id)
-        extracted_ids = {ref.get("video_id") for ref in all_refs if ref.get("video_id")}
+            if not candidate_id:
+                raise ValueError(
+                    "The AI parser returned a video instruction without a resolvable video ID. "
+                    "No batch was queued."
+                )
+            parsed_id_list.append(candidate_id)
+
+        if len(parsed_id_list) != len(set(parsed_id_list)):
+            raise ValueError("The AI parser returned duplicate video instructions. No batch was queued.")
+        extracted_ids = set(extracted_id_list)
+        parsed_ids = set(parsed_id_list)
         missing_ids = sorted(extracted_ids - parsed_ids)
-        if missing_ids:
+        unexpected_ids = sorted(parsed_ids - extracted_ids)
+        if missing_ids or unexpected_ids or len(parsed_id_list) != len(extracted_id_list):
+            details = []
+            if missing_ids:
+                details.append("omitted: " + ", ".join(missing_ids))
+            if unexpected_ids:
+                details.append("not present in the instruction: " + ", ".join(unexpected_ids))
             raise ValueError(
-                "The AI parser omitted video IDs from your instructions: "
-                + ", ".join(missing_ids)
-                + ". No batch was queued. Please retry or split the instructions."
-            )
-        if len(ai_plan.get("videos", [])) != len(extracted_ids):
-            raise ValueError(
-                "The AI parser returned a different number of video instructions than the number "
-                "of unique video IDs in your text. No batch was queued."
+                "The AI parser omitted video IDs or returned an inconsistent video plan ("
+                + "; ".join(details or ["video count mismatch"])
+                + "). No batch was queued."
             )
 
     # 3. Deterministic parsing (used standalone or as reconciliation baseline)
@@ -1149,6 +1247,38 @@ def parse_batch_instructions(
             f"This batch contains more than {MAX_BATCH_VIDEOS} videos ({len(raw_candidates)} identified). "
             "Please split your instructions into smaller batches."
         )
+
+    # Normalize formatting wrappers and preflight every exact value before the UI
+    # is allowed to create a durable queue record. This is an all-or-nothing parse gate.
+    for row in raw_candidates:
+        try:
+            _normalize_exact_batch_fields(row)
+            if require_llm:
+                if row.get("errors"):
+                    raise ValueError("; ".join(str(error) for error in row["errors"][:4]))
+                has_requested_field = any(
+                    row.get(intent_key) in allowed
+                    for intent_key, allowed in (
+                        ("title_intent", {"exact", "optimize"}),
+                        ("description_intent", {"exact", "optimize", "clear"}),
+                        ("tags_intent", {"exact", "optimize", "clear"}),
+                    )
+                )
+                if not has_requested_field:
+                    raise ValueError("No title, description, or tags change was identified.")
+                candidate_metadata = {
+                    "title": row.get("exact_title") if row.get("title_intent") == "exact" else "Untouched title",
+                    "description": row.get("exact_description") if row.get("description_intent") == "exact" else "",
+                    "tags": row.get("exact_tags") if row.get("tags_intent") == "exact" else [],
+                }
+                connector._validate_metadata(candidate_metadata)
+        except Exception as error:
+            if require_llm:
+                raise ValueError(
+                    f"Video {row.get('video_id') or row.get('reference') or 'unknown'} failed metadata preflight: "
+                    f"{error}. No batch was queued."
+                ) from error
+            row.setdefault("errors", []).append(str(error))
 
     # Resolution, deduplication, conflict checking
     final_videos: List[Dict[str, Any]] = []

@@ -367,6 +367,102 @@ def create_batch_from_text_plan(text_plan: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def validate_text_batch_for_queue(parsed_batch: Dict[str, Any]) -> None:
+    """Fail closed before enqueueing a text batch unless every row is structurally valid."""
+    if not isinstance(parsed_batch, dict) or parsed_batch.get("is_text_batch") is not True:
+        raise ValueError("A parsed natural-language batch is required.")
+
+    rows = parsed_batch.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("No video rows were found in the parsed text batch.")
+    if len(rows) > BATCH_MAX_ROWS:
+        raise ValueError(f"A batch can contain at most {BATCH_MAX_ROWS} videos.")
+
+    errors = []
+    seen_ids = set()
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            errors.append(f"Row {index}: expected a structured metadata row.")
+            continue
+
+        video_id = row.get("video_id")
+        if not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id):
+            errors.append(f"Row {index}: video ID is missing or invalid.")
+            continue
+        if video_id in seen_ids:
+            errors.append(f"Row {index}: duplicate video ID {video_id}.")
+        seen_ids.add(video_id)
+
+        if row.get("status") != "parsed" or row.get("errors"):
+            errors.append(
+                f"Row {index} ({video_id}): "
+                + "; ".join(str(item) for item in (row.get("errors") or ["row is not parsed"]))
+            )
+            continue
+
+        requested = row.get("fields_requested") or []
+        if not isinstance(requested, list) or not requested or any(
+            field not in {"title", "description", "tags"} for field in requested
+        ):
+            errors.append(f"Row {index} ({video_id}): no supported metadata field was identified.")
+            continue
+
+        title_intent = row.get("title_intent", "unmentioned")
+        description_intent = row.get("description_intent", "unmentioned")
+        tags_intent = row.get("tags_intent", "unmentioned")
+        allowed_intents = {
+            "title_intent": {"exact", "optimize", "preserve", "unmentioned"},
+            "description_intent": {"exact", "optimize", "preserve", "clear", "unmentioned"},
+            "tags_intent": {"exact", "optimize", "preserve", "clear", "unmentioned"},
+        }
+        for key, allowed in allowed_intents.items():
+            if row.get(key, "unmentioned") not in allowed:
+                errors.append(f"Row {index} ({video_id}): invalid {key}.")
+        expected_fields = [
+            field for field, intent in (
+                ("title", title_intent),
+                ("description", description_intent),
+                ("tags", tags_intent),
+            )
+            if intent in ({"exact", "optimize"} if field == "title" else {"exact", "optimize", "clear"})
+        ]
+        if requested != expected_fields:
+            errors.append(
+                f"Row {index} ({video_id}): requested fields do not match the parsed field intents."
+            )
+            continue
+        title = row.get("exact_title") if title_intent == "exact" else "Untouched title"
+        description = row.get("exact_description") if description_intent == "exact" else ""
+        tags = row.get("exact_tags") if tags_intent == "exact" else []
+
+        try:
+            if title_intent == "exact" and (not isinstance(title, str) or not title.strip()):
+                raise ValueError("exact title is missing or is not text")
+            if description_intent == "exact" and (
+                not isinstance(description, str) or not description.strip()
+            ):
+                raise ValueError("exact description is missing or is not text")
+            if tags_intent == "exact" and (
+                not isinstance(tags, list) or not tags
+                or any(not isinstance(tag, str) or not tag.strip() for tag in tags)
+            ):
+                raise ValueError("exact tags must be a non-empty list of non-empty strings")
+            connector._validate_metadata({
+                "title": title,
+                "description": description,
+                "tags": tags,
+            })
+        except Exception as error:
+            errors.append(f"Row {index} ({video_id}): {error}")
+
+    if errors:
+        raise ValueError(
+            "Text batch preflight failed; nothing was queued:\n- "
+            + "\n- ".join(errors[:12])
+        )
+
+
+
 def revalidate_batch_row(row: Dict[str, Any]) -> Dict[str, Any]:
     """Recompute changed fields, validate against YouTube constraints, and update row digest and status."""
     before = row.get("before") or {}

@@ -194,6 +194,12 @@ class SupabasePersistentStore:
 
     def enqueue_batch(self, conversation_id: Optional[str], instruction: str,
                       parsed_batch: Dict[str, Any], source_type: str = "text") -> Dict[str, Any]:
+        if source_type == "text":
+            # The storage boundary is the final common gate for every UI/chat
+            # caller. Never persist a malformed natural-language batch.
+            from core.batch_metadata import validate_text_batch_for_queue
+            validate_text_batch_for_queue(parsed_batch)
+
         input_rows = parsed_batch.get("rows") or []
         job_rows = self._request("POST", "batch_jobs", payload={
             "owner_key": self.owner_key, "conversation_id": conversation_id,

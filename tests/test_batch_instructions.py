@@ -2133,5 +2133,146 @@ class RequiredLLMBatchParsingTests(unittest.TestCase):
                 batch_instructions.parse_batch_instructions(instruction, require_llm=True)
 
 
+class BatchTextPreflightRegressionTests(unittest.TestCase):
+    VIDEO_IDS_12 = [
+        "Fbpc_PWKjIE", "GWZ_zO9p3Ss", "170byuOFFw8", "jpeqvM2SkOA",
+        "ATsZs2iVBU8", "3aYW6sA6rug", "FZNOqQhZkQI", "Cdl6lVnDkyo",
+        "b0fJDPP8mFc", "VanXBMnaWbQ", "AML8t4qndy0", "69pyVyf8WkQ",
+    ]
+
+    def test_twelve_markdown_formatted_items_are_normalized_and_preflighted_before_queue(self):
+        tick = chr(96)
+        instruction_lines = [
+            "Apply the exact title, description, and tags for each video below.",
+            "Remove Markdown formatting delimiters but do not rewrite the supplied metadata.",
+        ]
+        ai_videos = []
+        for index, video_id in enumerate(self.VIDEO_IDS_12, start=1):
+            title = f"New AI tutorial title {index} #Shorts"
+            description = f"Practical AI tutorial description {index}. #AI #Shorts"
+            instruction_lines.extend([
+                f"{index}. VIDEO ID: {video_id}",
+                f"Title: {tick}{title}{tick}",
+                f"Description: {tick}{description}{tick}",
+                f"Tags: {tick}ai workflows, notebooklm, claude code, shorts{tick}",
+            ])
+            ai_videos.append({
+                "reference": video_id,
+                "video_id": video_id,
+                "title_intent": "exact",
+                "exact_title": f"{tick}{title}{tick}",
+                "description_intent": "exact",
+                "exact_description": f"{tick}{description}{tick}",
+                "tags_intent": "exact",
+                "exact_tags": [f"{tick}ai workflows", "notebooklm", "claude code", f"shorts{tick}"],
+                "video_specific_instructions": "",
+                "clarification_required": None,
+            })
+
+        instruction = "\n".join(instruction_lines)
+        ai_plan = {"shared_instructions": "", "videos": ai_videos}
+        profile = {"model_order": ["gemini-3.1-flash-lite"]}
+
+        with patch.object(
+            batch_instructions, "resolve_ai_profile", return_value=profile
+        ), patch.object(
+            batch_instructions, "_interpret_batch_instructions_with_ai", return_value=ai_plan
+        ):
+            parsed_plan = batch_instructions.parse_batch_instructions(
+                instruction, require_llm=True
+            )
+
+        self.assertEqual(parsed_plan["total_identified"], 12)
+        for row in parsed_plan["videos"]:
+            self.assertNotIn(tick, row["exact_title"])
+            self.assertNotIn(tick, row["exact_description"])
+            self.assertEqual(
+                row["exact_tags"],
+                ["ai workflows", "notebooklm", "claude code", "shorts"],
+            )
+            self.assertEqual(row["fields_requested"], ["title", "description", "tags"])
+
+        canonical = batch_metadata.create_batch_from_text_plan(parsed_plan)
+        batch_metadata.validate_text_batch_for_queue(canonical)
+        self.assertEqual(len(canonical["rows"]), 12)
+
+    def test_markdown_normalizer_preserves_backticks_inside_exact_content(self):
+        tick = chr(96)
+        row = {
+            "title_intent": "exact",
+            "exact_title": f"{tick}Use {tick}print(){tick} in this AI workflow{tick}",
+            "description_intent": "exact",
+            "exact_description": f"{tick}A code example uses {tick}client.responses.create(){tick} safely.{tick}",
+            "tags_intent": "exact",
+            "exact_tags": [f"{tick}ai tools", "python", f"shorts{tick}"],
+        }
+        batch_instructions._normalize_exact_batch_fields(row)
+        self.assertEqual(row["exact_title"], "Use " + tick + "print()" + tick + " in this AI workflow")
+        self.assertEqual(row["exact_description"], "A code example uses " + tick + "client.responses.create()" + tick + " safely.")
+        self.assertEqual(row["exact_tags"], ["ai tools", "python", "shorts"])
+
+    def test_invalid_exact_fields_are_rejected_before_any_batch_is_enqueued(self):
+        tick = chr(96)
+        plan = {
+            "raw_text": "test invalid batch",
+            "videos": [{
+                "reference": VIDEO_ID_1,
+                "video_id": VIDEO_ID_1,
+                "title_intent": "exact",
+                "exact_title": "Valid title #Shorts",
+                "description_intent": "exact",
+                "exact_description": "This trailing delimiter is not valid #Shorts" + tick,
+                "tags_intent": "exact",
+                "exact_tags": ["ai tools", "shorts"],
+                "fields_requested": ["title", "description", "tags"],
+                "errors": [],
+            }],
+        }
+        parsed = batch_metadata.create_batch_from_text_plan(plan)
+        store = Mock()
+
+        import ui.batch_metadata as batch_workspace
+        with self.assertRaisesRegex(ValueError, "Text batch preflight failed"):
+            batch_workspace._queue_batch(store, parsed, "test invalid batch", "text")
+        store.enqueue_batch.assert_not_called()
+
+    def test_llm_schema_rejects_missing_exact_values_and_malformed_tags(self):
+        item = {
+            "reference": VIDEO_ID_1,
+            "video_id": VIDEO_ID_1,
+            "title_intent": "exact",
+            "exact_title": None,
+            "description_intent": "exact",
+            "exact_description": "A description",
+            "tags_intent": "exact",
+            "exact_tags": ["valid tag", 7],
+        }
+        valid, errors = batch_instructions.validate_batch_instructions_schema({"videos": [item]})
+        self.assertFalse(valid)
+        self.assertTrue(any("exact_title" in error for error in errors))
+        self.assertTrue(any("exact_tags" in error for error in errors))
+
+    def test_worker_heartbeat_reader_falls_back_for_legacy_cached_store(self):
+        heartbeat = {
+            "id": 6,
+            "status": "completed",
+            "heartbeat_at": "2026-12-12T03:26:55Z",
+        }
+
+        class LegacyStore:
+            def get_latest_worker_run(self):
+                raise AttributeError("cached store has no compatible heartbeat reader")
+
+            def _request(self, method, path, *, params=None):
+                self.call = (method, path, params)
+                return [heartbeat]
+
+        store = LegacyStore()
+        result = strategist_chat._get_latest_batch_worker_run(store)
+        self.assertEqual(result, heartbeat)
+        self.assertEqual(store.call[0:2], ("GET", "batch_worker_runs"))
+        self.assertIn("heartbeat_at", store.call[2]["select"])
+
+
 if __name__ == "__main__":
     unittest.main()
