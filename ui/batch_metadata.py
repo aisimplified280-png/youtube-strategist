@@ -13,6 +13,10 @@ from strategist_chat import _render_persistent_batch_jobs
 
 def _queue_batch(store, parsed_batch: dict, instruction: str, source_type: str) -> dict:
     rows = parsed_batch.get("rows") or []
+    if source_type == "text":
+        # Defense in depth: even if a caller bypasses the parser UI, malformed
+        # natural-language plans must never become durable worker jobs.
+        batch_metadata.validate_text_batch_for_queue(parsed_batch)
     if not rows:
         raise ValueError("No valid video rows were found in this batch.")
     if len(rows) > batch_metadata.BATCH_MAX_ROWS:
