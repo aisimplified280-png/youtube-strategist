@@ -420,6 +420,9 @@ def inject_theme():
             [data-testid="stFileUploader"] {
                 width: 100%;
             }
+            button, [role="button"], input, select, textarea {
+                min-height: 44px;
+            }
             [data-testid="stButton"] button {
                 min-height: 2.85rem;
                 width: 100%;

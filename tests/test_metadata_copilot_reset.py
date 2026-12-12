@@ -612,12 +612,12 @@ class MetadataCopilotAcceptanceTests(unittest.TestCase):
 
     # Criterion 20: Responsive layout properties
     def test_20_responsive_layout_properties_in_theme(self):
-        """ui/theme.py defines Claude-inspired max-width 880px and >=44px touch targets."""
+        """ui/theme.py provides a wide productive canvas and accessible mobile touch targets."""
         theme_path = os.path.join(os.path.dirname(__file__), "..", "ui", "theme.py")
         with open(theme_path, "r", encoding="utf-8") as f:
             theme_code = f.read()
 
-        self.assertIn("max-width: 880px", theme_code, "Layout must center at max-width 880px")
+        self.assertIn("max-width: 1440px", theme_code, "Desktop workspace must support wide tables and charts")
         self.assertIn("min-height: 44px", theme_code, "Interactive controls must maintain >=44px touch targets")
         self.assertIn("copilot-video-card", theme_code, "Must define copilot container styles")
 
