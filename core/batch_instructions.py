@@ -749,6 +749,8 @@ def parse_batch_instructions(
     gemini_key: Optional[str] = None,
     gemini_model: Optional[str] = None,
     secrets: Optional[Dict[str, Any]] = None,
+    *,
+    require_llm: bool = False,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """Parse natural-language batch instructions into a structured batch plan.
@@ -854,9 +856,52 @@ def parse_batch_instructions(
             runtime_config=route_config,
         )
         if candidate_plan:
-            is_valid, _ = validate_batch_instructions_schema(candidate_plan)
+            is_valid, schema_errors = validate_batch_instructions_schema(candidate_plan)
             if is_valid and candidate_plan.get("videos"):
                 ai_plan = candidate_plan
+            elif require_llm:
+                raise ValueError(
+                    "The AI batch parser returned an incomplete or invalid plan: "
+                    + "; ".join(schema_errors[:6])
+                )
+
+    if require_llm and not has_eligible_ranked_model:
+        raise ValueError(
+            "AI parsing is required for text batches, but no eligible batch-parser model is configured. "
+            "Check the AI provider connection, API key, model eligibility, and batch-parser routing settings. "
+            "No batch was queued."
+        )
+    if require_llm and ai_plan is None:
+        raise ValueError(
+            "The AI batch parser could not produce a valid structured plan. "
+            "No deterministic fallback was used and no batch was queued. "
+            "Check model quota/connectivity and retry after the parser is available."
+        )
+
+    if require_llm:
+        parsed_ids = set()
+        for item in ai_plan.get("videos", []):
+            candidate_id = item.get("video_id")
+            if not candidate_id and item.get("reference"):
+                try:
+                    candidate_id = parse_video_reference(item["reference"])
+                except ValueError:
+                    candidate_id = None
+            if candidate_id:
+                parsed_ids.add(candidate_id)
+        extracted_ids = {ref.get("video_id") for ref in all_refs if ref.get("video_id")}
+        missing_ids = sorted(extracted_ids - parsed_ids)
+        if missing_ids:
+            raise ValueError(
+                "The AI parser omitted video IDs from your instructions: "
+                + ", ".join(missing_ids)
+                + ". No batch was queued. Please retry or split the instructions."
+            )
+        if len(ai_plan.get("videos", [])) != len(extracted_ids):
+            raise ValueError(
+                "The AI parser returned a different number of video instructions than the number "
+                "of unique video IDs in your text. No batch was queued."
+            )
 
     # 3. Deterministic parsing (used standalone or as reconciliation baseline)
     # Extract shared instructions: text before first reference or after all references
