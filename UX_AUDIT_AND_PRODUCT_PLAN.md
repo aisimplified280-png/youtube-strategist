@@ -128,3 +128,56 @@ The primary navigation is a row of three normal Streamlit buttons with additiona
 - [ ] Studio CSV/TSV/TXT and `.xlsx` exports can be analysed. One prioritized action is shown at a time; Do it drafts, Skip advances, and YouTube only changes after exact-proposal approval.
 - [ ] Retention-only reports can be attached to an exact video ID, URL, or title; the curve is not treated as a causal explanation.
 - [ ] Mobile navigation buttons remain below the host header and do not render underneath it.
+
+
+---
+
+## December 2026 workspace UX baseline
+
+The current product has eight workspaces: Overview, Metadata Editor, Batch Metadata,
+Comments Inbox, Channel Strategist, Playlist Intelligence, Retention Intelligence,
+and Settings & Connections. The older three-workspace proposal above is historical and
+must not be treated as the current navigation specification.
+
+### Shared design system
+- Use IBM Plex Sans for productive UI text and IBM Plex Mono for IDs, model names,
+  hashes, token counts and diffs. Keep one font family across all workspaces.
+- Use semantic tokens for page/surface/elevated surface/border/primary text/muted text,
+  brand, success, warning, danger and information. Red is reserved for brand and
+  primary actions; status must always include a label or icon, not color alone.
+- Keep content fluid up to a 1,440px desktop canvas for tables and charts. On mobile,
+  use full-width content, stacked columns and 44px minimum touch targets.
+- Use neutral surfaces, restrained borders and consistent 4/8px spacing. Avoid
+  decorative gradients and status-colored cards that compete with evidence.
+
+### Workspace composition
+- **Overview:** four to six decision-useful KPIs, a concise needs-attention queue,
+  worker/connection health and recent activity. Every metric includes its date range
+  and freshness state.
+- **Metadata Editor:** compact video identity/evidence header; current and proposed
+  metadata side-by-side on wide screens; stacked comparison on phones; advanced
+  fields collapsed until requested; persistent review and verification status.
+- **Batch Metadata:** visible Input → Parse & preflight → Publish & verify progression;
+  compact per-video status table with a focused row detail panel. Distinguish queued,
+  running, verified, failed and verification unavailable; never put success messages
+  in error lists.
+- **Comments Inbox:** two-pane thread list and selected conversation on desktop;
+  single-pane drill-in on mobile. Keep manual approval explicit and separate from
+  published/verification state.
+- **Channel Strategist:** separate overview, ask, review queue, run/action history and
+  learning sections. Put evidence freshness and missing-data coverage beside each
+  recommendation, not behind a diagnostics expander.
+- **Playlist Intelligence:** playlist inventory first, selected playlist contents next,
+  and AI assignment proposals in a distinct review area.
+- **Retention Intelligence:** video/window controls, full-width retention chart,
+  timestamped drop-off table and a separate AI interpretation panel.
+- **Settings & Connections:** group Connections, AI routing/budgets, Benchmarks,
+  Automation policy and Diagnostics into clear tabs/sections rather than one long form.
+
+### Acceptance checks
+- Test desktop at 1280px and 1440px and mobile at 360px and 390px.
+- Verify no horizontal page overflow, clipped tables, overlapping controls or
+  navigation under the Streamlit header.
+- Check normal text contrast at 4.5:1 and large text at 3:1.
+- Every loading, empty, stale, failed, verified and unavailable state must be
+  distinguishable without relying on color alone.
