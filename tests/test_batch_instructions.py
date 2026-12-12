@@ -2102,5 +2102,36 @@ class GeminiBatchInstructionFallbackTests(unittest.TestCase):
         self.assertEqual(call_gemini.call_count, 1)
 
 
+
+
+class RequiredLLMBatchParsingTests(unittest.TestCase):
+    def test_text_batch_fails_closed_when_no_ranked_llm_model_is_eligible(self):
+        instruction = "1. Fbpc_PWKjIE\n2. GWZ_zO9p3Ss\nSet exact titles, descriptions and tags."
+        with patch.object(batch_instructions, "resolve_ai_profile", return_value={"model_order": []}):
+            with self.assertRaisesRegex(ValueError, "AI parsing is required"):
+                batch_instructions.parse_batch_instructions(instruction, require_llm=True)
+
+    def test_text_batch_rejects_llm_plan_that_omits_a_video_reference(self):
+        instruction = "1. Fbpc_PWKjIE\n2. GWZ_zO9p3Ss\nSet exact titles, descriptions and tags."
+        partial_plan = {
+            "videos": [{
+                "reference": "Fbpc_PWKjIE",
+                "video_id": "Fbpc_PWKjIE",
+                "title_intent": "exact",
+                "exact_title": "Exact title",
+                "description_intent": "exact",
+                "exact_description": "Exact description",
+                "tags_intent": "exact",
+                "exact_tags": ["tag"],
+            }]
+        }
+        profile = {"model_order": ["gemini-3.1-flash-lite"]}
+        with patch.object(batch_instructions, "resolve_ai_profile", return_value=profile), patch.object(
+            batch_instructions, "_interpret_batch_instructions_with_ai", return_value=partial_plan
+        ):
+            with self.assertRaisesRegex(ValueError, "omitted video IDs"):
+                batch_instructions.parse_batch_instructions(instruction, require_llm=True)
+
+
 if __name__ == "__main__":
     unittest.main()
