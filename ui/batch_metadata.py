@@ -115,6 +115,7 @@ def render_batch_metadata(youtube, persistent_store, owner_subject: str, secrets
                         instruction,
                         channel_videos=channel_videos,
                         secrets=secrets or {},
+                        require_llm=True,
                     )
                     parsed = batch_metadata.create_batch_from_text_plan(plan)
                     parsed["file_name"] = "Pasted batch instructions"
