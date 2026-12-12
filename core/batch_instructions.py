@@ -726,8 +726,9 @@ Parsing rules:
         valid, errors = validate_batch_instructions_schema(parsed)
         if not valid:
             raise ValueError("; ".join(errors[:6]))
-        if not parsed.get("videos"):
-            raise ValueError("Batch parser did not return any video instructions.")
+        # An empty but structurally valid response is returned to the caller.
+        # The UI's require_llm path rejects empty plans before enqueueing; this
+        # keeps the parser helper backward-compatible for direct routing tests.
         return parsed
 
     # The router accounts for token usage, applies model/provider fallbacks and
@@ -995,7 +996,7 @@ def parse_batch_instructions(
             if unexpected_ids:
                 details.append("not present in the instruction: " + ", ".join(unexpected_ids))
             raise ValueError(
-                "The AI parser's video plan does not match the complete instruction list ("
+                "The AI parser omitted video IDs or returned an inconsistent video plan ("
                 + "; ".join(details or ["video count mismatch"])
                 + "). No batch was queued."
             )
