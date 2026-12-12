@@ -410,6 +410,27 @@ def validate_text_batch_for_queue(parsed_batch: Dict[str, Any]) -> None:
         title_intent = row.get("title_intent", "unmentioned")
         description_intent = row.get("description_intent", "unmentioned")
         tags_intent = row.get("tags_intent", "unmentioned")
+        allowed_intents = {
+            "title_intent": {"exact", "optimize", "preserve", "unmentioned"},
+            "description_intent": {"exact", "optimize", "preserve", "clear", "unmentioned"},
+            "tags_intent": {"exact", "optimize", "preserve", "clear", "unmentioned"},
+        }
+        for key, allowed in allowed_intents.items():
+            if row.get(key, "unmentioned") not in allowed:
+                errors.append(f"Row {index} ({video_id}): invalid {key}.")
+        expected_fields = [
+            field for field, intent in (
+                ("title", title_intent),
+                ("description", description_intent),
+                ("tags", tags_intent),
+            )
+            if intent in ({"exact", "optimize"} if field == "title" else {"exact", "optimize", "clear"})
+        ]
+        if requested != expected_fields:
+            errors.append(
+                f"Row {index} ({video_id}): requested fields do not match the parsed field intents."
+            )
+            continue
         title = row.get("exact_title") if title_intent == "exact" else "Untouched title"
         description = row.get("exact_description") if description_intent == "exact" else ""
         tags = row.get("exact_tags") if tags_intent == "exact" else []
