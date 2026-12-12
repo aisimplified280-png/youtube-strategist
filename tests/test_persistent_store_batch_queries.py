@@ -391,7 +391,7 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
                 "conversation-1",
                 "Improve titles",
                 {"rows": [row]},
-                source_type="text",
+                source_type="spreadsheet",
             )
 
         self.assertEqual(result["id"], "job-123")
@@ -416,12 +416,25 @@ class PersistentStoreBatchQueryTests(unittest.TestCase):
                 None,
                 "Improve descriptions",
                 {"rows": [{"row_number": 1, "video_id": "abcdefghijk", "status": "parsed"}]},
-                source_type="text",
+                source_type="spreadsheet",
             )
 
         self.assertEqual(result["id"], "job-456")
         self.assertEqual(result["worker_dispatch"]["status"], "watchdog_fallback")
         self.assertEqual(request.call_count, 3)
+
+
+    def test_enqueue_batch_rejects_invalid_text_batch_before_any_supabase_request(self):
+        invalid_text_batch = {"is_text_batch": True, "rows": []}
+        with patch.object(self.store, "_request") as request:
+            with self.assertRaisesRegex(ValueError, "No video rows"):
+                self.store.enqueue_batch(
+                    None,
+                    "Malformed natural-language batch",
+                    invalid_text_batch,
+                    source_type="text",
+                )
+        request.assert_not_called()
 
     def test_request_batch_worker_uses_idempotent_supabase_rpc(self):
         with patch.object(
