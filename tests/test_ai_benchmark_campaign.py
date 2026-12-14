@@ -34,7 +34,10 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         ]
         for task in CORE_TASKS:
             for provider in PROVIDERS:
-                expected = set(get_all_free_benchmark_models(provider))
+                expected = {
+                    model_id for model_id in get_all_free_benchmark_models(provider)
+                    if task in (get_model_record(provider, model_id) or {}).get("tasks", [])
+                }
                 observed = {
                     item["model_id"]
                     for plan in plans
@@ -44,12 +47,22 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
                 self.assertTrue(expected, f"No free model candidates for {provider}/{task}")
                 self.assertEqual(observed, expected, f"Rotation missed a free model for {provider}/{task}")
 
-    def test_non_json_mode_models_are_included_for_prompt_only_json_contract_testing(self):
-        candidates = get_all_free_benchmark_models("openrouter")
+    def test_task_ineligible_text_only_models_are_not_sent_to_core_task_benchmarks(self):
         text_only_candidate = "nvidia/nemotron-3.5-lightning:free"
-        self.assertIn(text_only_candidate, candidates)
         record = get_model_record("openrouter", text_only_candidate)
         self.assertFalse(record["supports_json"])
+        for task in CORE_TASKS:
+            self.assertNotIn(task, record["tasks"])
+        for session_number in range(1, MAX_SESSIONS + 1):
+            plan = build_benchmark_plan(self.dataset, session_number)
+            self.assertNotIn(
+                text_only_candidate,
+                {item["model_id"] for item in plan if item["provider"] == "openrouter"},
+            )
+
+    def test_model_marked_unavailable_is_excluded_from_benchmark_rotation(self):
+        unavailable = "baidu/ernie-5.5-flash-preview:free"
+        self.assertNotIn(unavailable, get_all_free_benchmark_models("openrouter"))
 
     def test_model_rotation_changes_candidates_instead_of_reusing_a_fixed_first_choice(self):
         first = build_benchmark_plan(self.dataset, 1)
@@ -57,7 +70,10 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         for task in CORE_TASKS:
             for provider in PROVIDERS:
                 first_row = next(item for item in first if item["task"] == task and item["provider"] == provider)
-                candidates = get_all_free_benchmark_models(provider)
+                candidates = [
+                    model_id for model_id in get_all_free_benchmark_models(provider)
+                    if task in (get_model_record(provider, model_id) or {}).get("tasks", [])
+                ]
                 self.assertEqual(first_row["candidate_count"], len(candidates))
                 if len(candidates) > 1:
                     second_row = next(item for item in second if item["task"] == task and item["provider"] == provider)
@@ -70,7 +86,10 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         ]
         for task in CORE_TASKS:
             for provider in PROVIDERS:
-                candidates = get_all_free_benchmark_models(provider)
+                candidates = [
+                    model_id for model_id in get_all_free_benchmark_models(provider)
+                    if task in (get_model_record(provider, model_id) or {}).get("tasks", [])
+                ]
                 observed = [
                     item for plan in plans for item in plan
                     if item["task"] == task and item["provider"] == provider

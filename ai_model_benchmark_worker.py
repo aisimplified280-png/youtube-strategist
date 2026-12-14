@@ -57,10 +57,13 @@ def main() -> int:
         )
 
     if outcome.get("status") != "completed":
-        log.warning(
-            "The benchmark session was recorded as %s; later sessions will continue.",
+        log.error(
+            "Benchmark session %s was recorded as %s; treating this workflow run as failed so partial "
+            "or schema-invalid sessions cannot appear green. Later scheduled sessions will continue.",
+            outcome.get("session_number"),
             outcome.get("status"),
         )
+        return 1
     return 0
 
 

@@ -153,7 +153,7 @@ class LiveSyntheticBenchmarkTests(unittest.TestCase):
              patch("core.llm.call_openrouter_api", return_value=completion) as openrouter, \
              patch("core.llm.call_gemini_api") as gemini:
             result = run_synthetic_benchmark(
-                config, self.case, "openrouter", "baidu/ernie-5.5-flash-preview:free"
+                config, self.case, "openrouter", "google/gemma-4-31b-it:free"
             )
         openrouter.assert_called_once()
         gemini.assert_not_called()

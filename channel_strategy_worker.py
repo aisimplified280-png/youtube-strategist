@@ -33,7 +33,7 @@ from core.llm import resolve_ai_profile
 from core.persistent_store import SupabasePersistentStore
 from core.derived_metrics_policy import (
     derived_metrics_allowed as is_derived_metrics_allowed,
-    metadata_only_strategy_snapshot,
+    raw_metrics_only_strategy_snapshot,
 )
 from core.strategy_learning import (
     format_learning_feedback_for_prompt,
@@ -1305,7 +1305,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
         prompt_snapshot = (
             snapshot
             if derived_metrics_allowed
-            else metadata_only_strategy_snapshot(snapshot)
+            else raw_metrics_only_strategy_snapshot(snapshot)
         )
         try:
             strategy_report, model_used = generate_strategy_report(
@@ -1336,13 +1336,14 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             }
 
         if not derived_metrics_allowed:
-            # The model receives metadata/RAG only. Never persist performance-derived
-            # patterns, scores, priorities, or audience interpretations while disabled.
+            # Keep the policy boundary: raw API values may inform descriptive context,
+            # but custom scores, peer comparisons, and empirical learning stay disabled.
             strategy_report["patterns"] = []
             strategy_report["growth_actions"] = []
             strategy_report["executive_summary"] = (
-                "Performance-based analysis is disabled pending YouTube approval. "
-                "This run used current video metadata and related channel content only."
+                "Custom performance scores, peer comparisons, and empirical metric learning remain "
+                "disabled pending YouTube approval. This run included raw YouTube Analytics/Reporting "
+                "values and current video metadata; no custom ratios or scores were calculated."
             )
             strategy_report["audience_discovery_interpretation"] = ""
             strategy_report["audience_discovery_evidence_status"] = "not_claimed"
@@ -1362,7 +1363,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             prompt_snapshot, candidate_report, limit=candidate_limit,
         )
         if not derived_metrics_allowed:
-            # No metadata-only proposal may bypass the owner's review queue.
+            # No proposal may bypass the owner's review queue while custom-metrics approval is off.
             for item in candidate_report.get("metadata_candidates") or []:
                 if isinstance(item, dict):
                     item["decision"] = "review"
@@ -1499,7 +1500,15 @@ def main():
     cipher = _cipher(os.environ["YOUTUBE_STRATEGIST_STATE_SECRET"])
     result = run_strategy_agent(store, cipher, trigger_source=args.trigger_source, cadence=args.cadence, target_video_id=args.video_id)
     print(json.dumps(result, ensure_ascii=False))
+    # A completed no-op/deduplicated run is healthy; partial or failed analysis
+    # must fail the workflow so a green Actions badge reflects a real completion.
+    if result.get("status") in {"partial", "failed"}:
+        return 1
+    if result.get("status") not in {"completed", "already_completed", "already_started"}:
+        log.error("Unexpected Channel Strategist terminal status: %r", result.get("status"))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -11,8 +11,16 @@ class ThirtyDayBenchmarkTests(unittest.TestCase):
             {"id": f"{task}-{index}", "task": task}
             for task in CORE_TASKS for index in range(5)
         ]}
-        with patch("core.ai_benchmark_campaign.get_all_free_benchmark_models",
-                   side_effect=lambda provider: [f"{provider}-free-a", f"{provider}-free-b"]):
+        with (
+            patch(
+                "core.ai_benchmark_campaign.get_all_free_benchmark_models",
+                side_effect=lambda provider: [f"{provider}-free-a", f"{provider}-free-b"],
+            ),
+            patch(
+                "core.ai_benchmark_campaign.get_model_record",
+                side_effect=lambda provider, model: {"tier": "free", "tasks": list(CORE_TASKS)},
+            ),
+        ):
             first = build_benchmark_plan(dataset, 1)
             second = build_benchmark_plan(dataset, 2)
         self.assertEqual(len(first), 15)

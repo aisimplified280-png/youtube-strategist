@@ -9,7 +9,7 @@ from core.llm import (
 )
 
 
-FREE_MODEL = "baidu/ernie-5.5-flash-preview:free"
+FREE_MODEL = "google/gemma-4-31b-it:free"
 
 
 class OpenRouterFreeOnlyTests(unittest.TestCase):
@@ -94,7 +94,18 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
         budget.enabled = True
         budget.reserve.return_value = {"provider": "openrouter", "reserved_tokens": 100}
         router = LLMRouter({
-            "ai": {"provider": "gemini", "allow_model_fallbacks": False},
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": False,
+                "tasks": {
+                    "metadata_editor": {
+                        "model_order": [
+                            f"openrouter:{FREE_MODEL}",
+                            "gemini:gemini-3.8-flash",
+                        ],
+                    },
+                },
+            },
             "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
             "openrouter": {
                 "api_key": "openrouter-key",

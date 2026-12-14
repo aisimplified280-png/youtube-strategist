@@ -72,7 +72,7 @@ class FreeModelRegistryTests(unittest.TestCase):
             [
                 ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
                 ("groq", "openai/gpt-oss-120b"),
-                ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+                ("gemini", "gemini-3.8-flash"),
             ],
         )
 
