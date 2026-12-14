@@ -1363,7 +1363,7 @@ def run_strategy_agent(store, cipher, *, trigger_source: str = "schedule", caden
             prompt_snapshot, candidate_report, limit=candidate_limit,
         )
         if not derived_metrics_allowed:
-            # No metadata-only proposal may bypass the owner's review queue.
+            # No proposal may bypass the owner's review queue while custom-metrics approval is off.
             for item in candidate_report.get("metadata_candidates") or []:
                 if isinstance(item, dict):
                     item["decision"] = "review"
