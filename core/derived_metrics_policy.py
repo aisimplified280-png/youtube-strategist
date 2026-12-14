@@ -20,62 +20,47 @@ def derived_metrics_allowed(value: Any = None) -> bool:
     return str(value or "").strip().casefold() in _TRUE_VALUES
 
 
-_METADATA_ONLY_VIDEO_FIELDS = {
-    "video_id",
-    "title",
-    "url",
-    "published_at",
-    "duration_seconds",
-    "creator_content_type",
-    "format_group",
-    "current_metadata",
-    "trusted_creator_content_type",
+_RAW_VIDEO_FIELDS = {
+    "video_id", "title", "url", "published_at", "duration_seconds",
+    "creator_content_type", "format_group", "current_metadata",
+    # Values returned directly by YouTube Analytics/Reporting APIs.
+    "views", "lifetime_views", "watch_time_minutes", "average_view_duration_seconds",
+    "average_view_percentage", "likes", "comments", "shares", "subscribers_gained",
+    "subscribers_lost", "impressions", "ctr_percent", "ctr_source", "ctr_period", "ctr_status",
 }
 
 
-def metadata_only_strategy_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Remove Analytics/Reporting evidence before AI prompting when approval is off."""
-    safe = dict(snapshot or {})
-    metadata_rows = []
-    for row in safe.get("video_rows") or []:
+def _raw_video_rows(rows: Any) -> list[dict[str, Any]]:
+    safe_rows = []
+    for row in rows or []:
         if not isinstance(row, dict):
             continue
-        metadata_rows.append({
-            key: row.get(key)
-            for key in _METADATA_ONLY_VIDEO_FIELDS
-            if key in row
-        })
+        safe_rows.append({key: row.get(key) for key in _RAW_VIDEO_FIELDS if key in row})
+    return safe_rows
 
-    catalogue = safe.get("catalogue")
-    if isinstance(catalogue, dict):
-        safe["catalogue"] = {
-            key: catalogue.get(key)
-            for key in ("uploads_found", "catalogue_limit")
-            if key in catalogue
-        }
 
+def raw_metrics_only_strategy_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Keep raw API values for descriptive analysis; remove unapproved derived metrics."""
+    safe = dict(snapshot or {})
+    safe["catalogue"] = {
+        key: value for key, value in (safe.get("catalogue") or {}).items()
+        if key in {"uploads_found", "videos_with_analytics", "catalogue_limit"}
+    }
     safe.update({
         "derived_metrics_allowed": False,
         "derived_metrics_status": "disabled_pending_approval",
-        "channel_metrics": {},
-        "previous_channel_metrics": {},
         "period_deltas_percent": {},
         "benchmarks": {},
         "opportunities": [],
-        "top_videos_by_views": [],
         "top_videos_by_subscriber_conversion": [],
-        "daily_trend": [],
-        "traffic_sources": [],
         "growth_evidence": {},
         "growth_evidence_coverage": {},
-        "channel_metrics_status": "disabled_pending_approval",
-        "previous_metrics_status": "disabled_pending_approval",
-        "traffic_sources_status": "disabled_pending_approval",
-        "video_analytics_statuses": [],
         "learning_context": [],
-        "video_rows": metadata_rows,
-        # Keep the current metadata catalogue eligible for metadata-only review.
-        "unscored_short_duration_uploads": metadata_rows,
+        "video_rows": _raw_video_rows(safe.get("video_rows")),
+        "unscored_short_duration_uploads": _raw_video_rows(
+            safe.get("unscored_short_duration_uploads") or safe.get("video_rows")
+        ),
+        "top_videos_by_views": _raw_video_rows(safe.get("top_videos_by_views")),
     })
     intelligence = safe.get("channel_intelligence")
     if isinstance(intelligence, dict):
@@ -85,6 +70,10 @@ def metadata_only_strategy_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
             "scheduled_upload_count": intelligence.get("scheduled_upload_count", 0),
         }
     return safe
+
+
+# Backwards-compatible name for callers that still use the previous policy helper.
+metadata_only_strategy_snapshot = raw_metrics_only_strategy_snapshot
 
 def derived_metrics_disabled_message() -> str:
     return (
