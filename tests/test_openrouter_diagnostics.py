@@ -32,8 +32,8 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
             "SUPABASE_SERVICE_ROLE_KEY": "",
         }
         self.records = {
-            "baidu/ernie-5.5-flash-preview:free": {
-                "id": "baidu/ernie-5.5-flash-preview:free",
+            "google/gemma-4-31b-it:free": {
+                "id": "google/gemma-4-31b-it:free",
                 "name": "ERNIE 5.5 Flash Preview",
                 "supports_json": True,
             },
@@ -92,7 +92,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
 
         def complete(api_key, model, prompt, **kwargs):
             calls.append(model)
-            if model.startswith("baidu/"):
+            if model.startswith("google/"):
                 raise LLMError(
                     "OpenRouter HTTP 429: upstream capacity unavailable",
                     provider="openrouter",
@@ -109,7 +109,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
         statuses = {row["model_id"]: row["status"] for row in result["results"]}
 
         self.assertEqual(len(calls), 3)
-        self.assertEqual(statuses["baidu/ernie-5.5-flash-preview:free"], "upstream_rate_limited")
+        self.assertEqual(statuses["google/gemma-4-31b-it:free"], "upstream_rate_limited")
         self.assertEqual(statuses["google/gemma-4-31b-it:free"], "working")
         self.assertEqual(statuses["nvidia/nemotron-3-ultra-550b-a55b:free"], "working")
 
@@ -138,7 +138,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
 
     def test_model_missing_from_live_catalog_is_not_called(self):
         catalogue = dict(self.catalogue)
-        catalogue.pop("baidu/ernie-5.5-flash-preview:free")
+        catalogue.pop("google/gemma-4-31b-it:free")
         calls = []
 
         def complete(api_key, model, prompt, **kwargs):
@@ -157,8 +157,8 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
                 budget_factory=FakeBudget,
             )
         statuses = {row["model_id"]: row["status"] for row in result["results"]}
-        self.assertNotIn("baidu/ernie-5.5-flash-preview:free", calls)
-        self.assertEqual(statuses["baidu/ernie-5.5-flash-preview:free"], "not_in_live_catalog")
+        self.assertNotIn("google/gemma-4-31b-it:free", calls)
+        self.assertEqual(statuses["google/gemma-4-31b-it:free"], "not_in_live_catalog")
 
     def test_nonzero_catalog_price_is_never_called(self):
         catalogue = dict(self.catalogue)
@@ -198,7 +198,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
                 "message": "temporarily rate-limited upstream",
                 "code": 429,
                 "metadata": {
-                    "raw": "baidu/ernie-5.5-flash-preview:free is temporarily rate-limited upstream. Please retry shortly.",
+                    "raw": "google/gemma-4-31b-it:free is temporarily rate-limited upstream. Please retry shortly.",
                     "headers": {
                         "X-RateLimit-Limit": "20",
                         "X-RateLimit-Remaining": "0",
@@ -210,7 +210,7 @@ class OpenRouterDiagnosticsTests(unittest.TestCase):
             with self.assertRaises(LLMError) as caught:
                 call_openrouter_api(
                     "synthetic-openrouter-key",
-                    "baidu/ernie-5.5-flash-preview:free",
+                    "google/gemma-4-31b-it:free",
                     ACCESS_CHECK_PROMPT,
                     max_completion_tokens=64,
                 )
