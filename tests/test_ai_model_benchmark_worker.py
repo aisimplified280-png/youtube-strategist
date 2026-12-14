@@ -33,7 +33,7 @@ class BenchmarkWorkerLoggingTests(unittest.TestCase):
         with patch.object(worker, "config_from_environment", return_value={}), patch.object(
             worker, "run_campaign_session", return_value=outcome
         ), self.assertLogs(worker.log, level="INFO") as captured:
-            self.assertEqual(worker.main(), 0)
+            self.assertEqual(worker.main(), 1)
 
         output = "\n".join(captured.output)
         self.assertIn("session 3/28", output)
