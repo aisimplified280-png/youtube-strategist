@@ -9,7 +9,7 @@ from core.llm import (
 )
 
 
-FREE_MODEL = "baidu/ernie-5.5-flash-preview:free"
+FREE_MODEL = "google/gemma-4-31b-it:free"
 
 
 class OpenRouterFreeOnlyTests(unittest.TestCase):
