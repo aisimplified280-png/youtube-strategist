@@ -70,7 +70,10 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         for task in CORE_TASKS:
             for provider in PROVIDERS:
                 first_row = next(item for item in first if item["task"] == task and item["provider"] == provider)
-                candidates = get_all_free_benchmark_models(provider)
+                candidates = [
+                    model_id for model_id in get_all_free_benchmark_models(provider)
+                    if task in (get_model_record(provider, model_id) or {}).get("tasks", [])
+                ]
                 self.assertEqual(first_row["candidate_count"], len(candidates))
                 if len(candidates) > 1:
                     second_row = next(item for item in second if item["task"] == task and item["provider"] == provider)
@@ -83,7 +86,10 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         ]
         for task in CORE_TASKS:
             for provider in PROVIDERS:
-                candidates = get_all_free_benchmark_models(provider)
+                candidates = [
+                    model_id for model_id in get_all_free_benchmark_models(provider)
+                    if task in (get_model_record(provider, model_id) or {}).get("tasks", [])
+                ]
                 observed = [
                     item for plan in plans for item in plan
                     if item["task"] == task and item["provider"] == provider
