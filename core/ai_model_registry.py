@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-10.1"
+REGISTRY_VERSION = "2026-12-14.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -41,7 +41,7 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
         {"id": "openai/gpt-oss-safeguard-20b", "name": "GPT-OSS Safeguard 20B", "tier": "free", "supports_json": False, "context_tokens": 131072, "limits": {"rpm": 3, "rpd": 1000, "tpm": 2000, "tpd": 200000}, "tasks": ["safety_review"], "role": "safety_specialist", "router_eligible": False},
     ],
     "openrouter": [
-        {"id": "baidu/ernie-5.5-flash-preview:free", "name": "ERNIE 5.5 Flash Preview", "tier": "free", "supports_json": True, "context_tokens": 1024000, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "structured_reasoning"},
+        {"id": "baidu/ernie-5.5-flash-preview:free", "name": "ERNIE 5.5 Flash Preview", "tier": "free", "supports_json": True, "context_tokens": 1024000, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "structured_reasoning", "router_eligible": False, "availability_status": "not_in_live_catalog_2026-12-08"},
         {"id": "google/gemma-4-31b-it:free", "name": "Gemma 4 31B IT", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "structured_reasoning"},
         {"id": "google/gemma-4-26b-a4b-it:free", "name": "Gemma 4 26B A4B IT", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "efficient_structured"},
         {"id": "nvidia/nemotron-3.5-super-vl:free", "name": "Nemotron 3.5 Super VL", "tier": "free", "supports_json": True, "context_tokens": 1000000, "tasks": ["metadata_editor", "channel_strategy", "retention", "playlist", "daily_briefing", "default"], "role": "reasoning_structured"},
