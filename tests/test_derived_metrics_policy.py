@@ -19,7 +19,7 @@ class DerivedMetricsPolicyTests(unittest.TestCase):
         with patch.dict("os.environ", {"STRATEGY_DERIVED_METRICS_ALLOWED": "false"}, clear=True):
             self.assertFalse(derived_metrics_allowed())
 
-    def test_metadata_only_prompt_snapshot_removes_analytics_and_derived_fields(self):
+    def test_raw_metrics_only_prompt_snapshot_preserves_raw_api_values(self):
         snapshot = {
             "derived_metrics_allowed": False,
             "catalogue": {"uploads_found": 100, "videos_with_analytics": 80, "catalogue_limit": 2000},
@@ -45,18 +45,21 @@ class DerivedMetricsPolicyTests(unittest.TestCase):
             "rag_metadata_context": [{"source_id": "abcdefghijk", "text": "Related metadata"}],
         }
 
-        safe = metadata_only_strategy_snapshot(snapshot)
+        safe = raw_metrics_only_strategy_snapshot(snapshot)
 
-        self.assertEqual(safe["channel_metrics"], {})
-        self.assertEqual(safe["catalogue"], {"uploads_found": 100, "catalogue_limit": 2000})
+        self.assertEqual(safe["channel_metrics"], {"views": 500})
+        self.assertEqual(safe["catalogue"], {"uploads_found": 100, "videos_with_analytics": 80, "catalogue_limit": 2000})
         self.assertEqual(safe["period_deltas_percent"], {})
         self.assertEqual(safe["benchmarks"], {})
         self.assertEqual(safe["opportunities"], [])
         self.assertEqual(safe["growth_evidence"], {})
+        self.assertEqual(safe["daily_trend"], snapshot["daily_trend"])
+        self.assertEqual(safe["traffic_sources"], snapshot["traffic_sources"])
         self.assertEqual(len(safe["video_rows"]), 1)
         self.assertEqual(safe["video_rows"][0]["video_id"], "abcdefghijk")
-        self.assertNotIn("views", safe["video_rows"][0])
+        self.assertEqual(safe["video_rows"][0]["views"], 50)
         self.assertNotIn("subscribers_per_1000_views", safe["video_rows"][0])
+        self.assertNotIn("opportunity_score", safe["video_rows"][0])
         self.assertEqual(safe["rag_metadata_context"], snapshot["rag_metadata_context"])
 
     def test_raw_metrics_only_snapshot_preserves_api_values_and_strips_custom_derivations(self):
