@@ -17,7 +17,7 @@ from core.prompts import REPAIR_PROMPT
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_FREE_MODEL_ALLOWLIST = get_free_model_ids("openrouter")
-DEFAULT_OPENROUTER_MODEL = "baidu/ernie-5.5-flash-preview:free"
+DEFAULT_OPENROUTER_MODEL = "google/gemma-4-31b-it:free"
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
