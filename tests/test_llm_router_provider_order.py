@@ -195,21 +195,17 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
 
         with patch(
             "core.llm.call_openrouter_api",
-            side_effect=[
-                LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
-                "Gemma fallback response",
-            ],
-        ) as openrouter, patch("core.llm.requests.post", return_value=groq_error) as groq_post:
+            side_effect=LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
+        ) as openrouter, patch("core.llm.requests.post", return_value=groq_error) as groq_post, patch(
+            "core.llm.call_gemini_api", return_value="Gemini fallback response"
+        ) as gemini:
             result = router.generate("short strategy prompt")
 
-        self.assertEqual(
-            result,
-            ("Gemma fallback response", "OpenRouter", "google/gemma-4-31b-it:free"),
-        )
-        self.assertEqual(openrouter.call_count, 2)
-        self.assertEqual(openrouter.call_args_list[0].args[1], "nvidia/nemotron-3.5-super-vl:free")
-        self.assertEqual(openrouter.call_args_list[1].args[1], "google/gemma-4-31b-it:free")
+        self.assertEqual(result, ("Gemini fallback response", "Gemini", "gemini-3.8-flash"))
+        self.assertEqual(openrouter.call_count, 1)
+        self.assertEqual(openrouter.call_args.args[1], "nvidia/nemotron-3.5-super-vl:free")
         groq_post.assert_called_once()
+        gemini.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 3)
         self.assertEqual(budget.settle.call_count, 3)
 
