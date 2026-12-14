@@ -17,7 +17,7 @@ from core.ai_benchmark import (
     run_synthetic_benchmark,
     score_human_review,
 )
-from core.ai_model_registry import REGISTRY_VERSION, get_all_free_benchmark_models
+from core.ai_model_registry import REGISTRY_VERSION, get_all_free_benchmark_models, get_model_record
 
 CAMPAIGN_TABLE = "ai_model_benchmark_campaigns"
 SESSION_TABLE = "ai_model_benchmark_sessions"
@@ -105,8 +105,18 @@ def _rest_request(
         return None
 
 
+def _eligible_models_for_task(provider: str, task: str) -> list[str]:
+    """Return free models explicitly registered for this task (not every free endpoint)."""
+    eligible = []
+    for model_id in get_all_free_benchmark_models(provider):
+        record = get_model_record(provider, model_id)
+        if record and task in (record.get("tasks") or []):
+            eligible.append(model_id)
+    return eligible
+
+
 def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> list[dict[str, Any]]:
-    """Rotate every task-eligible free model with a shared fixture per task/session."""
+    """Rotate every free model eligible for each task with a shared fixture."""
     grouped: dict[str, list[dict[str, Any]]] = {task: [] for task in CORE_TASKS}
     for case in dataset.get("cases") or []:
         task = str(case.get("task") or "")
@@ -120,7 +130,7 @@ def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> lis
         if len(cases) < 5:
             raise ValueError(f"The 30-day benchmark requires five synthetic fixtures for task '{task}'.")
         candidates_by_provider = {
-            provider: get_all_free_benchmark_models(provider)
+            provider: _eligible_models_for_task(provider, task)
             for provider in PROVIDERS
         }
         max_rotation_length = max((len(items) for items in candidates_by_provider.values()), default=0)
@@ -409,7 +419,7 @@ def run_campaign_session(
         "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
         "actual_tokens": sum(token_counts) if token_counts else 0,
         "eligible_model_task_pairs": sum(
-            len(get_all_free_benchmark_models(provider))
+            len(_eligible_models_for_task(provider, task))
             for task in CORE_TASKS for provider in PROVIDERS
         ),
         "rotation_policy": "round_robin_all_eligible_models",
@@ -430,7 +440,10 @@ def run_campaign_session(
             for task in CORE_TASKS
         },
     }
-    if len(succeeded) == len(plan):
+    # A benchmark session is complete only when every request succeeds and every
+    # response passes its task-specific JSON contract. Transport success alone
+    # must never make a malformed model response look green.
+    if len(succeeded) == len(plan) and len(schema_passed) == len(plan):
         status = "completed"
     elif succeeded:
         status = "partial"
