@@ -1696,7 +1696,7 @@ def generate_strategy_report(
                 "api_key": openrouter_api_key,
                 "enabled": bool(openrouter_enabled),
                 "allow_private_data": bool(openrouter_private_data_approved),
-                "model": openrouter_models[0] if openrouter_models else "baidu/ernie-5.5-flash-preview:free",
+                "model": openrouter_models[0] if openrouter_models else "google/gemma-4-31b-it:free",
                 "fallback_models": openrouter_models[1:],
             },
         }
