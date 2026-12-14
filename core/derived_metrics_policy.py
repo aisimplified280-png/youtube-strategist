@@ -22,7 +22,7 @@ def derived_metrics_allowed(value: Any = None) -> bool:
 
 _RAW_VIDEO_FIELDS = {
     "video_id", "title", "url", "published_at", "duration_seconds",
-    "creator_content_type", "format_group", "current_metadata",
+    "creator_content_type", "current_metadata",
     # Values returned directly by YouTube Analytics/Reporting APIs.
     "views", "lifetime_views", "watch_time_minutes", "average_view_duration_seconds",
     "average_view_percentage", "likes", "comments", "shares", "subscribers_gained",
@@ -42,10 +42,14 @@ def _raw_video_rows(rows: Any) -> list[dict[str, Any]]:
 def raw_metrics_only_strategy_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Keep raw API values for descriptive analysis; remove unapproved derived metrics."""
     safe = dict(snapshot or {})
-    safe["catalogue"] = {
-        key: value for key, value in (safe.get("catalogue") or {}).items()
-        if key in {"uploads_found", "videos_with_analytics", "catalogue_limit"}
-    }
+    catalogue = safe.get("catalogue")
+    if isinstance(catalogue, dict):
+        safe["catalogue"] = {
+            key: value for key, value in catalogue.items()
+            if key in {"uploads_found", "videos_with_analytics", "catalogue_limit"}
+        }
+    else:
+        safe["catalogue"] = {}
     safe.update({
         "derived_metrics_allowed": False,
         "derived_metrics_status": "disabled_pending_approval",
