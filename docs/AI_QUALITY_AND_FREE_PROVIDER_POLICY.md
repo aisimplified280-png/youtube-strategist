@@ -122,7 +122,7 @@ Sources:
 
 The owner's 2026-12-04 inventory returned these free variants:
 
-- `baidu/ernie-5.5-flash-preview:free`
+- `baidu/ernie-5.5-flash-preview:free` (retired from routing and benchmark eligibility after the Dec 8 live-catalog sweep reported it absent)
 - `google/gemma-4-31b-it:free`
 - `google/gemma-4-26b-a4b-it:free`
 - `nvidia/nemotron-3.5-super-vl:free`
