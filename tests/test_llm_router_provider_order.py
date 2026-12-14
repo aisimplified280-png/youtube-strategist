@@ -197,18 +197,18 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             "core.llm.call_openrouter_api",
             side_effect=[
                 LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
-                "ERNIE fallback response",
+                "Gemma fallback response",
             ],
         ) as openrouter, patch("core.llm.requests.post", return_value=groq_error) as groq_post:
             result = router.generate("short strategy prompt")
 
         self.assertEqual(
             result,
-            ("ERNIE fallback response", "OpenRouter", "baidu/ernie-5.5-flash-preview:free"),
+            ("Gemma fallback response", "OpenRouter", "google/gemma-4-31b-it:free"),
         )
         self.assertEqual(openrouter.call_count, 2)
         self.assertEqual(openrouter.call_args_list[0].args[1], "nvidia/nemotron-3.5-super-vl:free")
-        self.assertEqual(openrouter.call_args_list[1].args[1], "baidu/ernie-5.5-flash-preview:free")
+        self.assertEqual(openrouter.call_args_list[1].args[1], "google/gemma-4-31b-it:free")
         groq_post.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 3)
         self.assertEqual(budget.settle.call_count, 3)
