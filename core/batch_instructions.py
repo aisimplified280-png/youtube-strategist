@@ -666,7 +666,7 @@ Parsing rules:
                 "api_key": (routing_profile or {}).get("openrouter_key") or "",
                 "enabled": (routing_profile or {}).get("openrouter_enabled", False),
                 "allow_private_data": (routing_profile or {}).get("openrouter_private_data_approved", False),
-                "model": (routing_profile or {}).get("openrouter_model") or "baidu/ernie-5.5-flash-preview:free",
+                "model": (routing_profile or {}).get("openrouter_model") or "google/gemma-4-31b-it:free",
                 "fallback_models": (routing_profile or {}).get("openrouter_fallbacks") or [],
             },
         }
@@ -700,7 +700,7 @@ Parsing rules:
                 "api_key": routing_profile.get("openrouter_key") or "",
                 "enabled": routing_profile.get("openrouter_enabled", False),
                 "allow_private_data": routing_profile.get("openrouter_private_data_approved", False),
-                "model": routing_profile.get("openrouter_model") or "baidu/ernie-5.5-flash-preview:free",
+                "model": routing_profile.get("openrouter_model") or "google/gemma-4-31b-it:free",
                 "fallback_models": routing_profile.get("openrouter_fallbacks") or [],
             }
 
