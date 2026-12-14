@@ -1,10 +1,9 @@
 name: AI Simplified Lab daily channel strategist
 
 on:
-  # Temporary timing adjustment for today's trigger verification:
-  # Primary daily strategist at 10:15 Asia/Kolkata (04:45 UTC).
+  # Primary daily strategist at 08:00 Asia/Kolkata (02:30 UTC).
   schedule:
-    - cron: "45 4 * * *"
+    - cron: "30 2 * * *"
   workflow_dispatch:
     inputs:
       trigger_source:
