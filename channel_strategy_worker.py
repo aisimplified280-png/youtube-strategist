@@ -1499,7 +1499,15 @@ def main():
     cipher = _cipher(os.environ["YOUTUBE_STRATEGIST_STATE_SECRET"])
     result = run_strategy_agent(store, cipher, trigger_source=args.trigger_source, cadence=args.cadence, target_video_id=args.video_id)
     print(json.dumps(result, ensure_ascii=False))
+    # A completed no-op/deduplicated run is healthy; partial or failed analysis
+    # must fail the workflow so a green Actions badge reflects a real completion.
+    if result.get("status") in {"partial", "failed"}:
+        return 1
+    if result.get("status") not in {"completed", "already_completed", "already_started"}:
+        log.error("Unexpected Channel Strategist terminal status: %r", result.get("status"))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
