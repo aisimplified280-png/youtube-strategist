@@ -443,5 +443,26 @@ class ChannelIntelligenceTests(unittest.TestCase):
         self.assertEqual(len(calls["rpc/record_channel_video_metadata_revisions"]["p_revisions"]), 1)
         self.assertEqual(len(calls["channel_scheduled_video_state"]), 1)
 
+    def test_daily_metric_dates_are_canonicalized_before_conflict_deduplication(self):
+        store = MagicMock()
+        daily_rows = [
+            {"video": "abcdefghijk", "day": "2026-11-02", "views": 25},
+            {"video": "abcdefghijk", "day": "20261102", "views": 30},
+        ]
+        result = persist_intelligence_history(
+            store, "owner-hash",
+            video_rows=[],
+            daily_rows=daily_rows,
+            scheduled_uploads=[],
+        )
+        self.assertEqual(result["daily_rows"], 1)
+        daily_call = next(
+            call for call in store._request.call_args_list
+            if call.args[1] == "channel_video_daily_metrics"
+        )
+        self.assertEqual(len(daily_call.kwargs["payload"]), 1)
+        self.assertEqual(daily_call.kwargs["payload"][0]["metric_date"], "2026-11-02")
+        self.assertEqual(daily_call.kwargs["payload"][0]["views"], 30)
+
 if __name__ == "__main__":
     unittest.main()
