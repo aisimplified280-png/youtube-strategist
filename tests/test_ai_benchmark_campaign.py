@@ -113,7 +113,8 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         self.assertGreaterEqual(TASK_OUTPUT_TOKEN_BUDGETS["channel_strategy"], 3000)
         self.assertGreaterEqual(TASK_OUTPUT_TOKEN_BUDGETS["retention"], 3000)
         self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["metadata_editor"], 800)
-        self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["comments"], 800)
+        self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["comments"], 600)
+        self.assertLessEqual(TASK_OUTPUT_TOKEN_BUDGETS["comments"], 800)
 
     def test_campaign_is_limited_to_thirty_daily_sessions(self):
         self.assertEqual(MAX_SESSIONS, 30)
