@@ -25,7 +25,8 @@ class FreeModelRegistryTests(unittest.TestCase):
     def test_gemini_paid_preview_and_gemini_4_models_are_not_allowlisted(self):
         ids = get_free_model_ids("gemini")
         self.assertIn("gemini-3.8-flash", ids)
-        self.assertIn("gemini-2.5-pro", ids)
+        self.assertNotIn("gemini-2.5-pro", ids)
+        self.assertIn("gemini-2.5-flash", ids)
         self.assertNotIn("gemini-3.1-pro-preview", ids)
         self.assertNotIn("gemini-4-argon", ids)
         self.assertNotIn("gemini-2.5-flash-lite", ids)
@@ -71,7 +72,7 @@ class FreeModelRegistryTests(unittest.TestCase):
             order[:4],
             [
                 ("gemini", "gemini-3.8-flash"),
-                ("gemini", "gemini-2.5-pro"),
+                ("gemini", "gemini-2.5-flash"),
                 ("groq", "openai/gpt-oss-120b"),
                 ("groq", "qwen/qwen3.8-27b"),
             ],
