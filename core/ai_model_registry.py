@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-14.1"
+REGISTRY_VERSION = "2026-12-16.2"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -31,7 +31,6 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
         {"id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
         {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "playlist", "default"], "role": "fast_structured"},
         {"id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash-Lite", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "playlist", "default"], "role": "fast_structured"},
-        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["channel_strategy", "retention", "playlist", "default"], "role": "deep_reasoning"},
         {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
     ],
     "groq": [
@@ -89,12 +88,12 @@ TASK_MODEL_PREFERENCES: dict[str, dict[str, tuple[str, ...]]] = {
         "openrouter": ("nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "baidu/ernie-5.5-flash-preview:free"),
     },
     "channel_strategy": {
-        "gemini": ("gemini-3.8-flash", "gemini-2.5-pro", "gemini-3.7-flash", "gemini-3.6-flash"),
+        "gemini": ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-3.6-flash"),
         "groq": ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
         "openrouter": ("nvidia/nemotron-3.5-super-vl:free", "baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free", "particle-ai/particle-1:free"),
     },
     "retention": {
-        "gemini": ("gemini-3.8-flash", "gemini-2.5-pro", "gemini-3.7-flash", "gemini-2.5-flash"),
+        "gemini": ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-2.5-flash"),
         "groq": ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
         "openrouter": ("nvidia/nemotron-3.5-super-vl:free", "baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free"),
     },
@@ -214,25 +213,28 @@ TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
         ("gemini", "gemini-3.8-flash"),
     ),
     "channel_strategy": (
-        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        # Give the current primary Gemini model the first production attempt.
+        # The benchmark history shows older Gemini variants have had output
+        # truncation/503s; Groq and OpenRouter remain explicit fallbacks.
         ("gemini", "gemini-3.8-flash"),
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "openai/gpt-oss-120b"),
         ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("gemini", "gemini-2.5-pro"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("gemini", "gemini-3.7-flash"),
         ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
         ("openrouter", "particle-ai/particle-1:free"),
     ),
     "retention": (
-        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-        ("groq", "openai/gpt-oss-120b"),
         ("gemini", "gemini-3.8-flash"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "openai/gpt-oss-120b"),
         ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("gemini", "gemini-2.5-pro"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("gemini", "gemini-3.7-flash"),
         ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
     ),
     "playlist": (
         ("openrouter", "google/gemma-4-31b-it:free"),

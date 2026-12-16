@@ -486,12 +486,20 @@ def call_gemini_api(
         "generationConfig": generation_config,
     }
     try:
-        response = requests.post(
-            url,
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
-            json=payload,
-            timeout=timeout,
-        )
+        response = None
+        # One bounded retry for transient Google service overload. Do not retry
+        # quota/auth/client failures; the task router will move to the next
+        # eligible model/provider instead.
+        for attempt in range(2):
+            response = requests.post(
+                url,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
+                json=payload,
+                timeout=timeout,
+            )
+            if response.status_code not in {502, 503, 504} or attempt == 1:
+                break
+            time.sleep(1)
     except requests.Timeout:
         raise LLMError(f"Gemini request timed out after {timeout}s.", provider="gemini", recoverable=True)
     except requests.RequestException as error:

@@ -31,7 +31,7 @@ TASK_OUTPUT_TOKEN_BUDGETS = {
     "channel_strategy": 3200,
     "playlist": 1800,
     "retention": 3200,
-    "comments": 1200,
+    "comments": 700,
 }
 DEFAULT_OUTPUT_TOKEN_BUDGET = 1800
 

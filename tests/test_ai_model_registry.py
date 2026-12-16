@@ -25,7 +25,8 @@ class FreeModelRegistryTests(unittest.TestCase):
     def test_gemini_paid_preview_and_gemini_4_models_are_not_allowlisted(self):
         ids = get_free_model_ids("gemini")
         self.assertIn("gemini-3.8-flash", ids)
-        self.assertIn("gemini-2.5-pro", ids)
+        self.assertNotIn("gemini-2.5-pro", ids)
+        self.assertIn("gemini-2.5-flash", ids)
         self.assertNotIn("gemini-3.1-pro-preview", ids)
         self.assertNotIn("gemini-4-argon", ids)
         self.assertNotIn("gemini-2.5-flash-lite", ids)
@@ -68,12 +69,21 @@ class FreeModelRegistryTests(unittest.TestCase):
     def test_task_model_order_interleaves_providers_by_capability(self):
         order = get_task_ranked_model_candidates("channel_strategy", require_json=True)
         self.assertEqual(
-            order[:3],
+            order[:4],
             [
-                ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-                ("groq", "openai/gpt-oss-120b"),
                 ("gemini", "gemini-3.8-flash"),
+                ("gemini", "gemini-2.5-flash"),
+                ("groq", "openai/gpt-oss-120b"),
+                ("groq", "qwen/qwen3.8-27b"),
             ],
+        )
+        self.assertLess(
+            order.index(("gemini", "gemini-3.8-flash")),
+            order.index(("groq", "openai/gpt-oss-120b")),
+        )
+        self.assertNotIn(
+            ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+            order,
         )
 
     def test_task_model_order_excludes_models_that_cannot_return_required_json(self):
