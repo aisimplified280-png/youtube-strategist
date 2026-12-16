@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-14.1"
+REGISTRY_VERSION = "2026-12-16.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -214,25 +214,28 @@ TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
         ("gemini", "gemini-3.8-flash"),
     ),
     "channel_strategy": (
-        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+        # Give the current primary Gemini model the first production attempt.
+        # The benchmark history shows older Gemini variants have had output
+        # truncation/503s; Groq and OpenRouter remain explicit fallbacks.
         ("gemini", "gemini-3.8-flash"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
         ("gemini", "gemini-2.5-pro"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("gemini", "gemini-3.7-flash"),
         ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
         ("openrouter", "particle-ai/particle-1:free"),
     ),
     "retention": (
-        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-        ("groq", "openai/gpt-oss-120b"),
         ("gemini", "gemini-3.8-flash"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
         ("gemini", "gemini-2.5-pro"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("gemini", "gemini-3.7-flash"),
         ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
     ),
     "playlist": (
         ("openrouter", "google/gemma-4-31b-it:free"),
