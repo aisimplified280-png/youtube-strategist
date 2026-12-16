@@ -776,7 +776,11 @@ def persist_intelligence_history(
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or not metric_day:
             continue
         try:
-            date.fromisoformat(metric_day)
+            # PostgreSQL casts all accepted ISO date representations to the
+            # same DATE value. Canonicalize before Python conflict-key
+            # deduplication so e.g. YYYYMMDD and YYYY-MM-DD cannot collide
+            # only after PostgREST has sent the batch to PostgreSQL.
+            metric_day = date.fromisoformat(metric_day).isoformat()
         except ValueError:
             continue
         daily_payload.append({
