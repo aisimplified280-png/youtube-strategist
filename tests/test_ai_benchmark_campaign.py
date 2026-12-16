@@ -64,6 +64,12 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         unavailable = "baidu/ernie-5.5-flash-preview:free"
         self.assertNotIn(unavailable, get_all_free_benchmark_models("openrouter"))
 
+    def test_retired_gemini_25_pro_is_excluded_from_benchmark_rotation(self):
+        self.assertNotIn("gemini-2.5-pro", get_all_free_benchmark_models("gemini"))
+        for session_number in range(1, MAX_SESSIONS + 1):
+            plan = build_benchmark_plan(self.dataset, session_number)
+            self.assertNotIn("gemini-2.5-pro", {item["model_id"] for item in plan})
+
     def test_model_rotation_changes_candidates_instead_of_reusing_a_fixed_first_choice(self):
         first = build_benchmark_plan(self.dataset, 1)
         second = build_benchmark_plan(self.dataset, 2)
