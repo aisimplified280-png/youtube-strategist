@@ -60,17 +60,18 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             },
         }, task="channel_strategy")
         with patch(
-            "core.llm.call_openrouter_api",
-            side_effect=LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
-        ) as openrouter, patch(
+            "core.llm.call_gemini_api",
+            side_effect=LLMError("temporary Gemini failure", provider="gemini", status_code=503, recoverable=True),
+        ) as gemini, patch(
             "core.llm.call_groq_api", return_value="Groq model won"
-        ) as groq, patch("core.llm.call_gemini_api") as gemini:
+        ) as groq, patch("core.llm.call_openrouter_api") as openrouter:
             result = router.generate("prompt")
 
         self.assertEqual(result, ("Groq model won", "Groq", "openai/gpt-oss-120b"))
-        self.assertEqual(openrouter.call_args.args[1], "nvidia/nemotron-3.5-super-vl:free")
+        gemini.assert_called_once()
+        self.assertEqual(gemini.call_args.args[1], "gemini-3.8-flash")
         self.assertEqual(groq.call_args.args[1], "openai/gpt-oss-120b")
-        gemini.assert_not_called()
+        openrouter.assert_not_called()
         self.assertEqual(budget.reserve.call_count, 2)
 
     @patch("core.llm.AIUsageBudget")
@@ -194,18 +195,18 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         }
 
         with patch(
-            "core.llm.call_openrouter_api",
-            side_effect=LLMError("temporary OpenRouter failure", provider="openrouter", status_code=503, recoverable=True),
-        ) as openrouter, patch("core.llm.requests.post", return_value=groq_error) as groq_post, patch(
-            "core.llm.call_gemini_api", return_value="Gemini fallback response"
-        ) as gemini:
+            "core.llm.call_gemini_api",
+            side_effect=LLMError("temporary Gemini failure", provider="gemini", status_code=503, recoverable=True),
+        ) as gemini, patch("core.llm.requests.post", return_value=groq_error) as groq_post, patch(
+            "core.llm.call_openrouter_api", return_value="OpenRouter fallback response"
+        ) as openrouter:
             result = router.generate("short strategy prompt")
 
-        self.assertEqual(result, ("Gemini fallback response", "Gemini", "gemini-3.8-flash"))
+        self.assertEqual(result, ("OpenRouter fallback response", "OpenRouter", "nvidia/nemotron-3.5-super-vl:free"))
+        gemini.assert_called_once()
+        groq_post.assert_called_once()
         self.assertEqual(openrouter.call_count, 1)
         self.assertEqual(openrouter.call_args.args[1], "nvidia/nemotron-3.5-super-vl:free")
-        groq_post.assert_called_once()
-        gemini.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 3)
         self.assertEqual(budget.settle.call_count, 3)
 
