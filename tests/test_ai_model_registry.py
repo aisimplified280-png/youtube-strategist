@@ -68,12 +68,21 @@ class FreeModelRegistryTests(unittest.TestCase):
     def test_task_model_order_interleaves_providers_by_capability(self):
         order = get_task_ranked_model_candidates("channel_strategy", require_json=True)
         self.assertEqual(
-            order[:3],
+            order[:4],
             [
-                ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-                ("groq", "openai/gpt-oss-120b"),
                 ("gemini", "gemini-3.8-flash"),
+                ("gemini", "gemini-2.5-pro"),
+                ("groq", "openai/gpt-oss-120b"),
+                ("groq", "qwen/qwen3.8-27b"),
             ],
+        )
+        self.assertLess(
+            order.index(("gemini", "gemini-3.8-flash")),
+            order.index(("groq", "openai/gpt-oss-120b")),
+        )
+        self.assertNotIn(
+            ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
+            order,
         )
 
     def test_task_model_order_excludes_models_that_cannot_return_required_json(self):
