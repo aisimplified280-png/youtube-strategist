@@ -160,6 +160,27 @@ def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> lis
     return plan
 
 
+def _run_with_transient_retry(operation, *, max_attempts: int = 2):
+    """Retry only transient provider/network failures; never retry budget or policy errors."""
+    attempts = max(1, int(max_attempts))
+    for attempt_number in range(attempts):
+        try:
+            return operation()
+        except Exception as error:
+            if type(error).__name__ == "AIUsageBudgetError":
+                raise
+            message = str(error).casefold()
+            retryable = any(token in message for token in (
+                "http 429", "http 500", "http 502", "http 503", "http 504",
+                "rate-limited", "temporarily unavailable", "timed out", "timeout",
+                "connection reset", "connection aborted", "temporarily overloaded",
+            ))
+            if not retryable or attempt_number + 1 >= attempts:
+                raise
+            # Small bounded backoff avoids hammering shared free-tier pools.
+            time.sleep(min(4, 2 ** attempt_number))
+
+
 def _provider_key(config: Mapping[str, Any], provider: str) -> str:
     section = config.get(provider) if isinstance(config.get(provider), Mapping) else {}
     return str(section.get("api_key") or "").strip()
@@ -343,8 +364,12 @@ def run_campaign_session(
             }
         else:
             try:
-                result = run_synthetic_benchmark(
-                    config, case, provider, model_id, max_output_tokens=TASK_OUTPUT_TOKEN_BUDGETS.get(item["task"], DEFAULT_OUTPUT_TOKEN_BUDGET)
+                result = _run_with_transient_retry(
+                    lambda: run_synthetic_benchmark(
+                        config, case, provider, model_id,
+                        max_output_tokens=TASK_OUTPUT_TOKEN_BUDGETS.get(item["task"], DEFAULT_OUTPUT_TOKEN_BUDGET),
+                    ),
+                    max_attempts=2,
                 )
                 attempt = {
                     "task": item["task"], "provider": provider, "model_id": model_id,
