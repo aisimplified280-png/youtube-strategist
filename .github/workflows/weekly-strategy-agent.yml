@@ -20,6 +20,15 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
+      - name: Restore local multilingual embedding model cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/fastembed
+            ~/.cache/huggingface/hub
+          key: fastembed-${{ runner.os }}-${{ hashFiles('requirements.txt') }}-multilingual-e5-small-v1
+          restore-keys: |
+            fastembed-${{ runner.os }}-
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
         with:
