@@ -115,6 +115,14 @@ class FreeModelRegistryTests(unittest.TestCase):
         self.assertFalse(is_model_eligible("gemini", "gemini-4-argon", "channel_strategy"))
 
 
+    def test_openrouter_particle_free_variant_confirmed_unavailable_is_excluded(self):
+        self.assertNotIn("particle-ai/particle-1:free", get_free_model_ids("openrouter"))
+        self.assertNotIn(
+            "particle-ai/particle-1:free",
+            get_task_model_candidates("channel_strategy", "openrouter"),
+        )
+
+
 class SyntheticBenchmarkTests(unittest.TestCase):
     def setUp(self):
         self.case = {
