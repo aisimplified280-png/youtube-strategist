@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from core.ai_benchmark_campaign import (
     CORE_TASKS,
@@ -6,6 +7,7 @@ from core.ai_benchmark_campaign import (
     TASK_OUTPUT_TOKEN_BUDGETS,
     PROVIDERS,
     build_benchmark_plan,
+    _run_with_transient_retry,
 )
 from core.ai_benchmark import load_synthetic_benchmark_cases
 from core.ai_model_registry import get_all_free_benchmark_models, get_model_record
@@ -133,6 +135,43 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
             for fixture_id in expected_ids:
                 self.assertIn(fixture_id, ids)
 
+
+    def test_transient_provider_429_is_retried_once_with_backoff(self):
+        calls = []
+        def operation():
+            calls.append(True)
+            if len(calls) == 1:
+                raise RuntimeError("OpenRouter HTTP 429: temporarily rate-limited upstream")
+            return {"schema_pass": True}
+        with patch("core.ai_benchmark_campaign.time.sleep") as sleep:
+            result = _run_with_transient_retry(operation, max_attempts=2)
+        self.assertEqual(result, {"schema_pass": True})
+        self.assertEqual(len(calls), 2)
+        sleep.assert_called_once_with(1)
+
+    def test_non_transient_model_unavailable_error_is_not_retried(self):
+        calls = []
+        def operation():
+            calls.append(True)
+            raise RuntimeError("OpenRouter HTTP 404: model is unavailable for free")
+        with patch("core.ai_benchmark_campaign.time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
+                _run_with_transient_retry(operation, max_attempts=2)
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_usage_budget_errors_are_never_retried(self):
+        calls = []
+        class AIUsageBudgetError(Exception):
+            pass
+        def operation():
+            calls.append(True)
+            raise AIUsageBudgetError("daily request budget exhausted")
+        with patch("core.ai_benchmark_campaign.time.sleep") as sleep:
+            with self.assertRaisesRegex(AIUsageBudgetError, "budget exhausted"):
+                _run_with_transient_retry(operation, max_attempts=2)
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
