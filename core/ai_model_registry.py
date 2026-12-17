@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-16.2"
+REGISTRY_VERSION = "2026-12-17.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -44,7 +44,7 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
         {"id": "google/gemma-4-31b-it:free", "name": "Gemma 4 31B IT", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "structured_reasoning"},
         {"id": "google/gemma-4-26b-a4b-it:free", "name": "Gemma 4 26B A4B IT", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "efficient_structured"},
         {"id": "nvidia/nemotron-3.5-super-vl:free", "name": "Nemotron 3.5 Super VL", "tier": "free", "supports_json": True, "context_tokens": 1000000, "tasks": ["metadata_editor", "channel_strategy", "retention", "playlist", "daily_briefing", "default"], "role": "reasoning_structured"},
-        {"id": "particle-ai/particle-1:free", "name": "Particle-1", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "metadata_editor", "comments", "channel_strategy", "retention", "playlist", "daily_briefing", "default"], "role": "general_structured"},
+        {"id": "particle-ai/particle-1:free", "name": "Particle-1", "tier": "unavailable", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "metadata_editor", "comments", "channel_strategy", "retention", "playlist", "daily_briefing", "default"], "role": "general_structured"},
         {"id": "~recursive/flint-latest:free", "name": "Recursive Flint Latest", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_metadata", "metadata_editor", "comments", "playlist", "daily_briefing", "default"], "role": "structured_general"},
         {"id": "recursive/flint-v1.1:free", "name": "Recursive Flint 1.1", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_metadata", "metadata_editor", "comments", "playlist", "daily_briefing", "default"], "role": "structured_general"},
         {"id": "liquid/lfm-3-1.7b:free", "name": "Liquid LFM3 1.7B", "tier": "free", "supports_json": True, "context_tokens": 262144, "tasks": ["batch_parser", "comments", "daily_briefing", "default"], "role": "small_fast"},
