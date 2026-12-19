@@ -8,6 +8,8 @@ from core.ai_benchmark_campaign import (
     PROVIDERS,
     build_benchmark_plan,
     _run_with_transient_retry,
+    _retry_delay_seconds,
+    _classify_session_status,
 )
 from core.ai_benchmark import load_synthetic_benchmark_cases
 from core.ai_model_registry import get_all_free_benchmark_models, get_model_record
@@ -136,6 +138,16 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
                 self.assertIn(fixture_id, ids)
 
 
+    def test_session_completion_depends_on_persisted_outcomes_not_model_success(self):
+        # A model failure or schema failure is a benchmark result, not a lost run.
+        self.assertEqual(_classify_session_status(15, 15), "completed")
+
+    def test_session_is_partial_when_some_terminal_outcomes_were_not_persisted(self):
+        self.assertEqual(_classify_session_status(15, 14), "partial")
+
+    def test_session_fails_when_no_outcomes_were_persisted(self):
+        self.assertEqual(_classify_session_status(15, 0), "failed")
+
     def test_transient_provider_429_is_retried_once_with_backoff(self):
         calls = []
         def operation():
@@ -147,7 +159,49 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
             result = _run_with_transient_retry(operation, max_attempts=2)
         self.assertEqual(result, {"schema_pass": True})
         self.assertEqual(len(calls), 2)
-        sleep.assert_called_once_with(1)
+        sleep.assert_called_once_with(5.0)
+
+    def test_rate_limit_retries_twice_with_progressive_backoff(self):
+        calls = []
+        def operation():
+            calls.append(True)
+            if len(calls) < 3:
+                raise RuntimeError("OpenRouter HTTP 429: temporarily rate-limited upstream")
+            return {"schema_pass": True}
+        with patch("core.ai_benchmark_campaign.time.sleep") as sleep:
+            result = _run_with_transient_retry(operation, max_attempts=3)
+        self.assertEqual(result, {"schema_pass": True})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5.0, 10.0])
+
+    def test_timeout_gets_only_one_retry(self):
+        calls = []
+        def operation():
+            calls.append(True)
+            raise RuntimeError("Gemini request timed out after 30s.")
+        with patch("core.ai_benchmark_campaign.time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                _run_with_transient_retry(operation, max_attempts=3)
+        self.assertEqual(len(calls), 2)
+        sleep.assert_called_once_with(2.0)
+
+    def test_empty_completion_is_retried_once(self):
+        calls = []
+        def operation():
+            calls.append(True)
+            if len(calls) == 1:
+                raise RuntimeError("OpenRouter returned an empty or invalid completion.")
+            return {"schema_pass": True}
+        with patch("core.ai_benchmark_campaign.time.sleep") as sleep:
+            result = _run_with_transient_retry(operation, max_attempts=3)
+        self.assertEqual(result, {"schema_pass": True})
+        self.assertEqual(len(calls), 2)
+        sleep.assert_called_once_with(2.0)
+
+    def test_retry_after_header_is_respected_and_capped(self):
+        class RateLimitError(Exception):
+            response_headers = {"retry_after": "45"}
+        self.assertEqual(_retry_delay_seconds(RateLimitError(), 0), 30.0)
 
     def test_non_transient_model_unavailable_error_is_not_retried(self):
         calls = []

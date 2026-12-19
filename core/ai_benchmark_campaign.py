@@ -160,8 +160,32 @@ def build_benchmark_plan(dataset: Mapping[str, Any], session_number: int) -> lis
     return plan
 
 
-def _run_with_transient_retry(operation, *, max_attempts: int = 2):
-    """Retry only transient provider/network failures; never retry budget or policy errors."""
+def _retry_delay_seconds(error: Exception, attempt_number: int) -> float:
+    """Use provider Retry-After when present; otherwise back off without hammering free pools."""
+    headers = getattr(error, "response_headers", None)
+    if isinstance(headers, Mapping):
+        retry_after = headers.get("retry_after") or headers.get("Retry-After")
+        try:
+            return max(1.0, min(30.0, float(retry_after)))
+        except (TypeError, ValueError):
+            pass
+
+    message = str(error).casefold()
+    if "http 429" in message or "rate-limit" in message or "rate limited" in message:
+        return min(20.0, 5.0 * (2 ** attempt_number))
+    if any(code in message for code in ("http 500", "http 502", "http 503", "http 504")):
+        return min(12.0, 3.0 * (2 ** attempt_number))
+    if "empty or invalid completion" in message:
+        return 2.0
+    return min(8.0, 2.0 * (2 ** attempt_number))
+
+
+def _run_with_transient_retry(operation, *, max_attempts: int = 3):
+    """Retry transient provider/network failures; never retry budget or permanent policy errors.
+
+    Timeouts get one retry because each provider request can already occupy 30 seconds.
+    Rate limits and 5xx responses get up to three attempts with bounded backoff.
+    """
     attempts = max(1, int(max_attempts))
     for attempt_number in range(attempts):
         try:
@@ -171,14 +195,16 @@ def _run_with_transient_retry(operation, *, max_attempts: int = 2):
                 raise
             message = str(error).casefold()
             retryable = any(token in message for token in (
-                "http 429", "http 500", "http 502", "http 503", "http 504",
-                "rate-limited", "temporarily unavailable", "timed out", "timeout",
+                "http 408", "http 429", "http 500", "http 502", "http 503", "http 504",
+                "rate-limited", "rate limited", "temporarily unavailable", "timed out", "timeout",
                 "connection reset", "connection aborted", "temporarily overloaded",
+                "empty or invalid completion",
             ))
-            if not retryable or attempt_number + 1 >= attempts:
+            timeout_error = "timed out" in message or "timeout" in message
+            retry_limit = min(attempts, 2) if timeout_error else attempts
+            if not retryable or attempt_number + 1 >= retry_limit:
                 raise
-            # Small bounded backoff avoids hammering shared free-tier pools.
-            time.sleep(min(4, 2 ** attempt_number))
+            time.sleep(_retry_delay_seconds(error, attempt_number))
 
 
 def _provider_key(config: Mapping[str, Any], provider: str) -> str:
@@ -281,6 +307,17 @@ def claim_campaign_session(
     return result
 
 
+def _classify_session_status(expected_results: int, persisted_results: int) -> str:
+    """Classify execution completeness independently from model quality."""
+    expected = max(0, int(expected_results))
+    persisted = max(0, int(persisted_results))
+    if expected > 0 and persisted >= expected:
+        return "completed"
+    if persisted > 0:
+        return "partial"
+    return "failed"
+
+
 def _finish_session(
     config: Mapping[str, Any],
     claim: Mapping[str, Any],
@@ -300,6 +337,8 @@ def _finish_session(
         payload={
             "status": status,
             "finished_at": datetime.now(timezone.utc).isoformat(),
+            # Preserve the existing dashboard contract: completed_results
+            # counts successful model responses; failed/skipped are separate.
             "completed_results": int(summary.get("succeeded") or 0),
             "failed_results": int(summary.get("failed") or 0),
             "skipped_results": int(summary.get("skipped") or 0),
@@ -344,6 +383,7 @@ def run_campaign_session(
     session_number = int(claim["session_number"])
     plan = build_benchmark_plan(dataset, session_number)
     attempts: list[dict[str, Any]] = []
+    persisted_results = 0
     started_at = time.perf_counter()
 
     from core.ai_usage import AIUsageBudgetError
@@ -369,7 +409,7 @@ def run_campaign_session(
                         config, case, provider, model_id,
                         max_output_tokens=TASK_OUTPUT_TOKEN_BUDGETS.get(item["task"], DEFAULT_OUTPUT_TOKEN_BUDGET),
                     ),
-                    max_attempts=2,
+                    max_attempts=3,
                 )
                 attempt = {
                     "task": item["task"], "provider": provider, "model_id": model_id,
@@ -425,6 +465,7 @@ def run_campaign_session(
             candidate_count=int(item["candidate_count"]),
         )
         attempts.append(attempt)
+        persisted_results += 1
 
     succeeded = [row for row in attempts if row["status"] == "success"]
     failed = [row for row in attempts if row["status"] == "failed"]
@@ -432,8 +473,13 @@ def run_campaign_session(
     schema_passed = [row for row in succeeded if row.get("schema_pass") is True]
     latencies = [row["latency_ms"] for row in succeeded if row.get("latency_ms") is not None]
     token_counts = [row["actual_tokens"] for row in succeeded if row.get("actual_tokens") is not None]
+    quality_issues = bool(failed or skipped or len(schema_passed) != len(plan))
     summary = {
         "expected": len(plan),
+        "attempted": len(attempts),
+        "persisted": persisted_results,
+        "persistence_complete": persisted_results == len(plan),
+        "quality_status": "issues" if quality_issues else "clean",
         "succeeded": len(succeeded),
         "failed": len(failed),
         "skipped": len(skipped),
@@ -465,15 +511,12 @@ def run_campaign_session(
             for task in CORE_TASKS
         },
     }
-    # A benchmark session is complete only when every request succeeds and every
-    # response passes its task-specific JSON contract. Transport success alone
-    # must never make a malformed model response look green.
-    if len(succeeded) == len(plan) and len(schema_passed) == len(plan):
-        status = "completed"
-    elif succeeded:
-        status = "partial"
-    else:
-        status = "failed"
+    # Session completion measures execution and durable recording, not whether
+    # every model performed well. Provider failures and schema failures are valid
+    # benchmark outcomes and remain explicit in each row and in quality_status.
+    # A session is complete only when every planned model/task pair has a stored
+    # terminal outcome; missing persistence still fails closed.
+    status = _classify_session_status(len(plan), persisted_results)
     _finish_session(config, claim, status=status, summary=summary)
 
     outcome = {
