@@ -31,14 +31,19 @@ def main() -> int:
 
     summary = outcome.get("summary") or {}
     log.info(
-        "Model benchmark session %s/%s status=%s succeeded=%s failed=%s skipped=%s "
-        "schema_pass_rate=%s tokens=%s",
+        "Model benchmark session %s/%s status=%s persisted=%s/%s quality=%s "
+        "responses=%s failed=%s skipped=%s schema_pass=%s/%s schema_pass_rate=%s tokens=%s",
         outcome.get("session_number"),
-        outcome.get("max_sessions") or 28,
+        outcome.get("max_sessions") or 30,
         outcome.get("status"),
+        summary.get("persisted"),
+        summary.get("expected"),
+        summary.get("quality_status"),
         summary.get("succeeded"),
         summary.get("failed"),
         summary.get("skipped"),
+        summary.get("schema_passed"),
+        summary.get("succeeded"),
         summary.get("schema_pass_rate"),
         summary.get("actual_tokens"),
     )
@@ -58,12 +63,19 @@ def main() -> int:
 
     if outcome.get("status") != "completed":
         log.error(
-            "Benchmark session %s was recorded as %s; treating this workflow run as failed so partial "
-            "or schema-invalid sessions cannot appear green. Later scheduled sessions will continue.",
+            "Benchmark session %s did not persist every planned outcome (%s/%s). "
+            "This is an execution/persistence failure; later scheduled sessions will continue.",
             outcome.get("session_number"),
-            outcome.get("status"),
+            summary.get("persisted"),
+            summary.get("expected"),
         )
         return 1
+    if summary.get("quality_status") != "clean":
+        log.warning(
+            "Benchmark session %s completed with model quality/reliability issues. "
+            "All outcomes were persisted; inspect per-model failures and schema results.",
+            outcome.get("session_number"),
+        )
     return 0
 
 
