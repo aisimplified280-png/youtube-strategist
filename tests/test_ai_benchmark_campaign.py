@@ -9,6 +9,7 @@ from core.ai_benchmark_campaign import (
     build_benchmark_plan,
     _run_with_transient_retry,
     _retry_delay_seconds,
+    _classify_session_status,
 )
 from core.ai_benchmark import load_synthetic_benchmark_cases
 from core.ai_model_registry import get_all_free_benchmark_models, get_model_record
@@ -136,6 +137,16 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
             for fixture_id in expected_ids:
                 self.assertIn(fixture_id, ids)
 
+
+    def test_session_completion_depends_on_persisted_outcomes_not_model_success(self):
+        # A model failure or schema failure is a benchmark result, not a lost run.
+        self.assertEqual(_classify_session_status(15, 15), "completed")
+
+    def test_session_is_partial_when_some_terminal_outcomes_were_not_persisted(self):
+        self.assertEqual(_classify_session_status(15, 14), "partial")
+
+    def test_session_fails_when_no_outcomes_were_persisted(self):
+        self.assertEqual(_classify_session_status(15, 0), "failed")
 
     def test_transient_provider_429_is_retried_once_with_backoff(self):
         calls = []
