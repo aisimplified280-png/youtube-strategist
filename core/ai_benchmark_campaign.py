@@ -337,7 +337,9 @@ def _finish_session(
         payload={
             "status": status,
             "finished_at": datetime.now(timezone.utc).isoformat(),
-            "completed_results": int(summary.get("persisted") or 0),
+            # Preserve the existing dashboard contract: completed_results
+            # counts successful model responses; failed/skipped are separate.
+            "completed_results": int(summary.get("succeeded") or 0),
             "failed_results": int(summary.get("failed") or 0),
             "skipped_results": int(summary.get("skipped") or 0),
             "summary": dict(summary),
