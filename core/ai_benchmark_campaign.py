@@ -307,6 +307,17 @@ def claim_campaign_session(
     return result
 
 
+def _classify_session_status(expected_results: int, persisted_results: int) -> str:
+    """Classify execution completeness independently from model quality."""
+    expected = max(0, int(expected_results))
+    persisted = max(0, int(persisted_results))
+    if expected > 0 and persisted >= expected:
+        return "completed"
+    if persisted > 0:
+        return "partial"
+    return "failed"
+
+
 def _finish_session(
     config: Mapping[str, Any],
     claim: Mapping[str, Any],
@@ -503,12 +514,7 @@ def run_campaign_session(
     # benchmark outcomes and remain explicit in each row and in quality_status.
     # A session is complete only when every planned model/task pair has a stored
     # terminal outcome; missing persistence still fails closed.
-    if persisted_results == len(plan):
-        status = "completed"
-    elif persisted_results:
-        status = "partial"
-    else:
-        status = "failed"
+    status = _classify_session_status(len(plan), persisted_results)
     _finish_session(config, claim, status=status, summary=summary)
 
     outcome = {
