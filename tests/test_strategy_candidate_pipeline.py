@@ -141,6 +141,65 @@ class MetadataCandidatePipelineTests(unittest.TestCase):
         )
         self.assertEqual(result, [])
 
+    def test_measured_ctr_fallback_fills_remaining_slots_after_model_candidate(self):
+        snapshot = {
+            "opportunities": [
+                {
+                    "video_id": "abcDEF12345",
+                    "title": "AI tools",
+                    "impressions": None,
+                    "reasons": ["2 views in the scan period."],
+                    "current_metadata": {"title": "AI tools", "description": "", "tags": []},
+                },
+                *[
+                    {
+                        "video_id": video_id,
+                        "title": f"AI tutorial {index}",
+                        "impressions": 500 + index,
+                        "reasons": ["Thumbnail CTR is 1.2% versus a 5.0% same-period peer median."],
+                        "current_metadata": {
+                            "title": f"AI tutorial {index}",
+                            "description": "Source description",
+                            "tags": [],
+                        },
+                    }
+                    for index, video_id in enumerate(
+                        ("secondVID001", "thirdVID000", "fourthVID00"), start=2
+                    )
+                ],
+            ]
+        }
+        result = _metadata_candidates(
+            snapshot,
+            {"metadata_candidates": [self.candidate]},
+            limit=3,
+        )
+        self.assertEqual(
+            [item["video_id"] for item in result],
+            ["abcDEF12345", "secondVID001", "thirdVID000"],
+        )
+        self.assertTrue(all(item["decision"] == "review" for item in result))
+        self.assertTrue(all(item["diagnosis"] == "packaging" for item in result[1:]))
+
+    def test_ctr_fallback_deduplicates_model_candidate_and_respects_limit(self):
+        snapshot = {
+            "opportunities": [{
+                "video_id": "abcDEF12345",
+                "title": "AI tools",
+                "impressions": 500,
+                "reasons": ["Thumbnail CTR is 1.2% versus a 5.0% peer median."],
+                "current_metadata": {"title": "AI tools", "description": "", "tags": []},
+            }]
+        }
+        result = _metadata_candidates(
+            snapshot,
+            {"metadata_candidates": [self.candidate]},
+            limit=3,
+        )
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["video_id"], "abcDEF12345")
+        self.assertTrue(result[0]["metadata_audit_only"])
+
     def test_metadata_quality_candidate_stays_review_only_even_with_ctr_evidence(self):
         snapshot = {
             "opportunities": [{

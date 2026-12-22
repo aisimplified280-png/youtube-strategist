@@ -71,11 +71,21 @@ def main() -> int:
         )
         return 1
     if summary.get("quality_status") != "clean":
-        log.warning(
-            "Benchmark session %s completed with model quality/reliability issues. "
-            "All outcomes were persisted; inspect per-model failures and schema results.",
+        log.error(
+            "Benchmark session %s persisted every planned outcome but failed quality gates: "
+            "%s succeeded, %s failed, %s skipped, schema_pass=%s/%s. "
+            "Inspect per-model failures and schema results; this is not a clean benchmark run.",
             outcome.get("session_number"),
+            summary.get("succeeded"),
+            summary.get("failed"),
+            summary.get("skipped"),
+            summary.get("schema_passed"),
+            summary.get("succeeded"),
         )
+        # Keep the campaign session marked completed in Supabase because all
+        # outcomes are durable, but fail the GitHub job so quality regressions
+        # cannot masquerade as healthy green benchmark runs.
+        return 2
     return 0
 
 

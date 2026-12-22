@@ -335,35 +335,46 @@ def _metadata_candidates(snapshot: dict, strategy_report: dict, limit: int = 3) 
         if len(selected) >= limit:
             break
 
-    # Deterministic fallback is reserved for directly measured CTR packaging issues.
-    # It can only create a review item and never auto-publish.
-    if not selected:
-        for evidence in opportunities:
-            reasons = evidence.get("reasons") or []
-            impressions = evidence.get("impressions")
-            if (
-                any(isinstance(reason, str) and reason.startswith("Thumbnail CTR is ") for reason in reasons)
-                and isinstance(impressions, (int, float))
-                and not isinstance(impressions, bool)
-                and impressions >= 50
-                and isinstance(evidence.get("current_metadata"), dict)
-                and evidence["current_metadata"].get("title")
-            ):
-                selected.append({
-                    **evidence,
-                    "confidence": None,
-                    "decision": "review",
-                    "diagnosis": "packaging",
-                    "fields_to_modify": [],
-                    "proposed_title": "",
-                    "proposed_description": "",
-                    "proposed_tags": [],
-                    "proposed_hashtags": [],
-                    "factual_evidence": "",
-                    "rationale": "Deterministic fallback: measured packaging bottleneck identified but Gemini proposal was absent. Held for owner review.",
-                })
-            if len(selected) >= limit:
-                break
+    # Fill unused recommendation slots with independently measured CTR bottlenecks.
+    # Previously this fallback ran only when the model returned zero candidates, so
+    # a single model suggestion suppressed every other eligible evidence-backed item.
+    # These deterministic additions are review-only and never authorize publishing.
+    selected_ids = {str(item.get("video_id") or "") for item in selected}
+    for evidence in opportunities:
+        if len(selected) >= limit:
+            break
+        video_id = str(evidence.get("video_id") or "")
+        if not video_id or video_id in selected_ids:
+            continue
+        reasons = evidence.get("reasons") or []
+        impressions = evidence.get("impressions")
+        if not (
+            any(isinstance(reason, str) and reason.startswith("Thumbnail CTR is ") for reason in reasons)
+            and isinstance(impressions, (int, float))
+            and not isinstance(impressions, bool)
+            and impressions >= 50
+            and isinstance(evidence.get("current_metadata"), dict)
+            and evidence["current_metadata"].get("title")
+        ):
+            continue
+        selected.append({
+            **evidence,
+            "confidence": None,
+            "decision": "review",
+            "diagnosis": "packaging",
+            "fields_to_modify": [],
+            "proposed_title": "",
+            "proposed_description": "",
+            "proposed_tags": [],
+            "proposed_hashtags": [],
+            "factual_evidence": "",
+            "rationale": (
+                "Deterministic evidence-based fallback: measured thumbnail CTR bottleneck "
+                "with sufficient impressions. Held for owner review; no metadata is changed "
+                "until an explicit proposal is generated and approved."
+            ),
+        })
+        selected_ids.add(video_id)
     return selected
 
 def _prepare_gemini_metadata_proposals(youtube, candidates: list[dict]) -> list[dict]:
