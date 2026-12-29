@@ -9,6 +9,7 @@ import os
 import secrets
 import time
 from typing import Any
+from datetime import datetime, timezone
 from urllib.parse import urlencode, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -528,6 +529,24 @@ class GoogleOwnerOAuthProvider:
         )
 
 
+    async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+        client_id = getattr(token, "client_id", None)
+        if client_id:
+            db = self._db()
+            db._request(
+                "DELETE",
+                "mcp_oauth_refresh_tokens",
+                params={"client_id": f"eq.{client_id}"},
+                prefer="return=minimal",
+            )
+            # The signed access token verifier also checks registration presence;
+            # removing the client invalidates all issued access tokens immediately.
+            db._request(
+                "DELETE",
+                "mcp_oauth_clients",
+                params={"client_id": f"eq.{client_id}"},
+                prefer="return=minimal",
+            )
 def load_youtube_credentials(store, owner_key: str, state_secret: str) -> Credentials:
     """Decrypt and refresh the app's existing owner YouTube OAuth grant.
 
@@ -571,9 +590,7 @@ def load_youtube_credentials(store, owner_key: str, state_secret: str) -> Creden
             },
             payload={
                 "encrypted_payload": encrypted,
-                "updated_at": __import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ).isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             },
             prefer="return=minimal",
         )
@@ -581,21 +598,3 @@ def load_youtube_credentials(store, owner_key: str, state_secret: str) -> Creden
         raise RuntimeError("YouTube OAuth credentials are expired. Reconnect YouTube in the Strategist app.")
     return credentials
 
-    async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        client_id = getattr(token, "client_id", None)
-        if client_id:
-            db = self._db()
-            db._request(
-                "DELETE",
-                "mcp_oauth_refresh_tokens",
-                params={"client_id": f"eq.{client_id}"},
-                prefer="return=minimal",
-            )
-            # The signed access token verifier also checks registration presence;
-            # removing the client invalidates all issued access tokens immediately.
-            db._request(
-                "DELETE",
-                "mcp_oauth_clients",
-                params={"client_id": f"eq.{client_id}"},
-                prefer="return=minimal",
-            )
