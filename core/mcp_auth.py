@@ -202,7 +202,7 @@ class GoogleOwnerOAuthProvider:
         )
         return rows[0].get("payload") if rows else None
 
-    def finish_google_login(self, state: str, claims: dict[str, Any]) -> str:
+    async def finish_google_login(self, state: str, claims: dict[str, Any]) -> str:
         pending = self._take_pending_login(state)
         if pending is None:
             raise ValueError("Google authorization state is missing, expired, or already used.")
@@ -218,7 +218,7 @@ class GoogleOwnerOAuthProvider:
             raise PermissionError("This verified Google account is not authorized for the configured YouTube channel.")
 
         client_id = str(pending.get("client_id") or "")
-        client = __import__("asyncio").run(self.get_client(client_id))
+        client = await self.get_client(client_id)
         if client is None:
             raise ValueError("The MCP client registration no longer exists.")
 
