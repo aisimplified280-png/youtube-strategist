@@ -1,0 +1,137 @@
+# Gemini MCP integration
+
+This is a separately deployable, owner-only MCP service for Gemini Apps Developer Mode and Gemini CLI. It reuses the existing Strategist's owner-scoped Supabase records, encrypted YouTube OAuth grant and metadata validation. It does not modify the Streamlit runtime or scheduled workers.
+
+## First-release tools
+
+The remote MCP endpoint is the public HTTPS URL followed by /mcp.
+
+| Tool | Capability |
+|---|---|
+| get_channel_overview | Channel totals and counts of pending Strategist/Metadata Editor reviews |
+| get_latest_strategy_runs | Daily, weekly and monthly run status and model names |
+| get_pending_review_queue | Pending strategist proposals and Metadata Editor drafts |
+| get_video_metadata | Current editable metadata for one owner-uploaded video |
+| get_video_analytics | Native daily metrics, only when the existing YouTube policy gate allows external AI use |
+| create_metadata_review_proposal | Creates a pending Metadata Editor draft; never publishes |
+
+There is deliberately no publish, approval, deletion, autonomous-settings, arbitrary-SQL or OAuth-vault tool.
+
+The Analytics/Reporting policy gate is preserved. When STRATEGY_DERIVED_METRICS_ALLOWED is not true, private Analytics/Reporting evidence is withheld from MCP responses and the get_video_analytics tool is blocked. Keep the flag false unless YouTube has approved the API client's additional derived-metrics use case. The channel's Data API totals and current public metadata remain available.
+
+The metadata draft tool only changes the existing Metadata Editor review queue. It validates title, description and tags, reads live owner-upload metadata, computes the same proposal digest used by the app, deduplicates identical pending proposals and saves status pending_review. It never calls the YouTube write API. The owner must approve the exact proposal in the existing app before any publication can happen.
+
+## Runtime configuration
+
+Set these as Cloud Run environment variables or Secret Manager references. Do not commit credentials.
+
+| Variable | Purpose |
+|---|---|
+| MCP_PUBLIC_BASE_URL | Public HTTPS Cloud Run origin, without trailing slash |
+| MCP_GOOGLE_CLIENT_ID | Google OAuth Web Client ID for the MCP owner's sign-in |
+| MCP_GOOGLE_CLIENT_SECRET | Matching Google OAuth Web Client secret |
+| MCP_OWNER_EMAIL | Exact verified Google email authorized to use the connected channel |
+| MCP_TOKEN_SIGNING_SECRET | Random secret of at least 32 characters for signing MCP access tokens |
+| SUPABASE_URL | Existing Supabase project URL |
+| SUPABASE_SERVICE_ROLE_KEY | Existing Supabase service-role key |
+| YOUTUBE_STRATEGIST_STATE_SECRET | Existing secret used to decrypt the stored YouTube OAuth grant |
+| STRATEGY_DERIVED_METRICS_ALLOWED | Existing YouTube policy gate; keep false until approval |
+| MCP_ALLOWED_ORIGINS | Optional comma-separated browser origins; defaults to Gemini web origins |
+
+The Google OAuth Web Client must include this exact Authorized redirect URI:
+
+    https://YOUR-SERVICE-URL/oauth/google/callback
+
+Use the same Google Cloud OAuth project as the existing Strategist sign-in where practical, and add the MCP callback URL to its Authorized redirect URIs. The MCP service requests only OpenID Connect identity scopes (openid email profile) from Google. It does not request another YouTube authorization grant; YouTube API calls reuse the existing encrypted owner grant.
+
+The Google identity's verified email must match MCP_OWNER_EMAIL. The ID token subject is also bound to the existing Supabase owner key using the same SHA-256(OpenID subject) derivation as SupabasePersistentStore. The YouTube account is revalidated against the configured channel ID for each tool invocation. Do not set MCP_OWNER_EMAIL to an email that differs from the Google identity used by the Streamlit app.
+
+## Required Supabase migration
+
+Before deploying the service, apply:
+
+    supabase/migrations/20261229213000_gemini_mcp_oauth_state.sql
+
+This migration creates service-role-only tables for dynamic MCP client registrations, pending Google sign-ins and single-use authorization codes. Pending sign-ins and authorization codes expire automatically at the application layer and are pruned during new authorization requests. These records allow OAuth to survive Cloud Run scale-to-zero and restarts; no process-local login state or sticky instance is required.
+
+## Deploy to Google Cloud Run
+
+The MCP service has its own container and image definition. It does not change the Streamlit app.
+
+1. Enable Cloud Run, Cloud Build and Artifact Registry in the Google Cloud project.
+2. Build the image from the repository root:
+
+    gcloud builds submit --tag REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY/youtube-strategist-mcp:latest --file Dockerfile.mcp .
+
+3. Deploy the service:
+
+    gcloud run deploy youtube-strategist-mcp \
+      --image REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY/youtube-strategist-mcp:latest \
+      --region REGION --allow-unauthenticated --max 3 --min 0 --port 8080
+
+The network endpoint must be reachable so Gemini can access OAuth discovery, authorize and MCP routes. Tools are not public: the MCP endpoint requires an OAuth bearer token, Google sign-in is restricted to the configured owner email, and each YouTube request verifies the existing owner grant and channel ID. Cloud Run's unauthenticated ingress is only for reaching the OAuth/MCP protocol endpoints; it does not bypass MCP authentication.
+
+4. Set the variables above. Use Secret Manager for secrets. Set MCP_PUBLIC_BASE_URL to the HTTPS Cloud Run service URL.
+5. Verify that /health returns only liveness status. The MCP endpoint should return an OAuth challenge when called without a bearer token.
+
+A Secret Manager-backed configuration update can use:
+
+    gcloud run services update youtube-strategist-mcp \
+      --region REGION \
+      --set-env-vars MCP_PUBLIC_BASE_URL=https://YOUR-SERVICE-URL,MCP_OWNER_EMAIL=OWNER_EMAIL \
+      --set-secrets MCP_GOOGLE_CLIENT_ID=MCP_GOOGLE_CLIENT_ID:latest,\
+    MCP_GOOGLE_CLIENT_SECRET=MCP_GOOGLE_CLIENT_SECRET:latest,\
+    MCP_TOKEN_SIGNING_SECRET=MCP_TOKEN_SIGNING_SECRET:latest,\
+    SUPABASE_URL=SUPABASE_URL:latest,\
+    SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,\
+    YOUTUBE_STRATEGIST_STATE_SECRET=YOUTUBE_STRATEGIST_STATE_SECRET:latest
+
+Create the secrets in Secret Manager before running the command. Never paste their values into GitHub, the Gemini prompt or this documentation.
+
+## Connect Gemini Apps Developer Mode
+
+1. Open Gemini in a browser and open Settings > Gemini Apps Developer Mode, or navigate to https://gemini.google.com/devmode.
+2. Choose + Create new and enter https://YOUR-SERVICE-URL/mcp as the MCP Server URL.
+3. Under Authentication, choose Dynamic Client Registration.
+4. Connect and complete Google sign-in using the exact owner account configured above.
+5. Open Tool Schemas and confirm the six tools are visible. Read-only tools should show read-only annotations; the metadata draft tool is non-destructive but writes a review item.
+6. Try get_channel_overview and get_latest_strategy_runs. Then use get_video_metadata with one of your own video IDs.
+7. To stage a metadata suggestion, ask Gemini to use create_metadata_review_proposal. Confirm that the draft appears in the existing Metadata Editor queue and that YouTube Studio metadata remains unchanged until you approve it manually.
+
+The Developer Mode inspector includes tool schemas and an event log for request/response inspection. Use it to verify authentication failures, tool responses and safety annotations.
+
+## Connect Gemini CLI
+
+Gemini CLI also supports remote Streamable HTTP MCP servers. Add the endpoint to ~/.gemini/settings.json:
+
+    {
+      "mcpServers": {
+        "youtube-strategist": {
+          "httpUrl": "https://YOUR-SERVICE-URL/mcp",
+          "timeout": 30000,
+          "trust": false,
+          "description": "Owner-only AI Simplified Lab YouTube Strategist"
+        }
+      }
+    }
+
+Start Gemini CLI and complete the OAuth sign-in when prompted. Keep trust false so tool use remains subject to user confirmation.
+
+## Local test
+
+Install the isolated MCP requirements and run:
+
+    pip install -r requirements-mcp.txt
+    MCP_PUBLIC_BASE_URL=http://localhost:8080 uvicorn mcp_server:app --host 127.0.0.1 --port 8080
+
+For local Google sign-in, add http://localhost:8080/oauth/google/callback as an Authorized redirect URI on a development Google OAuth Web Client. Set the local environment variables and point Gemini CLI at http://localhost:8080/mcp. Do not use production Supabase credentials or the production YouTube OAuth grant for local development unless you intend to access the live owner channel.
+
+## Security and operational boundaries
+
+- OAuth authorization uses Authorization Code + PKCE. Google ID tokens are signature-verified, audience-checked and nonce-checked. Both email_verified and the exact configured owner email are required.
+- Dynamic client registrations, pending Google login state and one-use authorization codes are stored in Supabase service-role-only tables. State and code values are SHA-256 hashed before storage.
+- MCP access tokens are HMAC-signed, resource/audience-bound and expire after eight hours. No refresh token is issued; Gemini must re-authenticate through Google after expiry.
+- The service-role key and YouTube OAuth decryption secret stay on the server. Neither is returned by a tool.
+- The health endpoint is intentionally unauthenticated and exposes no channel data or configuration.
+- Tool results and schema descriptions state that review proposals are not publications. The server contains no publish or approve tools.
+- Do not add publishing, approval, autonomous-policy changes, arbitrary database queries or OAuth credential retrieval without a separate security review and tests.
