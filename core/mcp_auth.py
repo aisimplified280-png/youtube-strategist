@@ -20,6 +20,7 @@ from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
     AuthorizationParams,
+    OAuthAuthorizationServerProvider,
     RefreshToken,
     construct_redirect_uri,
 )
@@ -39,7 +40,9 @@ GOOGLE_REDIRECT_HOSTS = frozenset({
 LOOPBACK_REDIRECT_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-class GoogleOwnerOAuthProvider:
+class GoogleOwnerOAuthProvider(
+    OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]
+):
     """MCP OAuth server that delegates sign-in to Google and gates by verified email.
 
     Client registrations, pending Google sign-ins and one-time authorization codes
@@ -322,7 +325,6 @@ class GoogleOwnerOAuthProvider:
             redirect_uri=data["redirect_uri"],
             redirect_uri_provided_explicitly=data["redirect_uri_provided_explicitly"],
             resource=data["resource"],
-            subject=data["subject"],
         )
 
     async def exchange_authorization_code(
