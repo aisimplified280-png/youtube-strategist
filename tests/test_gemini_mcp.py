@@ -1,15 +1,19 @@
 """Security-boundary tests for the Gemini MCP integration."""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 if importlib.util.find_spec("mcp") is None:
     raise unittest.SkipTest("The MCP SDK is installed only in the isolated MCP service test environment.")
 
 from core.mcp_auth import GoogleOwnerOAuthProvider
+from mcp.server.auth.provider import AuthorizationCode
+from mcp.shared.auth import OAuthClientInformationFull
 from mcp_server import build_metadata_proposal
 
 
@@ -81,6 +85,42 @@ class OAuthTokenTests(unittest.TestCase):
             email="not-the-owner@example.com",
         )
         self.assertIsNone(self.provider._decode_access_token(token))
+
+    def test_authorization_code_exchange_uses_sdk_model_and_persisted_owner_identity(self):
+        client = OAuthClientInformationFull(
+            client_id="registered-client",
+            redirect_uris=["https://oauth-redirect.googleusercontent.com/r/custom-mcp-123"],
+            token_endpoint_auth_method="none",
+        )
+        payload = {
+            "client_id": "registered-client",
+            "scopes": ["channel.read", "metadata.draft"],
+            "expires_at": int(time.time()) + 300,
+            "code_challenge": "pkce-challenge",
+            "redirect_uri": "https://oauth-redirect.googleusercontent.com/r/custom-mcp-123",
+            "redirect_uri_provided_explicitly": True,
+            "resource": "https://mcp.example.test/mcp",
+            "subject": "stable-google-subject",
+            "email": "owner@example.com",
+        }
+        store = MagicMock()
+        store._request.side_effect = [
+            [{"payload": payload}],
+            [{"payload": payload}],
+            [],
+        ]
+        with patch.object(self.provider, "_db", return_value=store):
+            authorization_code = asyncio.run(
+                self.provider.load_authorization_code(client, "one-time-code")
+            )
+            self.assertIsInstance(authorization_code, AuthorizationCode)
+            result = asyncio.run(
+                self.provider.exchange_authorization_code(client, authorization_code)
+            )
+        decoded = self.provider._decode_access_token(result.access_token)
+        self.assertEqual(decoded["sub"], "stable-google-subject")
+        self.assertEqual(decoded["email"], "owner@example.com")
+        self.assertTrue(result.refresh_token)
 
     def test_gemini_official_redirect_variants_are_allowed(self):
         client = SimpleNamespace(redirect_uris=[
