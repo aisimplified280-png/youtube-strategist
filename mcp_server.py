@@ -546,8 +546,10 @@ allowed_origins = [
     ).split(",")
     if item.strip()
 ]
+host_name = urlsplit(PUBLIC_BASE_URL).hostname or base_host
+host_wildcard = f"[{host_name}]:*" if ":" in host_name else f"{host_name}:*"
 transport_security = TransportSecuritySettings(
-    allowed_hosts=[base_host, f"{base_host}:*"],
+    allowed_hosts=[base_host, host_wildcard],
     allowed_origins=allowed_origins,
 )
 # MCPServer supplies the tool registry; its SDK low-level HTTP adapter adds OAuth
