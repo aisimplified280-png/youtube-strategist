@@ -27,6 +27,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.auth import OAuthClientInformationFull
 from mcp_types import ToolAnnotations
 from pydantic import AnyUrl
+from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import youtube_analytics_connector as connector
@@ -486,7 +487,7 @@ async def health():
 
 
 @app.get("/oauth/google/callback")
-async def google_oauth_callback(request_state: str = "", code: str = "", state: str = "", error: str = ""):
+async def google_oauth_callback(code: str = "", state: str = "", error: str = ""):
     # Query values are explicit so the route does not expose Google tokens or user
     # information in responses or logs.
     if error or not code or not state:
@@ -521,7 +522,7 @@ async def google_oauth_callback(request_state: str = "", code: str = "", state: 
         )
         if claims.get("nonce") != pending.get("nonce"):
             raise PermissionError("Google sign-in nonce validation failed.")
-        redirect_uri = oauth_provider.finish_google_login(state, claims)
+        redirect_uri = await oauth_provider.finish_google_login(state, claims)
         return RedirectResponse(redirect_uri, status_code=302)
     except Exception as exc:
         oauth_provider.discard_pending_login(state)
@@ -561,3 +562,18 @@ mcp_http_app = mcp._lowlevel_server.streamable_http_app(
     auth_server_provider=oauth_provider,
 )
 app.mount("/", mcp_http_app)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Last-Event-ID",
+        "Mcp-Method",
+        "Mcp-Name",
+        "Mcp-Protocol-Version",
+        "Mcp-Session-Id",
+    ],
+    expose_headers=["Mcp-Session-Id", "WWW-Authenticate"],
+)
