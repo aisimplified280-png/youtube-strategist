@@ -88,21 +88,22 @@ A Secret Manager-backed configuration update can use:
 
 Create the secrets in Secret Manager before running the command. Never paste their values into GitHub, the Gemini prompt or this documentation.
 
-## Connect Gemini Apps
+## Connect with Gemini Apps Developer Mode
 
-Google's current end-user connection flow is through Connected Apps. Gemini Developer Mode is the developer inspector for debugging, validating tool schemas and testing custom apps; it is not the normal end-user connection screen.
+This is the direct custom-MCP connection flow documented by Google for testing an HTTPS MCP server before registering it in the Connected Console.
 
-1. Open https://gemini.google.com in the browser.
-2. Open **Settings → Connected Apps**. If Connected Apps is nested under Personal Intelligence, open that section first.
-3. Under **Custom apps**, choose **Add a custom app**.
-4. Enter `https://YOUR-SERVICE-URL/mcp` as the MCP server URL.
-5. Continue through the connection flow. The server supports Dynamic Client Registration (DCR), then redirects to Google sign-in. Complete sign-in with the exact owner account configured above.
-6. Once linked, invoke it in a Gemini prompt with `@AI Simplified Lab YouTube Strategist`. Test `get_channel_overview` and `get_latest_strategy_runs` first.
-7. To stage a metadata suggestion, ask Gemini to use `create_metadata_review_proposal`. Confirm that the draft appears in the existing Metadata Editor queue and that YouTube Studio metadata remains unchanged until you approve it manually.
+1. Open Gemini in your browser and go to **Settings → Gemini Apps Developer Mode**, or open https://gemini.google.com/devmode.
+2. In the **Choose an app** dialog, select **+ Create new**.
+3. In **Connect to an MCP server**, enter `https://YOUR-SERVICE-URL/mcp` as the public HTTPS endpoint.
+4. Continue through the security/privacy confirmation. The server supports Dynamic Client Registration (DCR), so no pre-registered client secret needs to be entered manually.
+5. In the save dialog, name the app **AI Simplified Lab YouTube Strategist** and verify the six available tools.
+6. In the right-hand **Authentication** tab, select **Dynamic Client Registration** and save. Complete the Google owner sign-in flow when prompted.
+7. In **Tool Schemas**, verify the tools and safety badges. In the chat pane, test `get_channel_overview` and `get_latest_strategy_runs`. Use the **Event Log** to inspect the actual tool requests and responses.
+8. To stage a metadata suggestion, ask Gemini to use `create_metadata_review_proposal`. Confirm that the draft appears in the existing Metadata Editor queue and that YouTube Studio metadata remains unchanged until you approve it manually.
 
-For developer inspection, open Gemini Developer Mode from the Gemini web app and use its tool schema and event-log views to validate discovery and tool requests.
+Google documents Developer Mode as an interactive workspace for custom MCP apps, schema inspection, Event Log diagnostics and authentication testing. The normal consumer **Settings → Connected Apps → Custom apps** flow is a separate way to link a custom server for everyday use.
 
-**Availability limitation:** Google's current help page says custom Connected Apps require users to be at least 18 and in the United States, using a personal Google Account with History enabled; custom apps are currently English-only. This means the normal Gemini Apps custom-app flow may not be available to an account in India. Check the current eligibility message in your Gemini account. The same MCP endpoint can still be used through Gemini CLI or another MCP-compatible client without depending on Gemini Apps custom-app eligibility.
+**Regional availability:** Google's current consumer help page says ordinary custom Connected Apps require users to be at least 18 and in the United States, use a personal Google Account and have History enabled. That US requirement is stated for the regular Connected Apps flow. Google's Developer Mode guide separately documents direct custom-MCP testing, but account access can still vary; try the direct Developer Mode path shown above in your Gemini account. If that workspace is unavailable, use Gemini CLI or another MCP-compatible client with the same endpoint.
 
 ## Connect Gemini CLI
 
