@@ -1,9 +1,13 @@
 """Security-boundary tests for the Gemini MCP integration."""
 from __future__ import annotations
 
+import importlib.util
 import time
 import unittest
 from types import SimpleNamespace
+
+if importlib.util.find_spec("mcp") is None:
+    raise unittest.SkipTest("The MCP SDK is installed only in the isolated MCP service test environment.")
 
 from core.mcp_auth import GoogleOwnerOAuthProvider
 from mcp_server import build_metadata_proposal
