@@ -44,7 +44,7 @@ The Google OAuth Web Client must include this exact Authorized redirect URI:
 
 Use the same Google Cloud OAuth project as the existing Strategist sign-in where practical, and add the MCP callback URL to its Authorized redirect URIs. The MCP service requests only OpenID Connect identity scopes (openid email profile) from Google. It does not request another YouTube authorization grant; YouTube API calls reuse the existing encrypted owner grant.
 
-The Google identity's verified email must match MCP_OWNER_EMAIL. The ID token subject is also bound to the existing Supabase owner key using the same SHA-256(OpenID subject) derivation as SupabasePersistentStore. The YouTube account is revalidated against the configured channel ID for each tool invocation. Do not set MCP_OWNER_EMAIL to an email that differs from the Google identity used by the Streamlit app.
+The Google identity's verified email must match MCP_OWNER_EMAIL. The ID token subject is also bound to the existing Supabase owner key using the same SHA-256(OpenID subject) derivation as SupabasePersistentStore. The YouTube account is revalidated against the configured channel ID for each tool invocation. Dynamic client registration accepts only Google's official Gemini redirect hosts (production, sandbox and test /r/ and /a/ paths) or localhost loopback redirects for Gemini CLI. Do not set MCP_OWNER_EMAIL to an email that differs from the Google identity used by the Streamlit app.
 
 ## Required Supabase migration
 
@@ -130,7 +130,7 @@ For local Google sign-in, add http://localhost:8080/oauth/google/callback as an 
 
 - OAuth authorization uses Authorization Code + PKCE. Google ID tokens are signature-verified, audience-checked and nonce-checked. Both email_verified and the exact configured owner email are required.
 - Dynamic client registrations, pending Google login state and one-use authorization codes are stored in Supabase service-role-only tables. State and code values are SHA-256 hashed before storage.
-- MCP access tokens are HMAC-signed, resource/audience-bound and expire after eight hours. No refresh token is issued; Gemini must re-authenticate through Google after expiry.
+- MCP access tokens are HMAC-signed, resource/audience-bound and expire after eight hours. A hashed refresh token is stored in the service-role-only Supabase table with a 90-day inactivity expiry that is extended on refresh; the same refresh token is returned rather than rotated. Revoking a client removes its registration and refresh tokens, which also invalidates its signed access tokens.
 - The service-role key and YouTube OAuth decryption secret stay on the server. Neither is returned by a tool.
 - The health endpoint is intentionally unauthenticated and exposes no channel data or configuration.
 - Tool results and schema descriptions state that review proposals are not publications. The server contains no publish or approve tools.
