@@ -219,6 +219,12 @@ Run all unit tests across the connector, security gate, token store, workspace U
 python -m unittest discover tests
 ```
 
+## Gemini MCP server
+
+A separately deployable, owner-only MCP service is available for Gemini Apps Developer Mode and Gemini CLI. It exposes channel overview, strategy run status, pending review items, owned video metadata and review-only metadata draft creation. Private YouTube Analytics/Reporting metrics remain gated by the existing YouTube derived-metrics approval flag. The MCP service has no publishing or approval tool and does not change the Streamlit runtime.
+
+See [docs/MCP_INTEGRATION.md](docs/MCP_INTEGRATION.md) for OAuth configuration, the required Supabase migration, Cloud Run deployment and Gemini connection steps. Build it with `Dockerfile.mcp` and the isolated `requirements-mcp.txt`; do not add the MCP dependencies to the Streamlit runtime.
+
 ## Licence
 
 MIT. Use it, change it, ship it.
