@@ -23,9 +23,8 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.shared.auth import OAuthClientInformationFull
 from mcp_types import ToolAnnotations
-from pydantic import AnyUrl
+from pydantic import AnyHttpUrl
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -376,8 +375,8 @@ oauth_provider = GoogleOwnerOAuthProvider(
     token_signing_secret=os.getenv("MCP_TOKEN_SIGNING_SECRET", ""),
 )
 auth_settings = AuthSettings(
-    issuer_url=AnyUrl(PUBLIC_BASE_URL),
-    resource_server_url=AnyUrl(RESOURCE_URL),
+    issuer_url=AnyHttpUrl(PUBLIC_BASE_URL),
+    resource_server_url=AnyHttpUrl(RESOURCE_URL),
     required_scopes=["channel.read"],
     scopes_supported=SCOPES,
     client_registration_options=ClientRegistrationOptions(
