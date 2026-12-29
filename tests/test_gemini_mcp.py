@@ -43,7 +43,9 @@ class OAuthTokenTests(unittest.TestCase):
             subject="stable-google-subject",
             email="owner@example.com",
         )
-        tampered = token[:-1] + ("A" if token[-1] != "A" else "B")
+        encoded, signature = token.split(".", 1)
+        tampered_encoded = ("A" if encoded[0] != "A" else "B") + encoded[1:]
+        tampered = tampered_encoded + "." + signature
         self.assertIsNone(self.provider._decode_access_token(tampered))
 
     def test_expired_token_is_rejected(self):
