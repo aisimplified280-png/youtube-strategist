@@ -11,6 +11,10 @@ import time
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
+from cryptography.fernet import Fernet, InvalidToken
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -522,6 +526,60 @@ class GoogleOwnerOAuthProvider:
             expires_in=ACCESS_TOKEN_TTL_SECONDS,
             scope=" ".join(requested_scopes),
         )
+
+
+def load_youtube_credentials(store, owner_key: str, state_secret: str) -> Credentials:
+    """Decrypt and refresh the app's existing owner YouTube OAuth grant.
+
+    This deliberately avoids importing the full Batch Metadata worker into the
+    lightweight MCP service. The encryption derivation and database record shape
+    match worker._cipher and worker._get_owner_credentials.
+    """
+    if len(state_secret) < 32:
+        raise RuntimeError("YOUTUBE_STRATEGIST_STATE_SECRET must contain at least 32 characters.")
+    digest = hashlib.sha256(
+        ("ai-simplified-lab-oauth-token-store:" + state_secret).encode("utf-8")
+    ).digest()
+    cipher = Fernet(base64.urlsafe_b64encode(digest))
+    rows = store._request(
+        "GET",
+        "owner_oauth_credentials",
+        params={
+            "owner_key": f"eq.{owner_key}",
+            "purpose": "eq.youtube",
+            "select": "encrypted_payload,revoked",
+            "limit": "1",
+        },
+    )
+    if not rows or rows[0].get("revoked"):
+        raise RuntimeError("The owner's stored YouTube OAuth grant is missing or revoked.")
+    try:
+        raw = cipher.decrypt(rows[0]["encrypted_payload"].encode("ascii")).decode("utf-8")
+        credentials = Credentials.from_authorized_user_info(json.loads(raw))
+    except (InvalidToken, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("The stored YouTube OAuth grant could not be decrypted.") from exc
+
+    if credentials.expired and credentials.refresh_token:
+        credentials.refresh(Request())
+        encrypted = cipher.encrypt(credentials.to_json().encode("utf-8")).decode("ascii")
+        store._request(
+            "PATCH",
+            "owner_oauth_credentials",
+            params={
+                "owner_key": f"eq.{owner_key}",
+                "purpose": "eq.youtube",
+            },
+            payload={
+                "encrypted_payload": encrypted,
+                "updated_at": __import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ).isoformat(),
+            },
+            prefer="return=minimal",
+        )
+    if not credentials.valid:
+        raise RuntimeError("YouTube OAuth credentials are expired. Reconnect YouTube in the Strategist app.")
+    return credentials
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         client_id = getattr(token, "client_id", None)
