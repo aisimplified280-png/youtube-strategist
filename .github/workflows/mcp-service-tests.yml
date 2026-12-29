@@ -10,7 +10,7 @@ on:
       - "Dockerfile.mcp"
       - ".github/workflows/mcp-service-tests.yml"
   push:
-    branches: [main]
+    branches: [main, feat/gemini-mcp-integration]
     paths:
       - "core/mcp_auth.py"
       - "mcp_server.py"
