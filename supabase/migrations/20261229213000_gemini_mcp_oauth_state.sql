@@ -41,3 +41,21 @@ revoke all on table public.mcp_oauth_authorization_codes from anon, authenticate
 grant select, insert, update, delete on table public.mcp_oauth_clients to service_role;
 grant select, insert, update, delete on table public.mcp_oauth_pending_logins to service_role;
 grant select, insert, update, delete on table public.mcp_oauth_authorization_codes to service_role;
+
+create table if not exists public.mcp_oauth_refresh_tokens (
+    token_hash text primary key,
+    client_id text not null,
+    payload jsonb not null,
+    expires_at bigint not null,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists mcp_oauth_refresh_tokens_expiry_idx
+    on public.mcp_oauth_refresh_tokens (expires_at);
+
+create index if not exists mcp_oauth_refresh_tokens_client_idx
+    on public.mcp_oauth_refresh_tokens (client_id);
+
+alter table public.mcp_oauth_refresh_tokens enable row level security;
+revoke all on table public.mcp_oauth_refresh_tokens from anon, authenticated;
+grant select, insert, update, delete on table public.mcp_oauth_refresh_tokens to service_role;
