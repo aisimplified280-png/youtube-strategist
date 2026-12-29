@@ -9,7 +9,7 @@ import os
 import secrets
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -24,7 +24,14 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 ACCESS_TOKEN_TTL_SECONDS = 8 * 60 * 60
 AUTHORIZATION_CODE_TTL_SECONDS = 5 * 60
 PENDING_LOGIN_TTL_SECONDS = 10 * 60
+REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60
 ALLOWED_SCOPES = frozenset({"channel.read", "metadata.draft"})
+GOOGLE_REDIRECT_HOSTS = frozenset({
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+})
+LOOPBACK_REDIRECT_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class GoogleOwnerOAuthProvider:
@@ -74,7 +81,7 @@ class GoogleOwnerOAuthProvider:
         if now - self._last_prune < 300:
             return
         db = self._db()
-        for table in ("mcp_oauth_pending_logins", "mcp_oauth_authorization_codes"):
+        for table in ("mcp_oauth_pending_logins", "mcp_oauth_authorization_codes", "mcp_oauth_refresh_tokens"):
             db._request(
                 "DELETE",
                 table,
@@ -82,6 +89,35 @@ class GoogleOwnerOAuthProvider:
                 prefer="return=minimal",
             )
         self._last_prune = now
+
+    @staticmethod
+    def _validate_client_redirect_uris(client_info: OAuthClientInformationFull) -> None:
+        """Allow Gemini's official redirect hosts and local loopback OAuth clients only."""
+        redirect_uris = list(client_info.redirect_uris or [])
+        if not redirect_uris:
+            raise ValueError("The MCP client must register at least one redirect URI.")
+        for redirect_uri in redirect_uris:
+            parsed = urlsplit(str(redirect_uri))
+            host = (parsed.hostname or "").casefold()
+            google_redirect = (
+                parsed.scheme == "https"
+                and host in GOOGLE_REDIRECT_HOSTS
+                and (parsed.path.startswith("/r/") or parsed.path.startswith("/a/"))
+                and not parsed.username
+                and not parsed.password
+                and not parsed.fragment
+            )
+            local_redirect = (
+                parsed.scheme == "http"
+                and host in LOOPBACK_REDIRECT_HOSTS
+                and not parsed.username
+                and not parsed.password
+                and not parsed.fragment
+            )
+            if not (google_redirect or local_redirect):
+                raise ValueError(
+                    "Only official Gemini OAuth redirect URIs and localhost loopback redirects are allowed."
+                )
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         rows = self._db()._request(
@@ -96,6 +132,7 @@ class GoogleOwnerOAuthProvider:
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if not client_info.client_id:
             raise ValueError("Dynamic client registration did not return a client ID.")
+        self._validate_client_redirect_uris(client_info)
         serialized = client_info.model_dump(mode="json", by_alias=True, exclude_none=True)
         self._db()._request(
             "POST",
@@ -310,8 +347,27 @@ class GoogleOwnerOAuthProvider:
             subject=str(data["subject"]),
             email=str(data["email"]),
         )
+        refresh_token = f"refresh_{secrets.token_urlsafe(48)}"
+        refresh_expires_at = int(time.time()) + REFRESH_TOKEN_TTL_SECONDS
+        self._db()._request(
+            "POST",
+            "mcp_oauth_refresh_tokens",
+            payload={
+                "token_hash": self._hash(refresh_token),
+                "client_id": str(client.client_id),
+                "payload": {
+                    "scopes": list(data["scopes"]),
+                    "resource": data["resource"],
+                    "subject": data["subject"],
+                    "email": data["email"],
+                },
+                "expires_at": refresh_expires_at,
+            },
+            prefer="return=minimal",
+        )
         return OAuthToken(
             access_token=token,
+            refresh_token=refresh_token,
             token_type="Bearer",
             expires_in=ACCESS_TOKEN_TTL_SECONDS,
             scope=" ".join(data["scopes"]),
@@ -395,7 +451,28 @@ class GoogleOwnerOAuthProvider:
         client: OAuthClientInformationFull,
         refresh_token: str,
     ) -> RefreshToken | None:
-        return None
+        rows = self._db()._request(
+            "GET",
+            "mcp_oauth_refresh_tokens",
+            params={
+                "token_hash": f"eq.{self._hash(refresh_token)}",
+                "client_id": f"eq.{client.client_id}",
+                "expires_at": f"gt.{int(time.time())}",
+                "select": "payload,expires_at",
+                "limit": "1",
+            },
+        )
+        if not rows:
+            return None
+        payload = rows[0]["payload"]
+        return RefreshToken(
+            token=refresh_token,
+            client_id=str(client.client_id),
+            scopes=list(payload["scopes"]),
+            expires_at=int(rows[0]["expires_at"]),
+            resource=payload["resource"],
+            subject=payload["subject"],
+        )
 
     async def exchange_refresh_token(
         self,
@@ -403,13 +480,64 @@ class GoogleOwnerOAuthProvider:
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        raise ValueError("Refresh tokens are not supported; sign in with Google again.")
+        rows = self._db()._request(
+            "GET",
+            "mcp_oauth_refresh_tokens",
+            params={
+                "token_hash": f"eq.{self._hash(refresh_token.token)}",
+                "client_id": f"eq.{client.client_id}",
+                "expires_at": f"gt.{int(time.time())}",
+                "select": "payload",
+                "limit": "1",
+            },
+        )
+        if not rows:
+            raise ValueError("The refresh token is invalid, expired, or revoked.")
+        payload = rows[0]["payload"]
+        granted_scopes = list(payload["scopes"])
+        requested_scopes = list(scopes or granted_scopes)
+        if not set(requested_scopes).issubset(granted_scopes):
+            raise ValueError("The refresh request cannot increase the originally granted scopes.")
+        if payload.get("resource") != self.resource_url or payload.get("email") != self.owner_email:
+            raise ValueError("The refresh token is not valid for this MCP owner and resource.")
+        access_token = self._mint_access_token(
+            client_id=str(client.client_id),
+            scopes=requested_scopes,
+            subject=str(payload["subject"]),
+            email=str(payload["email"]),
+        )
+        # Persistent linking: retain the same refresh token and extend its
+        # inactivity expiry instead of rotating it on every refresh.
+        self._db()._request(
+            "PATCH",
+            "mcp_oauth_refresh_tokens",
+            params={"token_hash": f"eq.{self._hash(refresh_token.token)}"},
+            payload={"expires_at": int(time.time()) + REFRESH_TOKEN_TTL_SECONDS},
+            prefer="return=minimal",
+        )
+        return OAuthToken(
+            access_token=access_token,
+            refresh_token=refresh_token.token,
+            token_type="Bearer",
+            expires_in=ACCESS_TOKEN_TTL_SECONDS,
+            scope=" ".join(requested_scopes),
+        )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        if getattr(token, "client_id", None):
-            self._db()._request(
+        client_id = getattr(token, "client_id", None)
+        if client_id:
+            db = self._db()
+            db._request(
+                "DELETE",
+                "mcp_oauth_refresh_tokens",
+                params={"client_id": f"eq.{client_id}"},
+                prefer="return=minimal",
+            )
+            # The signed access token verifier also checks registration presence;
+            # removing the client invalidates all issued access tokens immediately.
+            db._request(
                 "DELETE",
                 "mcp_oauth_clients",
-                params={"client_id": f"eq.{token.client_id}"},
+                params={"client_id": f"eq.{client_id}"},
                 prefer="return=minimal",
             )
