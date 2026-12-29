@@ -88,17 +88,21 @@ A Secret Manager-backed configuration update can use:
 
 Create the secrets in Secret Manager before running the command. Never paste their values into GitHub, the Gemini prompt or this documentation.
 
-## Connect Gemini Apps Developer Mode
+## Connect Gemini Apps
 
-1. Open Gemini in a browser and open Settings > Gemini Apps Developer Mode, or navigate to https://gemini.google.com/devmode.
-2. Choose + Create new and enter https://YOUR-SERVICE-URL/mcp as the MCP Server URL.
-3. Under Authentication, choose Dynamic Client Registration.
-4. Connect and complete Google sign-in using the exact owner account configured above.
-5. Open Tool Schemas and confirm the six tools are visible. Read-only tools should show read-only annotations; the metadata draft tool is non-destructive but writes a review item.
-6. Try get_channel_overview and get_latest_strategy_runs. Then use get_video_metadata with one of your own video IDs.
-7. To stage a metadata suggestion, ask Gemini to use create_metadata_review_proposal. Confirm that the draft appears in the existing Metadata Editor queue and that YouTube Studio metadata remains unchanged until you approve it manually.
+Google's current end-user connection flow is through Connected Apps. Gemini Developer Mode is the developer inspector for debugging, validating tool schemas and testing custom apps; it is not the normal end-user connection screen.
 
-The Developer Mode inspector includes tool schemas and an event log for request/response inspection. Use it to verify authentication failures, tool responses and safety annotations.
+1. Open https://gemini.google.com in the browser.
+2. Open **Settings → Connected Apps**. If Connected Apps is nested under Personal Intelligence, open that section first.
+3. Under **Custom apps**, choose **Add a custom app**.
+4. Enter `https://YOUR-SERVICE-URL/mcp` as the MCP server URL.
+5. Continue through the connection flow. The server supports Dynamic Client Registration (DCR), then redirects to Google sign-in. Complete sign-in with the exact owner account configured above.
+6. Once linked, invoke it in a Gemini prompt with `@AI Simplified Lab YouTube Strategist`. Test `get_channel_overview` and `get_latest_strategy_runs` first.
+7. To stage a metadata suggestion, ask Gemini to use `create_metadata_review_proposal`. Confirm that the draft appears in the existing Metadata Editor queue and that YouTube Studio metadata remains unchanged until you approve it manually.
+
+For developer inspection, open Gemini Developer Mode from the Gemini web app and use its tool schema and event-log views to validate discovery and tool requests.
+
+**Availability limitation:** Google's current help page says custom Connected Apps require users to be at least 18 and in the United States, using a personal Google Account with History enabled; custom apps are currently English-only. This means the normal Gemini Apps custom-app flow may not be available to an account in India. Check the current eligibility message in your Gemini account. The same MCP endpoint can still be used through Gemini CLI or another MCP-compatible client without depending on Gemini Apps custom-app eligibility.
 
 ## Connect Gemini CLI
 
