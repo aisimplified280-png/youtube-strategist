@@ -15,7 +15,6 @@ from datetime import date
 from urllib.parse import urlsplit
 
 import requests
-from fastapi import FastAPI
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import id_token as google_id_token
 from googleapiclient.discovery import build
@@ -28,13 +27,13 @@ from mcp.shared.auth import OAuthClientInformationFull
 from mcp_types import ToolAnnotations
 from pydantic import AnyUrl
 from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import youtube_analytics_connector as connector
 from core.metadata.resource import _validate_resource, fetch_video_resource
-from core.mcp_auth import GoogleOwnerOAuthProvider
+from core.mcp_auth import GoogleOwnerOAuthProvider, load_youtube_credentials
 from core.persistent_store import SupabasePersistentStore
-from worker import _cipher, _get_owner_credentials
 
 
 log = logging.getLogger("youtube-strategist-mcp")
@@ -130,8 +129,11 @@ class StrategistBackend:
 
     def _youtube_clients(self):
         store = self._store()
-        cipher = _cipher(_required_env("YOUTUBE_STRATEGIST_STATE_SECRET"))
-        credentials = _get_owner_credentials(store, store.owner_key, cipher)
+        credentials = load_youtube_credentials(
+            store,
+            store.owner_key,
+            _required_env("YOUTUBE_STRATEGIST_STATE_SECRET"),
+        )
         youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
         channels = youtube.channels().list(part="id", mine=True, maxResults=50).execute()
         owned_ids = {row.get("id") for row in channels.get("items") or []}
@@ -477,26 +479,31 @@ def create_metadata_review_proposal(
     )
 
 
-app = FastAPI(title="AI Simplified Lab YouTube Strategist MCP")
-
-
-@app.get("/health")
-async def health():
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request):
     """Unauthenticated liveness endpoint; no channel data or configuration is returned."""
     return JSONResponse({"ok": True, "service": "youtube-strategist-mcp", "version": "1.0.0"})
 
 
-@app.get("/oauth/google/callback")
-async def google_oauth_callback(code: str = "", state: str = "", error: str = ""):
-    # Query values are explicit so the route does not expose Google tokens or user
-    # information in responses or logs.
+@mcp.custom_route("/oauth/google/callback", methods=["GET"])
+async def google_oauth_callback(request: Request):
+    """Complete Google OIDC login for the single configured YouTube channel owner."""
+    code = request.query_params.get("code", "")
+    state = request.query_params.get("state", "")
+    error = request.query_params.get("error", "")
     if error or not code or not state:
         oauth_provider.discard_pending_login(state)
-        return HTMLResponse("Google sign-in was not completed. Close this tab and reconnect from Gemini.", status_code=400)
+        return HTMLResponse(
+            "Google sign-in was not completed. Close this tab and reconnect from Gemini.",
+            status_code=400,
+        )
 
     pending = oauth_provider.pending_login(state)
     if pending is None:
-        return HTMLResponse("This sign-in request expired or was already used. Reconnect from Gemini.", status_code=400)
+        return HTMLResponse(
+            "This sign-in request expired or was already used. Reconnect from Gemini.",
+            status_code=400,
+        )
 
     try:
         response = requests.post(
@@ -538,6 +545,8 @@ async def google_oauth_callback(code: str = "", state: str = "", error: str = ""
 base_host = urlsplit(PUBLIC_BASE_URL).netloc
 if not base_host:
     raise RuntimeError("MCP_PUBLIC_BASE_URL must be a valid absolute URL.")
+host_name = urlsplit(PUBLIC_BASE_URL).hostname or base_host
+host_wildcard = f"[{host_name}]:*" if ":" in host_name else f"{host_name}:*"
 allowed_origins = [
     item.strip()
     for item in os.getenv(
@@ -546,24 +555,15 @@ allowed_origins = [
     ).split(",")
     if item.strip()
 ]
-host_name = urlsplit(PUBLIC_BASE_URL).hostname or base_host
-host_wildcard = f"[{host_name}]:*" if ":" in host_name else f"{host_name}:*"
 transport_security = TransportSecuritySettings(
     allowed_hosts=[base_host, host_wildcard],
     allowed_origins=allowed_origins,
 )
-# MCPServer supplies the tool registry; its SDK low-level HTTP adapter adds OAuth
-# discovery, DCR, /authorize, /token and the authenticated /mcp endpoint.
-# It is mounted after the app's liveness and Google OIDC callback routes.
-mcp_http_app = mcp._lowlevel_server.streamable_http_app(
-    streamable_http_path="/mcp",
+app = mcp.streamable_http_app(
     json_response=True,
     stateless_http=True,
     transport_security=transport_security,
-    auth=auth_settings,
-    auth_server_provider=oauth_provider,
 )
-app.mount("/", mcp_http_app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
