@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 import unittest
+from types import SimpleNamespace
 
 from core.mcp_auth import GoogleOwnerOAuthProvider
 from mcp_server import build_metadata_proposal
@@ -74,6 +75,29 @@ class OAuthTokenTests(unittest.TestCase):
             email="not-the-owner@example.com",
         )
         self.assertIsNone(self.provider._decode_access_token(token))
+
+    def test_gemini_official_redirect_variants_are_allowed(self):
+        client = SimpleNamespace(redirect_uris=[
+            "https://oauth-redirect.googleusercontent.com/r/custom-mcp-123",
+            "https://oauth-redirect.googleusercontent.com/a/custom-mcp-123",
+            "https://oauth-redirect-sandbox.googleusercontent.com/r/custom-mcp-123",
+            "https://oauth-redirect-test.googleusercontent.com/a/custom-mcp-123",
+        ])
+        self.provider._validate_client_redirect_uris(client)
+
+    def test_localhost_cli_redirect_is_allowed(self):
+        client = SimpleNamespace(redirect_uris=[
+            "http://localhost:43127/oauth/callback",
+            "http://127.0.0.1:43291/oauth/callback",
+        ])
+        self.provider._validate_client_redirect_uris(client)
+
+    def test_untrusted_redirect_host_is_rejected(self):
+        client = SimpleNamespace(redirect_uris=[
+            "https://attacker.example/callback",
+        ])
+        with self.assertRaises(ValueError):
+            self.provider._validate_client_redirect_uris(client)
 
 
 class MetadataDraftTests(unittest.TestCase):
