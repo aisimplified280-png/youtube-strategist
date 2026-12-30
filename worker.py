@@ -21,7 +21,12 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 from core.persistent_store import SupabasePersistentStore
-from core.metadata.resource import apply_approved_resource_proposal, validate_schedule_recommendation
+from core.metadata.resource import (
+    apply_approved_resource_proposal,
+    compare_approved_resource_readback,
+    fetch_video_resource,
+    validate_schedule_recommendation,
+)
 import youtube_analytics_connector as connector
 from strategist_chat import build_batch_metadata_generator
 import core.batch_metadata as batch_metadata
@@ -420,6 +425,21 @@ def main():
                 log.info("Claimed %s Discord-approved channel strategy proposal(s).", strategy_count)
         except Exception:
             log.exception("Could not process Discord-approved strategy actions.")
+
+        # A prior update can succeed on YouTube while an exact read-back check
+        # fails. Reconcile those durable records using GET-only verification;
+        # never resend the video update from this recovery path.
+        try:
+            reconciled_count = reconcile_discord_metadata_verification_unavailable(
+                store, cipher, limit=25
+            )
+            if reconciled_count:
+                log.info(
+                    "Reconciled %s Discord metadata update(s) from live YouTube read-back.",
+                    reconciled_count,
+                )
+        except Exception:
+            log.exception("Could not reconcile previously unverifiable Discord metadata updates.")
     except Exception as exc:
         _touch_worker_run(
             store,
@@ -517,6 +537,148 @@ def process_discord_approved_strategy_actions(store, cipher, limit: int = 10) ->
             }, prefer="return=minimal")
             log.exception("Discord-approved strategy action %s ended with status %s", action_id, status)
     return processed
+
+
+def reconcile_discord_metadata_verification_unavailable(store, cipher, limit: int = 25) -> int:
+    """Verify prior Discord writes by reading YouTube only; never issue another update."""
+    rows = store._request("GET", "metadata_editor_audits", params={
+        "status": "eq.verification_unavailable",
+        "result->>source": "eq.discord",
+        "select": "id,owner_key,video_id,video_title,before_metadata,proposed_metadata,approval_digest,result",
+        "order": "updated_at.asc",
+        "limit": str(max(1, min(int(limit), 25))),
+    })
+    reconciled = 0
+    for audit in rows or []:
+        audit_id = str(audit.get("id") or "")
+        owner_key = str(audit.get("owner_key") or "")
+        video_id = str(audit.get("video_id") or "")
+        if not audit_id or not owner_key or not video_id:
+            continue
+
+        store.owner_key = owner_key
+        result_before = audit.get("result") if isinstance(audit.get("result"), dict) else {}
+        checked_at = datetime.now(timezone.utc).isoformat()
+        try:
+            credentials = _get_owner_credentials(store, owner_key, cipher)
+            youtube = build("youtube", "v3", credentials=credentials, cache_discovery=False)
+            verified = fetch_video_resource(youtube, video_id)
+            comparison = compare_approved_resource_readback(
+                video_id,
+                audit.get("before_metadata") or {},
+                audit.get("proposed_metadata") or {},
+                str(audit.get("approval_digest") or ""),
+                verified,
+            )
+            if comparison["matches"]:
+                completed_result = {
+                    **result_before,
+                    "result": "success",
+                    "source": "discord",
+                    "action": "approve",
+                    "worker": "verification-reconciler",
+                    "verification_reconciled": True,
+                    "verified": True,
+                    "verification_checked_at": checked_at,
+                    "updated_parts": comparison.get("updated_parts") or [],
+                    "video_id": video_id,
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                }
+                payload = {
+                    "status": "approved_published",
+                    "after_metadata": verified,
+                    "result": completed_result,
+                    "error": None,
+                    "published_at": checked_at,
+                    "updated_at": checked_at,
+                }
+            else:
+                mismatch_fields = comparison.get("mismatched_fields") or []
+                completed_result = {
+                    **result_before,
+                    "source": "discord",
+                    "worker": "verification-reconciler",
+                    "verification_reconciled": True,
+                    "verified": False,
+                    "verification_checked_at": checked_at,
+                    "verification_mismatches": mismatch_fields,
+                }
+                payload = {
+                    # Keep the row in its fail-closed state until every approved
+                    # part can be independently confirmed. No YouTube write occurs.
+                    "status": "verification_unavailable",
+                    "result": completed_result,
+                    "error": (
+                        "Live YouTube read-back still differs from the approved "
+                        "resource in: " + ", ".join(mismatch_fields[:30])
+                    )[:1200],
+                    "updated_at": checked_at,
+                }
+
+            updated = store._request(
+                "PATCH",
+                "metadata_editor_audits",
+                params={
+                    "id": f"eq.{audit_id}",
+                    "owner_key": f"eq.{owner_key}",
+                    "status": "eq.verification_unavailable",
+                    "result->>source": "eq.discord",
+                },
+                payload=payload,
+                prefer="return=representation",
+            )
+            if not updated:
+                log.info(
+                    "Skipped reconciliation write for audit %s because its state changed during verification.",
+                    audit_id,
+                )
+                continue
+            if comparison["matches"]:
+                reconciled += 1
+                log.info(
+                    "Read-back reconciliation verified prior Discord metadata update for audit %s (%s).",
+                    audit_id,
+                    video_id,
+                )
+            else:
+                log.warning(
+                    "Discord metadata audit %s remains unverifiable; mismatched fields: %s",
+                    audit_id,
+                    ", ".join(comparison.get("mismatched_fields") or []),
+                )
+        except Exception as exc:
+            # Keep the original status. A failed diagnostic read must never be
+            # interpreted as proof that the write succeeded or as permission to retry it.
+            store._request(
+                "PATCH",
+                "metadata_editor_audits",
+                params={
+                    "id": f"eq.{audit_id}",
+                    "owner_key": f"eq.{owner_key}",
+                    "status": "eq.verification_unavailable",
+                    "result->>source": "eq.discord",
+                },
+                payload={
+                    "result": {
+                        **result_before,
+                        "source": "discord",
+                        "worker": "verification-reconciler",
+                        "verification_checked_at": checked_at,
+                        "verification_error_type": type(exc).__name__,
+                        "verified": False,
+                    },
+                    "error": (
+                        f"Read-only verification retry failed: {type(exc).__name__}: {str(exc)[:900]}"
+                    ),
+                    "updated_at": checked_at,
+                },
+                prefer="return=minimal",
+            )
+            log.exception(
+                "Read-only verification reconciliation failed for metadata audit %s.",
+                audit_id,
+            )
+    return reconciled
 
 
 def process_approved_metadata_editor_audits(store, cipher, limit: int = 10) -> int:
