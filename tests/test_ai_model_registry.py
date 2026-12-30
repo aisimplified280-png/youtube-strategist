@@ -118,7 +118,10 @@ class FreeModelRegistryTests(unittest.TestCase):
         self.assertNotIn(("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), order)
 
     def test_openrouter_is_last_resort_only_on_routes_that_include_it(self):
-        for task in ("batch_parser", "playlist", "daily_briefing", "default"):
+        for task in (
+            "batch_parser", "playlist", "daily_briefing", "default",
+            "metadata_editor", "channel_strategy", "retention", "comments",
+        ):
             order = get_task_ranked_model_candidates(task, require_json=True)
             primary_indexes = [
                 index for index, (provider, _model_id) in enumerate(order)
@@ -131,11 +134,15 @@ class FreeModelRegistryTests(unittest.TestCase):
             self.assertTrue(primary_indexes)
             self.assertTrue(openrouter_indexes)
             self.assertLess(max(primary_indexes), min(openrouter_indexes))
-        for task in ("metadata_editor", "channel_strategy", "retention", "comments"):
-            self.assertFalse(any(
-                provider == "openrouter"
-                for provider, _model_id in get_task_ranked_model_candidates(task, require_json=True)
-            ))
+
+    def test_benchmark_judges_are_distinct_free_models_and_task_eligible(self):
+        for provider, model_id in (
+            ("groq", "openai/gpt-oss-120b"),
+            ("groq", "qwen/qwen3.8-27b"),
+            ("gemini", "gemini-3.6-flash"),
+            ("gemini", "gemini-2.5-flash"),
+        ):
+            self.assertTrue(is_model_eligible(provider, model_id, "benchmark_judge"))
 
     def test_openrouter_task_filter_rejects_text_only_models_for_json_tasks(self):
         self.assertFalse(
