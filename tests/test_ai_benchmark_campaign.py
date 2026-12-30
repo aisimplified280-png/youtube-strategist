@@ -5,6 +5,7 @@ from core.ai_benchmark_campaign import (
     CORE_TASKS,
     MAX_SESSIONS,
     TASK_OUTPUT_TOKEN_BUDGETS,
+    TASK_TIMEOUT_SECONDS,
     PROVIDERS,
     build_benchmark_plan,
     _run_with_transient_retry,
@@ -119,6 +120,14 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["metadata_editor"], 800)
         self.assertGreater(TASK_OUTPUT_TOKEN_BUDGETS["comments"], 600)
         self.assertLessEqual(TASK_OUTPUT_TOKEN_BUDGETS["comments"], 800)
+
+    def test_reasoning_heavy_tasks_have_longer_benchmark_timeouts(self):
+        self.assertEqual(TASK_TIMEOUT_SECONDS["channel_strategy"], 60)
+        self.assertEqual(TASK_TIMEOUT_SECONDS["retention"], 60)
+        self.assertEqual(TASK_TIMEOUT_SECONDS["comments"], 45)
+        self.assertEqual(TASK_TIMEOUT_SECONDS["metadata_editor"], 45)
+        self.assertEqual(TASK_TIMEOUT_SECONDS["playlist"], 45)
+        self.assertTrue(all(30 < seconds <= 120 for seconds in TASK_TIMEOUT_SECONDS.values()))
 
     def test_campaign_is_limited_to_thirty_daily_sessions(self):
         self.assertEqual(MAX_SESSIONS, 30)
