@@ -1,11 +1,12 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from core.ai_benchmark import (
     SCORE_DIMENSIONS,
     JUDGE_MODELS_BY_CANDIDATE_PROVIDER,
     build_llm_judge_prompt,
     judge_synthetic_response,
+    save_benchmark_result,
     _validate_llm_judge_review,
 )
 
@@ -82,6 +83,66 @@ class LLMJudgeBenchmarkTests(unittest.TestCase):
                 ("gemini", "gemini-2.5-flash"),
             ),
         )
+
+    def test_openrouter_candidates_are_judged_by_two_gemini_models(self):
+        self.assertEqual(
+            JUDGE_MODELS_BY_CANDIDATE_PROVIDER["openrouter"],
+            (
+                ("gemini", "gemini-3.6-flash"),
+                ("gemini", "gemini-2.5-flash"),
+            ),
+        )
+
+    @patch("requests.post")
+    def test_manual_result_persists_judge_review_separately_from_human_scores(self, post):
+        response = Mock()
+        response.status_code = 201
+        response.json.return_value = [{"id": "saved-result"}]
+        post.return_value = response
+        judge_review = {
+            "version": "llm_judge_v1",
+            "status": "complete",
+            "aggregate": {"average": 4.5, "provisional_pass": True},
+            "human_review_required": True,
+        }
+        human_scores = {dimension: 3 for dimension in SCORE_DIMENSIONS}
+        result = {
+            "registry_version": "registry-test",
+            "fixture_id": self.case["id"],
+            "task": "comments",
+            "provider": "gemini",
+            "model_id": "gemini-3.6-flash",
+            "prompt_sha256": "a" * 64,
+            "latency_ms": 1234,
+            "actual_tokens": 120,
+            "schema_pass": True,
+            "schema_errors": [],
+            "response_text": self.response,
+            "llm_judge_review": judge_review,
+        }
+        human_score = {
+            "scores": human_scores,
+            "hard_failures": [],
+            "average": 3.0,
+            "total": 24,
+            "passed": True,
+        }
+
+        saved = save_benchmark_result(
+            {
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_SERVICE_ROLE_KEY": "service-role-test",
+            },
+            result,
+            human_score,
+        )
+
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(saved["id"], "saved-result")
+        self.assertEqual(payload["llm_judge_review"], judge_review)
+        self.assertEqual(payload["human_scores"], human_scores)
+        self.assertEqual(payload["score_average"], 3.0)
+        self.assertNotEqual(payload["score_average"], judge_review["aggregate"]["average"])
 
     def test_judge_json_requires_all_integer_scores_and_a_rationale(self):
         valid = {
