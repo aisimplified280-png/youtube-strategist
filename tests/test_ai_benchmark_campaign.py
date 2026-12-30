@@ -20,15 +20,15 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
     def setUpClass(cls):
         cls.dataset = load_synthetic_benchmark_cases()
 
-    def test_each_session_keeps_fifteen_evaluations_and_same_task_fixture_across_providers(self):
+    def test_each_session_keeps_ten_primary_provider_evaluations(self):
         for session_number in range(1, MAX_SESSIONS + 1):
             plan = build_benchmark_plan(self.dataset, session_number)
-            self.assertEqual(len(plan), 15)
+            self.assertEqual(len(plan), len(CORE_TASKS) * len(PROVIDERS))
             self.assertEqual({item["task"] for item in plan}, set(CORE_TASKS))
             for task in CORE_TASKS:
                 rows = [item for item in plan if item["task"] == task]
                 self.assertEqual({item["provider"] for item in rows}, set(PROVIDERS))
-                self.assertEqual(len(rows), 3)
+                self.assertEqual(len(rows), len(PROVIDERS))
                 self.assertEqual(len({item["case"]["id"] for item in rows}), 1)
 
     def test_every_general_purpose_free_model_is_tested_on_every_core_task(self):
@@ -140,13 +140,13 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
 
     def test_session_completion_depends_on_persisted_outcomes_not_model_success(self):
         # A model failure or schema failure is a benchmark result, not a lost run.
-        self.assertEqual(_classify_session_status(15, 15), "completed")
+        self.assertEqual(_classify_session_status(10, 10), "completed")
 
     def test_session_is_partial_when_some_terminal_outcomes_were_not_persisted(self):
-        self.assertEqual(_classify_session_status(15, 14), "partial")
+        self.assertEqual(_classify_session_status(10, 9), "partial")
 
     def test_session_fails_when_no_outcomes_were_persisted(self):
-        self.assertEqual(_classify_session_status(15, 0), "failed")
+        self.assertEqual(_classify_session_status(10, 0), "failed")
 
     def test_transient_provider_429_is_retried_once_with_backoff(self):
         calls = []
