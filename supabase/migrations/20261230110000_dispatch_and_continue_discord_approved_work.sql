@@ -9,6 +9,11 @@
 grant usage on schema net to postgres;
 grant execute on function net.http_post(text, jsonb, jsonb, jsonb, integer) to postgres;
 
+-- The one-off Settings benchmark stores a separate LLM-judge review;
+-- existing human_scores, score_average and passed remain human-owned fields.
+alter table public.ai_model_benchmark_results
+  add column if not exists llm_judge_review jsonb not null default '{}'::jsonb;
+
 alter table public.batch_worker_dispatch_events
   drop constraint if exists batch_worker_dispatch_events_trigger_source_check;
 
