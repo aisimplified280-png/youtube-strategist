@@ -171,6 +171,37 @@ class MetadataDraftTests(unittest.TestCase):
         self.assertEqual(proposed["snippet"]["categoryId"], "28")
         self.assertEqual(proposed["status"], {"privacyStatus": "public"})
 
+    def test_metadata_proposal_syncs_default_language_but_preserves_other_locales(self):
+        before = {
+            "snippet": {
+                "title": "Original title",
+                "description": "Original description",
+                "tags": ["original"],
+                "categoryId": "28",
+                "defaultLanguage": "en",
+            },
+            "localizations": {
+                "en": {
+                    "title": "Original title",
+                    "description": "Original description",
+                },
+                "te": {
+                    "title": "స్థానిక శీర్షిక",
+                    "description": "స్థానిక వివరణ",
+                },
+            },
+        }
+        proposed, changed = build_metadata_proposal(
+            before,
+            {"title": "Updated title", "description": "Updated description"},
+        )
+
+        self.assertEqual(proposed["snippet"]["title"], "Updated title")
+        self.assertEqual(proposed["localizations"]["en"]["title"], "Updated title")
+        self.assertEqual(proposed["localizations"]["en"]["description"], "Updated description")
+        self.assertEqual(proposed["localizations"]["te"], before["localizations"]["te"])
+        self.assertIn("localizations.en", changed)
+
     def test_unsupported_fields_are_rejected(self):
         with self.assertRaises(ValueError):
             build_metadata_proposal(self.before, {"status": {"privacyStatus": "private"}})
