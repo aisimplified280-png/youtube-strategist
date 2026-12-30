@@ -23,6 +23,7 @@ class FakeVideos:
         self.write_calls = []
         self.reorder_tags_on_update = False
         self.omit_empty_tags_on_update = False
+        self.drop_tags_on_update = False
 
     def list(self, *, part, id):
         return FakeRequest(lambda: {"items": [{
@@ -43,6 +44,8 @@ class FakeVideos:
                     if self.reorder_tags_on_update and isinstance(updated.get("tags"), list):
                         updated["tags"] = list(reversed(updated["tags"]))
                     if self.omit_empty_tags_on_update and updated.get("tags") == []:
+                        updated.pop("tags", None)
+                    if self.drop_tags_on_update:
                         updated.pop("tags", None)
                 self.resource[resource_part] = updated
             return {"id": body["id"]}
@@ -132,6 +135,22 @@ class FullMetadataResourceTests(unittest.TestCase):
 
         self.assertEqual(result["result"], "success")
         self.assertEqual(youtube._videos.resource["snippet"]["tags"], ["ai", "tutorial"])
+
+    def test_snippet_readback_still_rejects_missing_nonempty_approved_tags(self):
+        youtube = FakeYoutube(make_resource())
+        youtube._videos.drop_tags_on_update = True
+        before = fetch_video_resource(youtube, "video-123")
+        proposed = copy.deepcopy(before)
+        proposed["snippet"]["title"] = "Improved title"
+        proposed["snippet"]["tags"] = ["approved-tag"]
+        digest = connector.metadata_proposal_digest("video-123", before, proposed)
+
+        with self.assertRaisesRegex(
+            connector.MetadataVerificationUnavailableError, "snippet.tags"
+        ):
+            apply_approved_resource_proposal(
+                youtube, "video-123", before, proposed, digest
+            )
 
     def test_snippet_readback_treats_missing_empty_tags_as_empty_list(self):
         youtube = FakeYoutube(make_resource())
