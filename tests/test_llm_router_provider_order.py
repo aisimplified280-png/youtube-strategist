@@ -47,7 +47,6 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
                 "provider": "gemini",
                 "allow_model_fallbacks": True,
                 "allow_cross_provider_fallback": True,
-                "tasks": {"channel_strategy": {"generation": {"max_output_tokens": 2600}}},
             },
             "gemini": {"api_key": "gemini-key"},
             "groq": {"api_key": "groq-key"},
@@ -181,7 +180,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
                 "enabled": True,
                 "allow_private_data": True,
             },
-        }, task="channel_strategy")
+        }, task="default")
         groq_error = Mock()
         groq_error.status_code = 400
         groq_error.text = (
@@ -205,15 +204,15 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             [call.args[1] for call in gemini.call_args_list],
             ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
         )
-        self.assertEqual(groq_post.call_count, 2)
+        self.assertEqual(groq_post.call_count, 3)
         self.assertEqual(
             [call.kwargs["json"]["model"] for call in groq_post.call_args_list],
-            ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+            ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
         )
         self.assertEqual(openrouter.call_count, 1)
         self.assertEqual(openrouter.call_args.args[1], "google/gemma-4-31b-it:free")
-        self.assertEqual(budget.reserve.call_count, 6)
-        self.assertEqual(budget.settle.call_count, 6)
+        self.assertEqual(budget.reserve.call_count, 7)
+        self.assertEqual(budget.settle.call_count, 7)
 
     def test_nonrecoverable_gemini_error_does_not_consume_groq_fallback(self):
         router = LLMRouter({
