@@ -245,7 +245,7 @@ def get_task_ranked_model_candidates(
     *,
     require_json: bool = True,
 ) -> list[tuple[str, str]]:
-    """Return task-fit models grouped by Gemini, Groq, then OpenRouter priority."""
+    """Return the configured task-specific model order after strict eligibility checks."""
     task_key = str(task or "default").strip().lower()
     if task_key not in TASK_MODEL_ROUTING_ORDER:
         task_key = "default"
