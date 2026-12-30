@@ -171,7 +171,6 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
                 "provider": "gemini",
                 "allow_model_fallbacks": True,
                 "allow_cross_provider_fallback": True,
-                "tasks": {"channel_strategy": {"generation": {"max_output_tokens": 2600}}},
             },
             "gemini": {"api_key": "gemini-key"},
             "groq": {"api_key": "groq-key"},
