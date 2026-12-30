@@ -340,11 +340,25 @@ def _extract_json(text: Any) -> Dict[str, Any]:
 
 def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None):
     """Compatibility wrapper routed through the shared, budget-aware Gemini gateway."""
+    preferred = [
+        model,
+        *(fallback_models or []),
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
+        "gemini-2.5-flash",
+    ]
+    model_order = []
+    for candidate in preferred:
+        candidate = str(candidate or "").strip()
+        if candidate and candidate not in model_order:
+            model_order.append(f"gemini:{candidate}")
     config = {
         "ai": {
             "provider": "gemini",
-            "allow_model_fallbacks": bool(fallback_models),
+            "allow_model_fallbacks": True,
             "allow_cross_provider_fallback": False,
+            "tasks": {"metadata_editor": {"model_order": model_order}},
         },
         "gemini": {
             "api_key": str(api_key or ""),
@@ -359,11 +373,24 @@ def _gemini_generate(api_key: str, model: str, prompt: str, fallback_models=None
 
 def _groq_generate(api_key: str, model: str, prompt: str, fallback_models=None):
     """Compatibility wrapper routed through the shared, budget-aware Groq gateway."""
+    preferred = [
+        model,
+        *(fallback_models or []),
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+    ]
+    model_order = []
+    for candidate in preferred:
+        candidate = str(candidate or "").strip()
+        if candidate and candidate not in model_order:
+            model_order.append(f"groq:{candidate}")
     config = {
         "ai": {
             "provider": "groq",
-            "allow_model_fallbacks": bool(fallback_models),
+            "allow_model_fallbacks": True,
             "allow_cross_provider_fallback": False,
+            "tasks": {"metadata_editor": {"model_order": model_order}},
         },
         "groq": {
             "api_key": str(api_key or ""),
