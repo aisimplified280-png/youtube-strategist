@@ -353,6 +353,7 @@ def run_synthetic_benchmark(
     model_id: str,
     *,
     max_output_tokens: int = 1200,
+    timeout_seconds: int = 30,
 ) -> dict[str, Any]:
     """Run one explicitly selected free model against one synthetic case, budgeted."""
     import hashlib
@@ -389,6 +390,7 @@ def run_synthetic_benchmark(
     if model_name not in get_free_model_ids(provider_key, router_eligible_only=True) or model_record is None:
         raise ValueError("Selected model is not allowlisted as a registered general-purpose free model.")
     supports_json_mode = bool(model_record.get("supports_json", False))
+    request_timeout = max(10, min(int(timeout_seconds or 30), 120))
 
     prompt = build_benchmark_prompt(case)
     if len(prompt) > 24_000:
@@ -413,6 +415,7 @@ def run_synthetic_benchmark(
                 api_key,
                 model_name,
                 prompt,
+                timeout=request_timeout,
                 thinking_level="MEDIUM" if task in {"channel_strategy", "retention"} else "LOW",
                 max_output_tokens=max_output_tokens,
                 temperature=0.15,
@@ -423,6 +426,7 @@ def run_synthetic_benchmark(
                 api_key,
                 model_name,
                 prompt,
+                timeout=request_timeout,
                 max_completion_tokens=max_output_tokens,
                 temperature=0.15,
                 reasoning_effort="medium" if task in {"channel_strategy", "retention"} else "low",
