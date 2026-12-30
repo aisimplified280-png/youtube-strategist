@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-REGISTRY_VERSION = "2026-12-17.1"
+REGISTRY_VERSION = "2026-12-30.1"
 REGISTRY_VERIFIED_AT = "2026-12-04"
 
 REGISTRY_SOURCES = {
@@ -149,122 +149,25 @@ def is_model_eligible(
 
 
 
-# Production candidate order is capability/task-fit based, not provider based.
-# These are provisional task rankings until synthetic benchmarks have enough
-# owner-reviewed scores to support empirical ranking. Each entry is
-# (provider, exact_model_id); unsupported JSON/task combinations are filtered.
+# Provider priority applies consistently to every task. Task-specific preferences
+# still decide which models are tried within each provider:
+# Gemini first, Groq second, OpenRouter last-resort.
+TASK_PROVIDER_PRIORITY = ("gemini", "groq", "openrouter")
 TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
-    "metadata_editor": (
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("gemini", "gemini-3.8-flash"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("openrouter", "particle-ai/particle-1:free"),
-        ("gemini", "gemini-3.7-flash"),
-        ("gemini", "gemini-3.6-flash"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
-    ),
-    "batch_metadata": (
-        ("gemini", "gemini-3.8-flash"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("openrouter", "particle-ai/particle-1:free"),
-        ("gemini", "gemini-3.5-flash-lite"),
-        ("groq", "openai/gpt-oss-20b"),
-    ),
-    "batch_parser": (
-        ("gemini", "gemini-3.1-flash-lite"),
-        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("gemini", "gemini-3.5-flash-lite"),
-        ("openrouter", "liquid/lfm-3-1.7b:free"),
-    ),
-    "metadata_gatekeeper": (
-        ("gemini", "gemini-3.8-flash"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("gemini", "gemini-3.7-flash"),
-    ),
-    "comments": (
-        ("gemini", "gemini-3.1-flash-lite"),
-        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("gemini", "gemini-3.5-flash-lite"),
-        ("openrouter", "liquid/lfm-3-1.7b:free"),
-    ),
-    "daily_briefing": (
-        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
-        ("openrouter", "nvidia/nemotron-3.5-lightning:free"),
-        ("gemini", "gemini-3.1-flash-lite"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("gemini", "gemini-3.8-flash"),
-    ),
-    "channel_strategy": (
-        # Give the current primary Gemini model the first production attempt.
-        # The benchmark history shows older Gemini variants have had output
-        # truncation/503s; Groq and OpenRouter remain explicit fallbacks.
-        ("gemini", "gemini-3.8-flash"),
-        ("gemini", "gemini-2.5-flash"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-        ("gemini", "gemini-3.7-flash"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("openrouter", "particle-ai/particle-1:free"),
-    ),
-    "retention": (
-        ("gemini", "gemini-3.8-flash"),
-        ("gemini", "gemini-2.5-flash"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
-        ("gemini", "gemini-3.7-flash"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-    ),
-    "playlist": (
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("gemini", "gemini-3.8-flash"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "particle-ai/particle-1:free"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("gemini", "gemini-3.7-flash"),
-        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
-    ),
-    "default": (
-        ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-        ("gemini", "gemini-3.8-flash"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("openrouter", "google/gemma-4-31b-it:free"),
-        ("groq", "openai/gpt-oss-120b"),
-        ("openrouter", "particle-ai/particle-1:free"),
-        ("gemini", "gemini-3.7-flash"),
-        ("groq", "openai/gpt-oss-20b"),
-    ),
+    task: tuple(
+        (provider, model_id)
+        for provider in TASK_PROVIDER_PRIORITY
+        for model_id in preferences.get(provider, ())
+    )
+    for task, preferences in TASK_MODEL_PREFERENCES.items()
 }
-
 
 def get_task_ranked_model_candidates(
     task: str,
     *,
     require_json: bool = True,
 ) -> list[tuple[str, str]]:
-    """Return one capability-ranked sequence interleaving providers for a task."""
+    """Return task-fit models grouped by Gemini, Groq, then OpenRouter priority."""
     task_key = str(task or "default").strip().lower()
     if task_key not in TASK_MODEL_ROUTING_ORDER:
         task_key = "default"
