@@ -3,6 +3,12 @@
 -- YouTube writes still happen only in worker.py after the existing digest,
 -- owner credential, before-state and read-back checks.
 
+-- pg_net 1.0.0 no longer grants PUBLIC access to the net schema. The
+-- security-definer dispatcher runs as postgres, so grant only the permissions
+-- it needs explicitly (verified against the production project's live grants).
+grant usage on schema net to postgres;
+grant execute on function net.http_post(text, jsonb, jsonb, jsonb, integer) to postgres;
+
 alter table public.batch_worker_dispatch_events
   drop constraint if exists batch_worker_dispatch_events_trigger_source_check;
 
@@ -83,6 +89,13 @@ begin
   select e.status, e.created_at
     into v_last_status, v_last_created
     from public.batch_worker_dispatch_events e
+   where e.batch_job_id is null
+     and e.trigger_source in (
+       'metadata_approval',
+       'worker_continuation',
+       'watchdog',
+       'manual_recovery'
+     )
    order by e.id desc
    limit 1;
 
