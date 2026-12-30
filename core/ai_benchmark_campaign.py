@@ -15,6 +15,7 @@ from core.ai_benchmark import (
     build_benchmark_prompt,
     load_synthetic_benchmark_cases,
     run_synthetic_benchmark,
+    judge_synthetic_response,
     score_human_review,
 )
 from core.ai_model_registry import REGISTRY_VERSION, get_all_free_benchmark_models, get_model_record
@@ -252,6 +253,7 @@ def _record_result(
     error_message: str = "",
     candidate_index: int | None = None,
     candidate_count: int | None = None,
+    llm_judge_review: Mapping[str, Any] | None = None,
 ) -> None:
     checks = {
         "json_and_task_contract_pass": schema_pass,
@@ -262,6 +264,7 @@ def _record_result(
         },
         "schema_errors": list(schema_errors or []),
         "fixture_hard_failures_to_watch": list(case.get("hard_failures") or []),
+        "llm_judge_review": dict(llm_judge_review or {"status": "not_run"}),
         "owner_quality_review": "pending",
     }
     payload = {
@@ -457,6 +460,34 @@ def run_campaign_session(
         attempt.setdefault("response_text", "")
         attempt.setdefault("latency_ms", round((time.perf_counter() - attempt_started) * 1000))
         attempt.setdefault("actual_tokens", None)
+        if attempt["status"] == "success" and attempt["response_text"]:
+            try:
+                attempt["llm_judge_review"] = judge_synthetic_response(
+                    config,
+                    case,
+                    attempt["response_text"],
+                    candidate_provider=provider,
+                    schema_pass=attempt["schema_pass"],
+                    schema_errors=attempt["schema_errors"],
+                )
+            except Exception as judge_error:
+                attempt["llm_judge_review"] = {
+                    "version": "llm_judge_v1",
+                    "status": "failed",
+                    "blind_candidate_identity": True,
+                    "judges": [],
+                    "aggregate": None,
+                    "human_review_required": True,
+                    "error_type": type(judge_error).__name__,
+                    "error_message": _redact_error(judge_error, config),
+                }
+        else:
+            attempt["llm_judge_review"] = {
+                "version": "llm_judge_v1",
+                "status": "not_run",
+                "reason": "No successful candidate response was available to evaluate.",
+                "human_review_required": True,
+            }
         _record_result(
             url, service_key,
             campaign_id=str(claim["campaign_id"]),
@@ -475,6 +506,7 @@ def run_campaign_session(
             error_message=attempt["error_message"],
             candidate_index=int(item["candidate_index"]),
             candidate_count=int(item["candidate_count"]),
+            llm_judge_review=attempt["llm_judge_review"],
         )
         attempts.append(attempt)
         persisted_results += 1
@@ -485,7 +517,32 @@ def run_campaign_session(
     schema_passed = [row for row in succeeded if row.get("schema_pass") is True]
     latencies = [row["latency_ms"] for row in succeeded if row.get("latency_ms") is not None]
     token_counts = [row["actual_tokens"] for row in succeeded if row.get("actual_tokens") is not None]
-    quality_issues = bool(failed or skipped or len(schema_passed) != len(plan))
+    judge_reviews = [row.get("llm_judge_review") or {} for row in succeeded]
+    judge_complete = [review for review in judge_reviews if review.get("status") == "complete"]
+    judge_partial = [review for review in judge_reviews if review.get("status") == "partial"]
+    judge_failed = [review for review in judge_reviews if review.get("status") == "failed"]
+    judge_averages = [
+        float((review.get("aggregate") or {}).get("average"))
+        for review in judge_complete + judge_partial
+        if (review.get("aggregate") or {}).get("average") is not None
+    ]
+    judge_high_disagreement = [
+        review for review in judge_reviews
+        if (review.get("aggregate") or {}).get("high_disagreement_dimensions")
+    ]
+    judge_hard_failures = [
+        failure
+        for review in judge_reviews
+        for failure in (review.get("aggregate") or {}).get("hard_failures", [])
+    ]
+    quality_issues = bool(
+        failed
+        or skipped
+        or len(schema_passed) != len(plan)
+        or len(judge_complete) != len(succeeded)
+        or judge_high_disagreement
+        or judge_hard_failures
+    )
     summary = {
         "expected": len(plan),
         "attempted": len(attempts),
@@ -498,6 +555,17 @@ def run_campaign_session(
         "schema_passed": len(schema_passed),
         "schema_failed": len(succeeded) - len(schema_passed),
         "schema_pass_rate": round(len(schema_passed) / len(succeeded), 4) if succeeded else None,
+        "llm_judge": {
+            "policy": "two_blind_cross_provider_judges_v1",
+            "reviewed": len(judge_complete) + len(judge_partial),
+            "complete": len(judge_complete),
+            "partial": len(judge_partial),
+            "failed": len(judge_failed),
+            "average_score": round(statistics.mean(judge_averages), 2) if judge_averages else None,
+            "high_disagreement_count": len(judge_high_disagreement),
+            "hard_failure_count": len(judge_hard_failures),
+            "human_review_required": True,
+        },
         "average_latency_ms": round(statistics.mean(latencies)) if latencies else None,
         "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
         "actual_tokens": sum(token_counts) if token_counts else 0,
