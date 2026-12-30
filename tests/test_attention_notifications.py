@@ -18,6 +18,47 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         self.assertIn("Open Metadata Editor", message["message"])
         self.assertIn("No changes are published until you approve", message["message"])
 
+    def test_gemini_mcp_proposals_are_labeled_with_draft_id(self):
+        row = {
+            "id": "draft-gemini-123",
+            "video_id": "abcdefghijk",
+            "video_title": "AI agents explained",
+            "updated_parts": ["snippet", "localizations"],
+            "result": {"source": "gemini_mcp"},
+        }
+        message = attention.build_pending_metadata_message([row])
+        self.assertIn("Gemini MCP suggestion", message["message"])
+        self.assertIn("Draft: draft-gemini-123", message["message"])
+        self.assertIn("https://www.youtube.com/watch?v=abcdefghijk", message["message"])
+        self.assertIn("No changes are published until you approve", message["message"])
+
+    def test_gemini_mcp_drafts_are_included_by_the_five_minute_attention_scan(self):
+        gemini_row = {
+            "id": "draft-gemini-123",
+            "owner_key": "owner",
+            "video_id": "abcdefghijk",
+            "video_title": "AI agents explained",
+            "updated_parts": ["snippet"],
+            "approval_digest": "gemini-digest",
+            "status": "pending_review",
+            "result": {"source": "gemini_mcp"},
+        }
+
+        def fake_request(_base, _key, table, params, **_kwargs):
+            if table == "metadata_editor_audits":
+                return [gemini_row] if params.get("status") == "eq.pending_review" else []
+            return []
+
+        with patch.object(attention, "_supabase_request", side_effect=fake_request):
+            metadata_rows, comment_rows, metadata_failures, comment_failures = (
+                attention._load_attention_rows("https://example.supabase.co", "service", "owner")
+            )
+
+        self.assertEqual([row["id"] for row in metadata_rows], ["draft-gemini-123"])
+        self.assertEqual(comment_rows, [])
+        self.assertEqual(metadata_failures, [])
+        self.assertEqual(comment_failures, [])
+
     def test_comment_draft_notification_keeps_manual_approval(self):
         message = attention.build_comment_drafts_message([{
             "video_id": "abcdefghijk",
