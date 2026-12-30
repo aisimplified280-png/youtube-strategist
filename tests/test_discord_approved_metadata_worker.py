@@ -136,5 +136,93 @@ class DiscordApprovedMetadataWorkerTests(unittest.TestCase):
         apply.assert_not_called()
         youtube.videos.assert_not_called()
 
+    def test_read_only_reconciliation_marks_only_fully_verified_prior_update_published(self):
+        store = MagicMock()
+        store._request.return_value = [{
+            "id": "audit-verify",
+            "owner_key": "owner-hash",
+            "video_id": "abcdefghijk",
+            "video_title": "Test video",
+            "before_metadata": {"snippet": {"title": "Before"}},
+            "proposed_metadata": {"snippet": {"title": "After"}},
+            "approval_digest": "digest",
+            "result": {"source": "discord", "action": "approve", "worker": "background-worker"},
+        }]
+        live = {"snippet": {"title": "After"}}
+        youtube = MagicMock()
+        with patch.object(worker, "_get_owner_credentials", return_value=object()), \
+             patch.object(worker, "build", return_value=youtube), \
+             patch.object(worker, "fetch_video_resource", return_value=live), \
+             patch.object(worker, "compare_approved_resource_readback", return_value={
+                 "matches": True,
+                 "mismatches": {},
+                 "mismatched_fields": [],
+                 "updated_parts": ["snippet"],
+                 "resource": live,
+             }), \
+             patch.object(worker, "apply_approved_resource_proposal") as apply:
+            count = worker.reconcile_discord_metadata_verification_unavailable(
+                store, object(), limit=10
+            )
+
+        self.assertEqual(count, 1)
+        patch_calls = [
+            call for call in store._request.call_args_list
+            if call.args[0] == "PATCH"
+        ]
+        self.assertEqual(len(patch_calls), 1)
+        payload = patch_calls[0].kwargs["payload"]
+        params = patch_calls[0].kwargs["params"]
+        self.assertEqual(params["status"], "eq.verification_unavailable")
+        self.assertEqual(payload["status"], "approved_published")
+        self.assertTrue(payload["result"]["verified"])
+        self.assertTrue(payload["result"]["verification_reconciled"])
+        self.assertEqual(payload["after_metadata"], live)
+        apply.assert_not_called()
+        youtube.videos.assert_not_called()
+
+    def test_read_only_reconciliation_keeps_mismatching_live_resource_unpublished(self):
+        store = MagicMock()
+        store._request.return_value = [{
+            "id": "audit-mismatch",
+            "owner_key": "owner-hash",
+            "video_id": "abcdefghijk",
+            "video_title": "Test video",
+            "before_metadata": {"snippet": {"title": "Before"}},
+            "proposed_metadata": {"snippet": {"title": "After"}},
+            "approval_digest": "digest",
+            "result": {"source": "discord", "action": "approve"},
+        }]
+        live = {"snippet": {"title": "Before"}}
+        youtube = MagicMock()
+        with patch.object(worker, "_get_owner_credentials", return_value=object()), \
+             patch.object(worker, "build", return_value=youtube), \
+             patch.object(worker, "fetch_video_resource", return_value=live), \
+             patch.object(worker, "compare_approved_resource_readback", return_value={
+                 "matches": False,
+                 "mismatches": {"snippet": ["title"]},
+                 "mismatched_fields": ["snippet.title"],
+                 "updated_parts": ["snippet"],
+                 "resource": live,
+             }), \
+             patch.object(worker, "apply_approved_resource_proposal") as apply:
+            count = worker.reconcile_discord_metadata_verification_unavailable(
+                store, object(), limit=10
+            )
+
+        self.assertEqual(count, 0)
+        patch_calls = [
+            call for call in store._request.call_args_list
+            if call.args[0] == "PATCH"
+        ]
+        self.assertEqual(len(patch_calls), 1)
+        payload = patch_calls[0].kwargs["payload"]
+        self.assertEqual(payload["status"], "verification_unavailable")
+        self.assertFalse(payload["result"]["verified"])
+        self.assertEqual(payload["result"]["verification_mismatches"], ["snippet.title"])
+        self.assertIn("snippet.title", payload["error"])
+        apply.assert_not_called()
+        youtube.videos.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
