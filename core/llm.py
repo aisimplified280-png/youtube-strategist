@@ -192,8 +192,9 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     )
 
 
-    # Keep provider priority stable for every task: Gemini first, Groq second,
-    # and OpenRouter only after the primary providers have been exhausted.
+    # Production routing follows the task-specific evidence-led sequence from
+    # the registry. Saved model settings may reorder models within each provider,
+    # but they cannot reorder providers or add a provider excluded for this task.
     require_json = bool(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]).get("json_mode", False))
     ranked_model_order = get_task_ranked_model_candidates(task, require_json=require_json)
     configured_order = task_cfg.get("model_order")
@@ -216,18 +217,22 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
                 if pair not in parsed_order:
                     parsed_order.append(pair)
         if parsed_order:
-            # Persisted settings may reorder exact models within a provider,
-            # but cannot promote OpenRouter ahead of Gemini or Groq. Append
-            # task-ranked candidates so a partial saved order cannot drop the
-            # remaining eligible primary models.
+            # Keep the provider sequence exactly as selected for this task.
+            # Owners may reorder the exact models within each provider, while a
+            # saved preference cannot promote a weak provider or re-enable one
+            # deliberately omitted from the task's evidence-led candidate list.
+            provider_sequence = []
+            for ranked_provider, _ranked_model in ranked_model_order:
+                if ranked_provider not in provider_sequence:
+                    provider_sequence.append(ranked_provider)
             grouped_order = []
-            for preferred_provider in TASK_PROVIDER_PRIORITY:
+            for ranked_provider in provider_sequence:
                 provider_models = [
-                    pair for pair in parsed_order if pair[0] == preferred_provider
+                    pair for pair in parsed_order if pair[0] == ranked_provider
                 ]
                 provider_models.extend(
                     pair for pair in ranked_model_order
-                    if pair[0] == preferred_provider and pair not in provider_models
+                    if pair[0] == ranked_provider and pair not in provider_models
                 )
                 grouped_order.extend(provider_models)
             ranked_model_order = grouped_order
