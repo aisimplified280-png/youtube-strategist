@@ -29,7 +29,7 @@ The channel owner is AI Simplified Lab, channel ID `UCS6Sb5rfaEnWTVPGyQlnHFQ`.
 3. Append all returned `videos[].video_id` values to a local in-conversation collection. Track unavailable, invalid and not-owned IDs separately.
 4. If `next_page_token` is non-null, call `list_channel_videos` again with that exact token and the same page size.
 5. Repeat until `next_page_token` is null. Do not skip failed pages or infer missing pages.
-6. Deduplicate the IDs. Compare the number of unique IDs with `total_results` and the channel overview's `video_count`.
+6. Deduplicate the IDs. Compare the number of unique IDs with the uploads playlist's `total_results`. Also report the channel overview's `video_count` as a secondary reconciliation signal; it may differ because channel statistics and playlist visibility accounting are not necessarily identical.
 7. Report catalog coverage as complete only if every page succeeded, unique IDs reconcile with the uploads playlist total, and no unexplained omissions remain. Otherwise report partial coverage and the exact gap.
 
 The page token is opaque: never parse, edit or construct it. A last page response means there are no more pages after that response; it does not prove that earlier pages were fetched. Keep the cumulative page count and unique ID set across the whole run.
