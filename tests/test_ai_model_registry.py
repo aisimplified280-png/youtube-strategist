@@ -2,6 +2,7 @@ import unittest
 
 from core.ai_model_registry import (
     REGISTRY_VERIFIED_AT,
+    TASK_MODEL_ROUTING_ORDER,
     get_free_model_ids,
     get_model_registry_snapshot,
     get_task_model_candidates,
@@ -66,38 +67,42 @@ class FreeModelRegistryTests(unittest.TestCase):
         self.assertNotIn("nvidia/nemotron-3-ultra-550b-a55b:free", strategy)
         self.assertIn("nvidia/nemotron-3-ultra-550b-a55b:free", briefing)
 
-    def test_task_model_order_interleaves_providers_by_capability(self):
-        order = get_task_ranked_model_candidates("channel_strategy", require_json=True)
-        self.assertEqual(
-            order[:4],
-            [
-                ("gemini", "gemini-3.8-flash"),
-                ("gemini", "gemini-2.5-flash"),
-                ("groq", "openai/gpt-oss-120b"),
-                ("groq", "qwen/qwen3.8-27b"),
-            ],
-        )
-        self.assertLess(
-            order.index(("gemini", "gemini-3.8-flash")),
-            order.index(("groq", "openai/gpt-oss-120b")),
-        )
-        self.assertNotIn(
-            ("openrouter", "baidu/ernie-5.5-flash-preview:free"),
-            order,
-        )
+    def test_every_task_groups_gemini_then_groq_then_openrouter(self):
+        for task in TASK_MODEL_ROUTING_ORDER:
+            for require_json in (True, False):
+                with self.subTest(task=task, require_json=require_json):
+                    order = get_task_ranked_model_candidates(
+                        task, require_json=require_json
+                    )
+                    provider_sequence = []
+                    for provider, _model_id in order:
+                        if not provider_sequence or provider_sequence[-1] != provider:
+                            provider_sequence.append(provider)
+                    expected = [
+                        provider
+                        for provider in ("gemini", "groq", "openrouter")
+                        if provider in provider_sequence
+                    ]
+                    self.assertEqual(provider_sequence, expected)
 
     def test_task_model_order_excludes_models_that_cannot_return_required_json(self):
         order = get_task_ranked_model_candidates("channel_strategy", require_json=True)
         self.assertNotIn(("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), order)
 
-    def test_batch_parser_and_comment_orders_do_not_lead_with_tiny_fallback_model(self):
-        parser = get_task_ranked_model_candidates("batch_parser", require_json=True)
-        comments = get_task_ranked_model_candidates("comments", require_json=True)
-        self.assertEqual(parser[0], ("gemini", "gemini-3.1-flash-lite"))
-        self.assertEqual(parser[1], ("openrouter", "google/gemma-4-26b-a4b-it:free"))
-        self.assertEqual(comments[1], ("openrouter", "google/gemma-4-26b-a4b-it:free"))
-        self.assertGreater(parser.index(("openrouter", "liquid/lfm-3-1.7b:free")), 3)
-        self.assertGreater(comments.index(("openrouter", "liquid/lfm-3-1.7b:free")), 3)
+    def test_batch_parser_and_comment_orders_keep_openrouter_last(self):
+        for task in ("batch_parser", "comments"):
+            order = get_task_ranked_model_candidates(task, require_json=True)
+            primary_indexes = [
+                index for index, (provider, _model_id) in enumerate(order)
+                if provider in {"gemini", "groq"}
+            ]
+            openrouter_indexes = [
+                index for index, (provider, _model_id) in enumerate(order)
+                if provider == "openrouter"
+            ]
+            self.assertTrue(primary_indexes)
+            self.assertTrue(openrouter_indexes)
+            self.assertLess(max(primary_indexes), min(openrouter_indexes))
 
     def test_openrouter_task_filter_rejects_text_only_models_for_json_tasks(self):
         self.assertFalse(

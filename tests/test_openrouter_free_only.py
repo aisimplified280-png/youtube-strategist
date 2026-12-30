@@ -89,14 +89,17 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
             }, task="metadata_editor")
 
     @patch("core.llm.AIUsageBudget")
-    def test_openrouter_precedes_gemini_when_its_task_rank_is_higher(self, budget_class):
+    def test_openrouter_is_last_resort_after_gemini_and_groq_fail(self, budget_class):
+        from core.llm import LLMError
+
         budget = budget_class.return_value
         budget.enabled = True
-        budget.reserve.return_value = {"provider": "openrouter", "reserved_tokens": 100}
+        budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
         router = LLMRouter({
             "ai": {
                 "provider": "gemini",
                 "allow_model_fallbacks": False,
+                "allow_cross_provider_fallback": True,
                 "tasks": {
                     "metadata_editor": {
                         "model_order": [
@@ -107,6 +110,7 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
                 },
             },
             "gemini": {"api_key": "gemini-key", "model": "gemini-primary"},
+            "groq": {"api_key": "groq-key", "model": "groq-primary"},
             "openrouter": {
                 "api_key": "openrouter-key",
                 "enabled": True,
@@ -115,16 +119,24 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
             },
         }, task="metadata_editor")
 
-        with patch("core.llm.call_gemini_api") as gemini, patch(
+        with patch(
+            "core.llm.call_gemini_api",
+            side_effect=LLMError("Gemini temporary outage", provider="gemini", status_code=503, recoverable=True),
+        ) as gemini, patch(
+            "core.llm.call_groq_api",
+            side_effect=LLMError("Groq temporary outage", provider="groq", status_code=503, recoverable=True),
+        ) as groq, patch(
             "core.llm.call_openrouter_api", return_value="OpenRouter response"
         ) as openrouter:
             result = router.generate("synthetic benchmark prompt")
 
         self.assertEqual(result, ("OpenRouter response", "OpenRouter", FREE_MODEL))
+        gemini.assert_called_once()
+        groq.assert_called_once()
         openrouter.assert_called_once()
-        gemini.assert_not_called()
         self.assertEqual(openrouter.call_args.args[:3], ("openrouter-key", FREE_MODEL, "synthetic benchmark prompt"))
-        self.assertEqual(budget.settle.call_count, 1)
+        self.assertEqual(budget.reserve.call_count, 3)
+        self.assertEqual(budget.settle.call_count, 3)
 
     @patch("core.llm.AIUsageBudget")
     def test_openrouter_is_never_called_without_private_data_approval(self, budget_class):

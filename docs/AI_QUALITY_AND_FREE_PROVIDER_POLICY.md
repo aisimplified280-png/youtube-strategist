@@ -1,6 +1,6 @@
 # AI Quality Benchmark and Free-Only Provider Policy
 
-Status: free-only model registry, synthetic benchmark workflow, and capability-ranked cross-provider routing are implemented. Provider activation remains explicitly opt-in.
+Status: free-only model registry, synthetic benchmark workflow, and provider-prioritized task-aware routing are implemented. Provider activation remains explicitly opt-in.
 
 ## Non-negotiable policy
 
@@ -69,6 +69,7 @@ Track hallucinations, schema failures, invalid IDs/timestamps, and policy violat
 
 ## Routing behavior requirements
 
+- Enforce one provider priority for every task: try eligible Gemini models first, then eligible Groq models, and OpenRouter only after both primary providers are exhausted. OpenRouter remains subject to its enabled flag and explicit private-data approval.
 - Preserve full decision-relevant context for the primary model. Compact only when the provider returns a context/size error, and preserve evidence priority.
 - Retry transient rate limits and service errors with bounded backoff. Do not repeatedly call a model after a daily quota is known to be exhausted.
 - Distinguish authentication, invalid request, model-not-found, rate-limit, context-size, and provider-outage failures.
@@ -80,8 +81,8 @@ Track hallucinations, schema failures, invalid IDs/timestamps, and policy violat
 
 1. Add synthetic benchmark fixtures and a repeatable scoring/report format.
 2. Implement an explicit free-only provider/model registry and fail-closed eligibility checks.
-3. Complete capability-ranked routing across Gemini, Groq, and OpenRouter models for every supported task; retain free-only and privacy gates.
-4. Validate candidate order with the owner-controlled synthetic benchmark before claiming measured quality superiority.
+3. Complete provider-prioritized routing across all supported tasks: Gemini first, Groq second, OpenRouter last-resort; retain free-only and privacy gates.
+4. Validate Gemini and Groq with the scheduled synthetic benchmark; keep OpenRouter out of the scheduled comparison and test it separately only when needed.
 5. Add Cloudflare Workers AI only after confirming the exact free allocation and model eligibility.
 6. Compare task-specific benchmark results and revise the model order deliberately.
 
@@ -144,7 +145,7 @@ Sources:
 
 ### Task-aware cross-provider model ordering
 
-`TASK_MODEL_ROUTING_ORDER` ranks exact model IDs across providers for Metadata Editor, Batch Metadata, Batch Parser, Metadata Gatekeeper, Comments, Daily Briefing, Channel Strategy, Retention, Playlist and the default task. The order is model-first: a Gemini model, Groq model, or OpenRouter model can appear at any position depending on the task's capability needs. It is not a Gemini → Groq → OpenRouter chain.
+`TASK_MODEL_ROUTING_ORDER` ranks exact model IDs for Metadata Editor, Batch Metadata, Batch Parser, Metadata Gatekeeper, Comments, Daily Briefing, Channel Strategy, Retention, Playlist and the default task. All tasks now use the same provider priority: Gemini models first, Groq models second, and OpenRouter models last-resort. Task-specific preferences still determine the order of models within each provider. Older saved task `model_order` values cannot promote OpenRouter ahead of Gemini or Groq.
 
 At runtime, candidates are filtered by configured API keys, exact free-model allowlist, task support, structured-output compatibility, model-fallback policy, cross-provider policy, and OpenRouter's explicit private-data opt-in. The shared `LLMRouter` applies that same sequence across the application; Channel Strategist now uses the shared router too. The independent metadata gatekeeper excludes the provider that generated the proposal whenever another approved provider is available.
 

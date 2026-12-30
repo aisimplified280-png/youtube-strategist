@@ -423,6 +423,11 @@ def render_live_model_benchmark(secrets):
             format_func=lambda value: value.title(),
             key="ai_benchmark_provider",
         )
+        st.caption(
+            "The scheduled 30-day benchmark compares Gemini and Groq only. "
+            "OpenRouter remains available here for one-off synthetic diagnostics and "
+            "is a last-resort provider in production routing."
+        )
         candidates = get_task_model_candidates(task, provider, require_json=True)
         model_id = st.selectbox(
             "Exact free model",

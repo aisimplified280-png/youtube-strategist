@@ -32,13 +32,13 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as gemini, patch("core.llm.call_groq_api", return_value="Groq fallback") as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq fallback", "Groq", "qwen/qwen3.8-27b"))
+        self.assertEqual(result, ("Groq fallback", "Groq", "openai/gpt-oss-20b"))
         gemini.assert_called_once()
         groq.assert_called_once()
-        self.assertEqual(groq.call_args.args[:3], ("groq-key", "qwen/qwen3.8-27b", "prompt"))
+        self.assertEqual(groq.call_args.args[:3], ("groq-key", "openai/gpt-oss-20b", "prompt"))
 
     @patch("core.llm.AIUsageBudget")
-    def test_cross_provider_chain_follows_interleaved_task_model_order(self, budget_class):
+    def test_cross_provider_chain_tries_all_gemini_models_then_groq(self, budget_class):
         from core.ai_usage import AIUsageBudgetError
 
         budget = budget_class.return_value
@@ -68,14 +68,14 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             result = router.generate("prompt")
 
         self.assertEqual(result, ("Groq model won", "Groq", "openai/gpt-oss-120b"))
-        self.assertEqual(gemini.call_count, 2)
+        self.assertEqual(gemini.call_count, 4)
         self.assertEqual(
             [call.args[1] for call in gemini.call_args_list],
-            ["gemini-3.8-flash", "gemini-2.5-flash"],
+            ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
         )
         self.assertEqual(groq.call_args.args[1], "openai/gpt-oss-120b")
         openrouter.assert_not_called()
-        self.assertEqual(budget.reserve.call_count, 3)
+        self.assertEqual(budget.reserve.call_count, 5)
 
     @patch("core.llm.AIUsageBudget")
     def test_invalid_structured_response_advances_to_next_ranked_provider(self, budget_class):
@@ -99,11 +99,11 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt", response_validator=validate)
 
-        self.assertEqual(result, ('{"valid":true}', "Groq", "qwen/qwen3.8-27b"))
-        gemini.assert_called_once()
+        self.assertEqual(result, ('{"valid":true}', "Groq", "openai/gpt-oss-20b"))
+        self.assertEqual(gemini.call_count, 3)
         groq.assert_called_once()
-        self.assertEqual(budget.reserve.call_count, 2)
-        self.assertEqual(budget.settle.call_count, 2)
+        self.assertEqual(budget.reserve.call_count, 4)
+        self.assertEqual(budget.settle.call_count, 4)
 
     @patch("core.llm.AIUsageBudget")
     def test_groq_413_advances_to_next_compatible_model(self, budget_class):
@@ -128,9 +128,9 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("small prompt")
 
-        self.assertEqual(result, ("Recovered with next ranked model", "Groq", "openai/gpt-oss-120b"))
-        self.assertEqual(groq.call_args_list[0].args[1], "qwen/qwen3.8-27b")
-        self.assertEqual(groq.call_args_list[1].args[1], "openai/gpt-oss-120b")
+        self.assertEqual(result, ("Recovered with next ranked model", "Groq", "qwen/qwen3.8-27b"))
+        self.assertEqual(groq.call_args_list[0].args[1], "openai/gpt-oss-20b")
+        self.assertEqual(groq.call_args_list[1].args[1], "qwen/qwen3.8-27b")
 
     @patch("core.llm.AIUsageBudget")
     def test_groq_model_is_skipped_before_request_when_estimated_tpm_would_be_exceeded(self, budget_class):
@@ -206,20 +206,20 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             result = router.generate("short strategy prompt")
 
         self.assertEqual(result, ("OpenRouter fallback response", "OpenRouter", "nvidia/nemotron-3.5-super-vl:free"))
-        self.assertEqual(gemini.call_count, 2)
+        self.assertEqual(gemini.call_count, 4)
         self.assertEqual(
             [call.args[1] for call in gemini.call_args_list],
-            ["gemini-3.8-flash", "gemini-2.5-flash"],
+            ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
         )
-        self.assertEqual(groq_post.call_count, 2)
+        self.assertEqual(groq_post.call_count, 3)
         self.assertEqual(
             [call.kwargs["json"]["model"] for call in groq_post.call_args_list],
-            ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+            ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
         )
         self.assertEqual(openrouter.call_count, 1)
         self.assertEqual(openrouter.call_args.args[1], "nvidia/nemotron-3.5-super-vl:free")
-        self.assertEqual(budget.reserve.call_count, 5)
-        self.assertEqual(budget.settle.call_count, 5)
+        self.assertEqual(budget.reserve.call_count, 8)
+        self.assertEqual(budget.settle.call_count, 8)
 
     def test_nonrecoverable_gemini_error_does_not_consume_groq_fallback(self):
         router = LLMRouter({
@@ -348,7 +348,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as groq:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq under remaining budget", "Groq", "qwen/qwen3.8-27b"))
+        self.assertEqual(result, ("Groq under remaining budget", "Groq", "openai/gpt-oss-20b"))
         gemini.assert_not_called()
         groq.assert_called_once()
         self.assertEqual(budget.reserve.call_count, 2)
@@ -385,6 +385,38 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         groq.assert_not_called()
         gemini.assert_not_called()
 
+
+    def test_saved_model_order_cannot_promote_openrouter_ahead_of_primary_providers(self):
+        profile = resolve_ai_profile({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+                "tasks": {
+                    "default": {
+                        "model_order": [
+                            "openrouter:google/gemma-4-31b-it:free",
+                            "groq:qwen/qwen3.8-27b",
+                            "gemini:gemini-3.8-flash",
+                        ]
+                    }
+                },
+            },
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": True,
+                "allow_private_data": True,
+            },
+        }, task="default")
+
+        provider_sequence = []
+        for provider, _model_id in profile["model_order"]:
+            if not provider_sequence or provider_sequence[-1] != provider:
+                provider_sequence.append(provider)
+        self.assertEqual(provider_sequence, ["gemini", "groq", "openrouter"])
+        self.assertEqual(profile["model_order"][0], ("gemini", "gemini-3.8-flash"))
 
 if __name__ == "__main__":
     unittest.main()

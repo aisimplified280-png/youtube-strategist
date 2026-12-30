@@ -22,7 +22,7 @@ from core.ai_model_registry import REGISTRY_VERSION, get_all_free_benchmark_mode
 CAMPAIGN_TABLE = "ai_model_benchmark_campaigns"
 SESSION_TABLE = "ai_model_benchmark_sessions"
 RESULT_TABLE = "ai_model_benchmark_batch_results"
-PROVIDERS = ("gemini", "groq", "openrouter")
+PROVIDERS = ("gemini", "groq")
 CORE_TASKS = ("metadata_editor", "channel_strategy", "playlist", "retention", "comments")
 MAX_SESSIONS = 30
 # Per-task budgets avoid truncating longer strategy and retention contracts.
@@ -37,11 +37,10 @@ DEFAULT_OUTPUT_TOKEN_BUDGET = 1800
 
 
 def config_from_environment() -> dict[str, Any]:
-    """Build the same secret mapping used by the one-off benchmark and shared budget."""
+    """Build the Gemini/Groq-only benchmark configuration and shared budget."""
     return {
         "gemini": {"api_key": os.getenv("GEMINI_API_KEY", "").strip()},
         "groq": {"api_key": os.getenv("GROQ_API_KEY", "").strip()},
-        "openrouter": {"api_key": os.getenv("OPENROUTER_API_KEY", "").strip()},
         "SUPABASE_URL": os.getenv("SUPABASE_URL", "").strip(),
         "SUPABASE_SERVICE_ROLE_KEY": os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
         "AI_USAGE_BUDGET_ENABLED": os.getenv("AI_USAGE_BUDGET_ENABLED", "true"),
@@ -365,7 +364,7 @@ def run_campaign_session(
     *,
     start_campaign: bool = False,
 ) -> dict[str, Any]:
-    """Run one isolated 15-request synthetic comparison session."""
+    """Run one isolated 10-request Gemini/Groq synthetic comparison session."""
     config = dict(config or config_from_environment())
     dataset = load_synthetic_benchmark_cases()
     plan_preview = build_benchmark_plan(dataset, 1)
