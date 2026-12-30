@@ -50,7 +50,15 @@ def build_pending_metadata_message(rows: list[dict], app_url: str = DEFAULT_APP_
         title = _safe_text(row.get("video_title") or row.get("video_id") or "Video", 90)
         parts = row.get("updated_parts") or []
         changed = ", ".join(_safe_text(part, 30) for part in parts[:4] if part)
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        source = str(result.get("source") or "").strip().lower()
+        source_label = "Gemini MCP suggestion" if source == "gemini_mcp" else ""
+        draft_id = _safe_text(row.get("id"), 36)
         line = f"• {title}" + (f" — {changed}" if changed else "")
+        if source_label:
+            line += f" [{source_label}]"
+        if draft_id:
+            line += f"\n  Draft: {draft_id}"
         link = _format_video_link(row)
         if link:
             line += f"\n  {link}"
