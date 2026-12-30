@@ -28,17 +28,19 @@ The daily, weekly and monthly Channel Strategist workflows already send notifica
 
 The five-minute background worker additionally scans saved owner queues and sends deduplicated alerts for:
 
-- New full Metadata Editor drafts.
+- New full Metadata Editor drafts from every source, including Gemini MCP proposals staged by `create_metadata_review_proposal`. Gemini-created entries are labeled **Gemini MCP suggestion** and include the draft ID and video link in Discord.
 - All pending comment-reply drafts that still require manual approval, including older drafts until they are resolved. Older drafts are flagged for a fresh human check in Comments Inbox.
 - Metadata or comment publishing failures, stale proposals, unverified writes, and replies held by YouTube moderation.
 
 A notification marker is attached to the existing owner-scoped record and tied to its approval digest. Editing a draft changes its digest and can trigger a fresh alert; unchanged records do not ping Discord every five minutes. Notification delivery is best-effort and never changes the publishing worker's outcome.
 
+The scheduled all-free-model benchmark also sends a compact Discord summary after each clean session. Incomplete persistence, failed/skipped attempts, schema-quality regressions, or a benchmark worker crash produce a high-priority attention alert. A final GitHub Actions fallback covers setup failures that happen before the Python notification code can run. These alerts link to the exact workflow run and do not change production model routing.
+
 The bot does not automatically approve or publish a comment reply. A Discord alert only asks you to review it in the app.
 
 ## Current workspace limitations
 
-Playlist Intelligence plans and Retention Intelligence curves/diagnoses are currently held in Streamlit session state. They are not durable owner review records, so they do not yet appear in `/attention` or generate proactive Discord alerts. Channel schedule recommendations are durable and already flow through the Strategist review notifications.
+Playlist Intelligence plans and Retention Intelligence curves/diagnoses are currently held in Streamlit session state. They are not durable owner review records, so they do not yet appear in `/attention` or generate proactive Discord alerts. Channel schedule recommendations are durable and already flow through the Strategist review notifications. The free Render MCP service is intentionally allowed to sleep; we do not continuously ping `/health` because that would keep the free instance awake. Consequently, Render uptime/sleep state is not a separate proactive Discord alert at this time.
 
 ## Flow and safety
 
