@@ -285,6 +285,83 @@ def _reject_unsupported_proposed_fields(resource: dict) -> None:
                 )
 
 
+def _readback_part_mismatches(part: str, before_part: dict, expected_part: dict, actual_part: dict) -> list[str]:
+    """Return writable field names that do not match the approved full-part snapshot."""
+    before_part = before_part if isinstance(before_part, dict) else {}
+    expected_part = expected_part if isinstance(expected_part, dict) else {}
+    actual_part = actual_part if isinstance(actual_part, dict) else {}
+
+    if part == "localizations":
+        return [] if actual_part == expected_part else ["localizations"]
+
+    mismatches = []
+    for key, expected_value in expected_part.items():
+        if part == "snippet" and key == "tags":
+            # YouTube may reorder tags in videos.list read-back. Order does not
+            # change tag semantics, but count and exact values must still match.
+            expected_tags = expected_value if isinstance(expected_value, list) else []
+            actual_tags = actual_part.get("tags")
+            actual_tags = actual_tags if isinstance(actual_tags, list) else []
+            if sorted(expected_tags) != sorted(actual_tags):
+                mismatches.append("tags")
+        elif actual_part.get(key) != expected_value:
+            mismatches.append(key)
+
+    # A proposal is a complete writable snapshot for the changed resource part:
+    # previously-present optional fields omitted from it must actually be cleared.
+    for key in sorted(set(before_part) - set(expected_part)):
+        if part == "snippet" and key == "tags":
+            actual_tags = actual_part.get("tags")
+            if actual_tags not in (None, []) and actual_tags:
+                mismatches.append("tags")
+        elif key in actual_part:
+            mismatches.append(key)
+
+    return sorted(set(mismatches))
+
+
+def compare_approved_resource_readback(
+    video_id: str,
+    before_resource: dict,
+    proposed_resource: dict,
+    approved_digest: str,
+    verified_resource: dict,
+) -> dict:
+    """Compare a live YouTube read-back to an unchanged, exact approved proposal.
+
+    This helper performs no writes. It revalidates the approval digest and uses
+    the same full-part semantics as apply_approved_resource_proposal.
+    """
+    _reject_unsupported_proposed_fields(proposed_resource)
+    before = normalize_video_resource(before_resource)
+    proposed = normalize_video_resource(proposed_resource)
+    expected_digest = connector.metadata_proposal_digest(video_id, before, proposed)
+    if not isinstance(approved_digest, str) or not hmac.compare_digest(expected_digest, approved_digest):
+        raise connector.MetadataValidationError("The approval does not match this exact metadata proposal.")
+
+    actual = normalize_video_resource(verified_resource)
+    parts = _changed_parts(before, proposed)
+    mismatches = {}
+    for part in parts:
+        fields = _readback_part_mismatches(
+            part,
+            before.get(part) or {},
+            proposed.get(part) or {},
+            actual.get(part) or {},
+        )
+        if fields:
+            mismatches[part] = fields
+    return {
+        "matches": not mismatches,
+        "mismatches": mismatches,
+        "mismatched_fields": [
+            f"{part}.{field}" for part, fields in mismatches.items() for field in fields
+        ],
+        "updated_parts": parts,
+        "resource": actual,
+    }
+
+
 def apply_approved_resource_proposal(
     youtube,
     video_id: str,
@@ -340,18 +417,16 @@ def apply_approved_resource_proposal(
         raise connector.MetadataVerificationUnavailableError(
             f"The metadata update for {video_id} may have succeeded, but read-back verification was unavailable: {error}"
         ) from error
-    for part in parts:
-        expected_part = proposed.get(part, {})
-        actual_part = verified.get(part, {})
-        if part == "localizations":
-            matches = actual_part == expected_part
-        else:
-            matches = all(actual_part.get(key) == value for key, value in expected_part.items())
-            matches = matches and not (set(before.get(part, {})) - set(expected_part)).intersection(actual_part)
-        if not matches:
-            raise connector.MetadataVerificationUnavailableError(
-                f"YouTube did not return the exact approved {part} metadata after update. Reload before retrying."
-            )
+    comparison = compare_approved_resource_readback(
+        video_id, before, proposed, approved_digest, verified
+    )
+    if not comparison["matches"]:
+        fields = ", ".join(comparison["mismatched_fields"])
+        raise connector.MetadataVerificationUnavailableError(
+            "YouTube read-back differs from the approved resource in: "
+            + fields
+            + ". No further update was attempted; reload before retrying."
+        )
 
     audit = {
         "video_id": video_id,
