@@ -294,6 +294,10 @@ JUDGE_MODELS_BY_CANDIDATE_PROVIDER = {
         ("gemini", "gemini-3.6-flash"),
         ("gemini", "gemini-2.5-flash"),
     ),
+    "openrouter": (
+        ("gemini", "gemini-3.6-flash"),
+        ("gemini", "gemini-2.5-flash"),
+    ),
 }
 
 
@@ -876,6 +880,7 @@ def save_benchmark_result(
         "schema_pass": bool(result.get("schema_pass")),
         "schema_errors": list(result.get("schema_errors") or []),
         "response_text": str(result.get("response_text") or "")[:24000],
+        "llm_judge_review": dict(result.get("llm_judge_review") or {"status": "not_run"}),
         "human_scores": dict(score.get("scores") or {}),
         "hard_failures": list(score.get("hard_failures") or []),
         "score_average": float(score.get("average")),
@@ -917,7 +922,7 @@ def list_recent_benchmark_results(
                 "Accept": "application/json",
             },
             params={
-                "select": "created_at,fixture_id,task,provider,model_id,latency_ms,actual_tokens,schema_pass,score_average,score_total,passed",
+                "select": "created_at,fixture_id,task,provider,model_id,latency_ms,actual_tokens,schema_pass,llm_judge_review,human_scores,score_average,score_total,passed",
                 "order": "created_at.desc",
                 "limit": str(max(1, min(int(limit), 50))),
             },
