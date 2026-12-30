@@ -34,6 +34,17 @@ TASK_OUTPUT_TOKEN_BUDGETS = {
     "comments": 700,
 }
 DEFAULT_OUTPUT_TOKEN_BUDGET = 1800
+# The benchmark is synthetic-only, so longer waits do not expose owner data.
+# Strategy and Retention need more reasoning time; the other JSON contracts
+# receive a moderate allowance above the former hard-coded 30-second limit.
+TASK_TIMEOUT_SECONDS = {
+    "metadata_editor": 45,
+    "channel_strategy": 60,
+    "playlist": 45,
+    "retention": 60,
+    "comments": 45,
+}
+DEFAULT_TIMEOUT_SECONDS = 30
 
 
 def config_from_environment() -> dict[str, Any]:
@@ -182,8 +193,9 @@ def _retry_delay_seconds(error: Exception, attempt_number: int) -> float:
 def _run_with_transient_retry(operation, *, max_attempts: int = 3):
     """Retry transient provider/network failures; never retry budget or permanent policy errors.
 
-    Timeouts get one retry because each provider request can already occupy 30 seconds.
-    Rate limits and 5xx responses get up to three attempts with bounded backoff.
+    Timeouts get one retry because a task-specific provider request can occupy
+    30–60 seconds. Rate limits and 5xx responses get up to three attempts with
+    bounded backoff.
     """
     attempts = max(1, int(max_attempts))
     for attempt_number in range(attempts):
@@ -407,6 +419,7 @@ def run_campaign_session(
                     lambda: run_synthetic_benchmark(
                         config, case, provider, model_id,
                         max_output_tokens=TASK_OUTPUT_TOKEN_BUDGETS.get(item["task"], DEFAULT_OUTPUT_TOKEN_BUDGET),
+                        timeout_seconds=TASK_TIMEOUT_SECONDS.get(item["task"], DEFAULT_TIMEOUT_SECONDS),
                     ),
                     max_attempts=3,
                 )
