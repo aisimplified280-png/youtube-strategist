@@ -112,6 +112,22 @@ def build_metadata_proposal(before: dict, changes: dict) -> tuple[dict, list[str
     if not changed:
         raise ValueError("The proposed metadata is identical to the current YouTube metadata.")
 
+    # Keep the localized entry for the declared default language aligned with
+    # the default snippet. Other translations are preserved exactly; the MCP
+    # service must not invent translations or silently overwrite them.
+    if any(field in changes for field in ("title", "description")):
+        default_language = before_snippet.get("defaultLanguage")
+        localizations = proposed.get("localizations")
+        if isinstance(default_language, str) and isinstance(localizations, dict):
+            default_locale = localizations.get(default_language)
+            if isinstance(default_locale, dict):
+                synchronized_locale = copy.deepcopy(default_locale)
+                synchronized_locale["title"] = snippet.get("title", "")
+                synchronized_locale["description"] = snippet.get("description", "")
+                if synchronized_locale != default_locale:
+                    localizations[default_language] = synchronized_locale
+                    changed.append(f"localizations.{default_language}")
+
     connector._validate_metadata(
         {
             "title": snippet.get("title", ""),
@@ -495,7 +511,11 @@ class StrategistBackend:
                 "video_title": (proposed.get("snippet") or {}).get("title", ""),
                 "before_metadata": before,
                 "proposed_metadata": proposed,
-                "updated_parts": ["snippet"],
+                "updated_parts": (
+                    ["snippet", "localizations"]
+                    if proposed.get("localizations") != before.get("localizations")
+                    else ["snippet"]
+                ),
                 "approval_digest": digest,
                 "status": "pending_review",
                 "result": {
