@@ -630,21 +630,32 @@ def write_github_step_summary(outcome: Mapping[str, Any]) -> None:
             f"**{summary.get('failed', 0)} failed**, **{summary.get('skipped', 0)} skipped**\n"
             f"- JSON/task-contract pass rate: **{(summary.get('schema_pass_rate') or 0) * 100:.1f}%**\n"
             f"- Median latency: **{summary.get('median_latency_ms') or 'n/a'} ms**\n"
-            f"- Tokens used: **{summary.get('actual_tokens') or 0:,}**\n\n"
-            "| Task | Provider | Model | Rotation | Status | Contract |\n|---|---|---|---|---|---|\n"
+            f"- Tokens used: **{summary.get('actual_tokens') or 0:,}**\n"
+            f"- LLM-judge review: **{(summary.get('llm_judge') or {}).get('complete', 0)} complete**, "
+            f"**{(summary.get('llm_judge') or {}).get('partial', 0)} partial**, "
+            f"**{(summary.get('llm_judge') or {}).get('failed', 0)} failed**; average "
+            f"**{(summary.get('llm_judge') or {}).get('average_score') if (summary.get('llm_judge') or {}).get('average_score') is not None else 'n/a'}/5**\n"
+            f"- Judge disagreements: **{(summary.get('llm_judge') or {}).get('high_disagreement_count', 0)}**; hard failures: **{(summary.get('llm_judge') or {}).get('hard_failure_count', 0)}**\n\n"
+            "| Task | Provider | Model | Rotation | Status | Contract | Judges | Score |\n|---|---|---|---|---|---|---|---|\n"
         )
         for row in outcome.get("attempts") or []:
             contract = "pass" if row.get("schema_pass") is True else (
                 "fail" if row.get("schema_pass") is False else "n/a"
             )
+            judge_review = row.get("llm_judge_review") if isinstance(row.get("llm_judge_review"), dict) else {}
+            judge_aggregate = judge_review.get("aggregate") if isinstance(judge_review.get("aggregate"), dict) else {}
+            judge_status = str(judge_review.get("status") or "not_run")
+            judge_count = f"{judge_aggregate.get('judge_count', 0)}/{judge_aggregate.get('expected_judges', 0)}" if judge_aggregate else "—"
+            judge_score = judge_aggregate.get("average")
             body += (
                 f"| {row.get('task')} | {row.get('provider')} | {row.get('model_id')} "
                 f"| {int(row.get('candidate_index', 0)) + 1}/{row.get('candidate_count')} "
-                f"| {row.get('status')} | {contract} |\n"
+                f"| {row.get('status')} | {contract} | {judge_status} ({judge_count}) | "
+                f"{judge_score if judge_score is not None else '—'} |\n"
             )
         body += (
-            "\n> This is a synthetic technical-reliability benchmark. "
-            "Subjective reasoning quality still requires owner review; production routing is unchanged."
+            "\n> LLM-judge scores are blind, cross-provider and advisory. Owner scoring remains separate and required. "
+            "The campaign never changes production routing."
         )
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(body + "\n")
