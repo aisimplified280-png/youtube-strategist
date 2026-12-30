@@ -38,9 +38,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         self.assertEqual(groq.call_args.args[:3], ("groq-key", "openai/gpt-oss-20b", "prompt"))
 
     @patch("core.llm.AIUsageBudget")
-    def test_cross_provider_chain_tries_all_gemini_models_then_groq(self, budget_class):
-        from core.ai_usage import AIUsageBudgetError
-
+    def test_channel_strategy_uses_its_task_specific_groq_primary(self, budget_class):
         budget = budget_class.return_value
         budget.enabled = True
         budget.reserve.return_value = {"provider": "test", "reserved_tokens": 100}
@@ -60,22 +58,18 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
             },
         }, task="channel_strategy")
         with patch(
-            "core.llm.call_gemini_api",
-            side_effect=LLMError("temporary Gemini failure", provider="gemini", status_code=503, recoverable=True),
-        ) as gemini, patch(
             "core.llm.call_groq_api", return_value="Groq model won"
-        ) as groq, patch("core.llm.call_openrouter_api") as openrouter:
+        ) as groq, patch("core.llm.call_gemini_api") as gemini, patch(
+            "core.llm.call_openrouter_api"
+        ) as openrouter:
             result = router.generate("prompt")
 
-        self.assertEqual(result, ("Groq model won", "Groq", "openai/gpt-oss-120b"))
-        self.assertEqual(gemini.call_count, 4)
-        self.assertEqual(
-            [call.args[1] for call in gemini.call_args_list],
-            ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
-        )
-        self.assertEqual(groq.call_args.args[1], "openai/gpt-oss-120b")
+        self.assertEqual(result, ("Groq model won", "Groq", "openai/gpt-oss-20b"))
+        groq.assert_called_once()
+        self.assertEqual(groq.call_args.args[1], "openai/gpt-oss-20b")
+        gemini.assert_not_called()
         openrouter.assert_not_called()
-        self.assertEqual(budget.reserve.call_count, 5)
+        self.assertEqual(budget.reserve.call_count, 1)
 
     @patch("core.llm.AIUsageBudget")
     def test_invalid_structured_response_advances_to_next_ranked_provider(self, budget_class):
@@ -203,23 +197,23 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         ) as gemini, patch("core.llm.requests.post", return_value=groq_error) as groq_post, patch(
             "core.llm.call_openrouter_api", return_value="OpenRouter fallback response"
         ) as openrouter:
-            result = router.generate("short strategy prompt")
+            result = router.generate("short default prompt")
 
-        self.assertEqual(result, ("OpenRouter fallback response", "OpenRouter", "nvidia/nemotron-3.5-super-vl:free"))
-        self.assertEqual(gemini.call_count, 4)
+        self.assertEqual(result, ("OpenRouter fallback response", "OpenRouter", "google/gemma-4-31b-it:free"))
+        self.assertEqual(gemini.call_count, 3)
         self.assertEqual(
             [call.args[1] for call in gemini.call_args_list],
-            ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
+            ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
         )
-        self.assertEqual(groq_post.call_count, 3)
+        self.assertEqual(groq_post.call_count, 2)
         self.assertEqual(
             [call.kwargs["json"]["model"] for call in groq_post.call_args_list],
-            ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+            ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
         )
         self.assertEqual(openrouter.call_count, 1)
-        self.assertEqual(openrouter.call_args.args[1], "nvidia/nemotron-3.5-super-vl:free")
-        self.assertEqual(budget.reserve.call_count, 8)
-        self.assertEqual(budget.settle.call_count, 8)
+        self.assertEqual(openrouter.call_args.args[1], "google/gemma-4-31b-it:free")
+        self.assertEqual(budget.reserve.call_count, 6)
+        self.assertEqual(budget.settle.call_count, 6)
 
     def test_nonrecoverable_gemini_error_does_not_consume_groq_fallback(self):
         router = LLMRouter({
