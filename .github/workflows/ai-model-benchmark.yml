@@ -25,6 +25,11 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      STRATEGIST_APP_URL: "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app/"
+      GITHUB_SERVER_URL: ${{ github.server_url }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_RUN_ID: ${{ github.run_id }}
       AI_USAGE_BUDGET_ENABLED: "true"
       AI_USAGE_BUDGET_FAIL_CLOSED: "true"
       AI_USAGE_BUDGET_TIMEZONE: "Asia/Kolkata"
@@ -44,3 +49,52 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python ai_model_benchmark_worker.py
+      - name: Notify Discord if benchmark failed before a result alert was sent
+        if: failure() && env.BENCHMARK_DISCORD_NOTIFIED != 'true'
+        continue-on-error: true
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from urllib.parse import urlsplit
+
+          webhook = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+          parsed = urlsplit(webhook)
+          if (
+              parsed.scheme != "https"
+              or parsed.hostname not in {"discord.com", "discordapp.com"}
+              or not parsed.path.startswith("/api/webhooks/")
+          ):
+              print("Discord fallback skipped: no valid Discord webhook is configured.")
+              raise SystemExit(0)
+
+          repository = os.getenv("GITHUB_REPOSITORY", "aisimplified280-png/youtube-strategist")
+          run_id = os.getenv("GITHUB_RUN_ID", "")
+          server = os.getenv("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+          run_url = f"{server}/{repository}/actions/runs/{run_id}" if run_id else f"{server}/{repository}/actions"
+          payload = {
+              "username": "YouTube Strategist",
+              "allowed_mentions": {"parse": []},
+              "embeds": [{
+                  "title": "Model benchmark workflow failed before reporting a result",
+                  "description": (
+                      "The benchmark workflow failed during setup or before its worker could deliver "
+                      "a session notification. Open the linked GitHub Actions run for details. "
+                      "Production model routing was not changed."
+                  ),
+                  "color": 15158332,
+                  "url": run_url,
+                  "footer": {"text": "AI Simplified Lab · YouTube Strategist"},
+              }],
+          }
+          request = urllib.request.Request(
+              webhook,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=12) as response:
+              response.read()
+          print("Sent benchmark workflow failure fallback to Discord.")
+          PY
