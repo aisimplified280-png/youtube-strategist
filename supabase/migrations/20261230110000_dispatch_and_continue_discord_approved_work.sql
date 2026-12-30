@@ -120,7 +120,8 @@ begin
   select count(*)
     into v_attempts
     from public.batch_worker_dispatch_events e
-   where e.trigger_source in (
+   where e.batch_job_id is null
+     and e.trigger_source in (
        'metadata_approval',
        'worker_continuation',
        'watchdog'
