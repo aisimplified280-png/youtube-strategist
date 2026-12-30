@@ -35,6 +35,10 @@ def _notify_discord(message: dict | None) -> None:
         return
     try:
         send_discord_message(message, webhook_url=webhook)
+        github_env = os.getenv("GITHUB_ENV", "").strip()
+        if github_env:
+            with open(github_env, "a", encoding="utf-8") as handle:
+                handle.write("BENCHMARK_DISCORD_NOTIFIED=true\n")
         log.info("Sent model benchmark Discord notification: %s", message.get("title"))
     except Exception:
         log.exception("Could not deliver model benchmark Discord notification.")
