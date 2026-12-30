@@ -258,14 +258,14 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     # The registry-backed task order is the source of truth for OpenRouter.
     # Ignore stale, paid, unavailable, text-only, or task-ineligible preferences
     # and expose only models that will actually be attempted by this profile.
-    require_json = bool(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]).get("json_mode", False))
     eligible_openrouter_models = [
         model_id for candidate_provider, model_id in ranked_model_order
         if candidate_provider == "openrouter"
     ]
+    eligible_openrouter_set = set(eligible_openrouter_models)
     ignored_openrouter_models = [
         model_id for model_id in configured_openrouter_models
-        if not is_model_eligible("openrouter", model_id, task, require_json=require_json)
+        if model_id not in eligible_openrouter_set
     ]
     if openrouter_available and ignored_openrouter_models:
         logger.warning(
