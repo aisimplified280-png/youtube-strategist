@@ -1,4 +1,4 @@
-name: Thirty-day evening all-free-model task benchmark
+name: Thirty-day Gemini and Groq primary model benchmark
 on:
   # One isolated session at 19:00 Asia/Kolkata (13:30 UTC).
   schedule:
@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       start_campaign:
-        description: "Set true once after the 30-day benchmark migration is merged"
+        description: "Start the new Gemini + Groq 30-session cohort (run once after merging)"
         type: boolean
         required: false
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -24,7 +24,6 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
       STRATEGIST_APP_URL: "https://youtube-strategist-gvysp46objgfmgmdemckwe.streamlit.app/"
       GITHUB_SERVER_URL: ${{ github.server_url }}
@@ -37,8 +36,6 @@ jobs:
       AI_DAILY_BUDGET_GEMINI_TOKENS: "80000"
       AI_DAILY_BUDGET_GROQ_REQUESTS: "30"
       AI_DAILY_BUDGET_GROQ_TOKENS: "40000"
-      AI_DAILY_BUDGET_OPENROUTER_REQUESTS: "45"
-      AI_DAILY_BUDGET_OPENROUTER_TOKENS: "1000000"
       AI_BENCHMARK_START_CAMPAIGN: ${{ inputs.start_campaign || false }}
       LOG_LEVEL: "INFO"
     steps:
