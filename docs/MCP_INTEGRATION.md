@@ -11,6 +11,7 @@ The remote MCP endpoint is the public HTTPS URL followed by /mcp.
 | get_channel_overview | Channel totals and counts of pending Strategist/Metadata Editor reviews |
 | get_latest_strategy_runs | Daily, weekly and monthly run status and model names |
 | get_pending_review_queue | Pending strategist proposals and Metadata Editor drafts |
+| list_channel_videos | Owner-authorized, paginated uploads-playlist catalog with view counts, duration, publication date, tags and a continuation token |
 | get_video_metadata | Current editable metadata for one owner-uploaded video |
 | get_video_analytics | Native daily metrics, only when the existing YouTube policy gate allows external AI use |
 | create_metadata_review_proposal | Creates a pending Metadata Editor draft; never publishes |
@@ -20,6 +21,29 @@ There is deliberately no publish, approval, deletion, autonomous-settings, arbit
 The Analytics/Reporting policy gate is preserved. When STRATEGY_DERIVED_METRICS_ALLOWED is not true, private Analytics/Reporting evidence is withheld from MCP responses and the get_video_analytics tool is blocked. Keep the flag false unless YouTube has approved the API client's additional derived-metrics use case. The channel's Data API totals and current public metadata remain available.
 
 The metadata draft tool only changes the existing Metadata Editor review queue. It validates title, description and tags, reads live owner-upload metadata, computes the same proposal digest used by the app, deduplicates identical pending proposals and saves status pending_review. It never calls the YouTube write API. The owner must approve the exact proposal in the existing app before any publication can happen.
+
+## Gemini channel optimization workflow
+
+Use `list_channel_videos` as the authoritative catalog source instead of keyword search. It reads the configured channel's uploads playlist using the existing owner-authorized YouTube grant. The tool returns one page of up to 50 videos and the opaque `next_page_token` supplied by YouTube.
+
+For a complete catalog audit, Gemini must:
+1. Call `list_channel_videos` without a token.
+2. Save the returned video IDs and pass `next_page_token` unchanged to the next call.
+3. Continue until `next_page_token` is null.
+4. Deduplicate IDs and compare the cumulative unique count with `total_results` and the channel overview's `video_count`.
+5. Report incomplete coverage if any page failed, any item could not be resolved, or counts do not reconcile. Never describe a partial sample as the full catalog.
+
+Catalog rows contain title, publish date, ISO-8601 duration and seconds, public view/like/comment counts where available, privacy status, language/category, tag presence and tags. Descriptions are not returned in bulk to keep each page compact. Use `get_video_metadata` for the authoritative full editable metadata of shortlisted videos. Use Gemini's native YouTube integration for transcripts, chapter/context review or other supported public content discovery.
+
+Treat view velocity and other public-statistic comparisons as screening signals, not proof of underperformance. CTR, impressions, watch hours and retention must not be estimated from public views. `get_video_analytics` remains blocked unless the existing policy gate is enabled.
+
+### Proposal safety and localization
+
+Before proposing metadata, inspect `get_pending_review_queue` and exclude every video with an existing pending draft. The MCP service intentionally has no in-place edit, withdraw, approve or publish operation. Do not create a replacement while a prior draft is pending.
+
+When a proposal changes title or description and the video's `defaultLanguage` is also present as a key in `localizations`, the service synchronizes that default-language localization to the proposed snippet. Other translations are preserved; the service does not invent translations. The proposal records both `snippet` and `localizations` as updated parts when this synchronization occurs.
+
+The proposal tool continues to stage only a pending review record. The owner must inspect the proposed changes and approve them in the existing Metadata Editor workflow. No approval or publication happens through MCP.
 
 ## Runtime configuration
 
@@ -54,7 +78,16 @@ Before deploying the service, apply:
 
 This migration creates service-role-only tables for dynamic MCP client registrations, pending Google sign-ins and single-use authorization codes. Pending sign-ins and authorization codes expire automatically at the application layer and are pruned during new authorization requests. These records allow OAuth to survive Cloud Run scale-to-zero and restarts; no process-local login state or sticky instance is required.
 
-## Deploy to Google Cloud Run
+## Deploy to Render (current hosted service)
+
+The current production service uses the repository's `Dockerfile.mcp` on Render. Configure a Web Service connected to `aisimplified280-png/youtube-strategist`, branch `main`, Docker runtime, Dockerfile path `Dockerfile.mcp`, blank root directory, Singapore region, and the Free instance where available.
+
+Set the runtime environment variables listed above in Render's Environment page. The service listens on port 8080. Set `PORT=8080`. Keep Supabase service-role and OAuth/state-signing values in Render's secret environment fields; never commit them or paste them into Gemini. Set `MCP_PUBLIC_BASE_URL` to the exact public HTTPS Render origin (no trailing slash).
+
+After merging an MCP change, confirm Render has deployed the latest main commit. On the free instance, the first request may need to wake the service. Verify `/health` and then reconnect/refresh the MCP app in Gemini so it reloads the new tool schema. Check Developer Mode's Tool Schemas and Event Log for `list_channel_videos`.
+
+## Deploy to Google Cloud Run (alternative)
+
 
 The MCP service has its own container and image definition. It does not change the Streamlit app.
 

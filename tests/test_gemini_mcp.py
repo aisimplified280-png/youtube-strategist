@@ -14,7 +14,7 @@ if importlib.util.find_spec("mcp") is None:
 from core.mcp_auth import GoogleOwnerOAuthProvider
 from mcp.server.auth.provider import AuthorizationCode
 from mcp.shared.auth import OAuthClientInformationFull
-from mcp_server import build_metadata_proposal
+from mcp_server import StrategistBackend, _youtube_duration_seconds, build_metadata_proposal
 
 
 class OAuthTokenTests(unittest.TestCase):
@@ -171,6 +171,37 @@ class MetadataDraftTests(unittest.TestCase):
         self.assertEqual(proposed["snippet"]["categoryId"], "28")
         self.assertEqual(proposed["status"], {"privacyStatus": "public"})
 
+    def test_metadata_proposal_syncs_default_language_but_preserves_other_locales(self):
+        before = {
+            "snippet": {
+                "title": "Original title",
+                "description": "Original description",
+                "tags": ["original"],
+                "categoryId": "28",
+                "defaultLanguage": "en",
+            },
+            "localizations": {
+                "en": {
+                    "title": "Original title",
+                    "description": "Original description",
+                },
+                "te": {
+                    "title": "స్థానిక శీర్షిక",
+                    "description": "స్థానిక వివరణ",
+                },
+            },
+        }
+        proposed, changed = build_metadata_proposal(
+            before,
+            {"title": "Updated title", "description": "Updated description"},
+        )
+
+        self.assertEqual(proposed["snippet"]["title"], "Updated title")
+        self.assertEqual(proposed["localizations"]["en"]["title"], "Updated title")
+        self.assertEqual(proposed["localizations"]["en"]["description"], "Updated description")
+        self.assertEqual(proposed["localizations"]["te"], before["localizations"]["te"])
+        self.assertIn("localizations.en", changed)
+
     def test_unsupported_fields_are_rejected(self):
         with self.assertRaises(ValueError):
             build_metadata_proposal(self.before, {"status": {"privacyStatus": "private"}})
@@ -182,6 +213,164 @@ class MetadataDraftTests(unittest.TestCase):
     def test_invalid_title_is_rejected(self):
         with self.assertRaises(Exception):
             build_metadata_proposal(self.before, {"title": ""})
+
+
+class ChannelCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = StrategistBackend()
+        self.youtube = MagicMock()
+        self.youtube.channels.return_value.list.return_value.execute.return_value = {
+            "items": [{
+                "id": "UCS6Sb5rfaEnWTVPGyQlnHFQ",
+                "contentDetails": {
+                    "relatedPlaylists": {"uploads": "UU-SimplifiedLabUploads"}
+                },
+            }]
+        }
+
+    def _install_page(self, playlist_response, video_response):
+        self.youtube.playlistItems.return_value.list.return_value.execute.return_value = playlist_response
+        self.youtube.videos.return_value.list.return_value.execute.return_value = video_response
+
+    def test_returns_owner_uploads_and_pagination_token(self):
+        self._install_page(
+            {
+                "items": [
+                    {"contentDetails": {"videoId": "3nuB0oZjFF4"}},
+                    {"contentDetails": {"videoId": "yxO0onxIiww"}},
+                ],
+                "pageInfo": {"totalResults": 337, "resultsPerPage": 2},
+                "nextPageToken": "opaque-next-page-token",
+            },
+            {
+                "items": [
+                    {
+                        "id": "3nuB0oZjFF4",
+                        "snippet": {
+                            "channelId": "UCS6Sb5rfaEnWTVPGyQlnHFQ",
+                            "title": "Machine Learning Basics",
+                            "publishedAt": "2026-12-24T10:00:00Z",
+                            "categoryId": "28",
+                            "tags": ["machine learning", "AI"],
+                            "description": "A foundations tutorial.",
+                        },
+                        "contentDetails": {"duration": "PT7M49S"},
+                        "statistics": {"viewCount": "12", "likeCount": "2"},
+                        "status": {"privacyStatus": "public"},
+                    },
+                    {
+                        "id": "yxO0onxIiww",
+                        "snippet": {
+                            "channelId": "UCS6Sb5rfaEnWTVPGyQlnHFQ",
+                            "title": "AI Agents Explained",
+                            "publishedAt": "2026-11-29T10:00:00Z",
+                            "description": "An agent explainer.",
+                        },
+                        "contentDetails": {"duration": "PT6M40S"},
+                        "statistics": {"viewCount": "36"},
+                        "status": {"privacyStatus": "public"},
+                    },
+                ]
+            },
+        )
+        with patch.object(
+            self.backend, "_youtube_clients", return_value=(MagicMock(), self.youtube, None)
+        ):
+            result = self.backend.list_channel_videos(page_size=2)
+
+        self.assertEqual(result["total_results"], 337)
+        self.assertEqual(result["videos_returned"], 2)
+        self.assertEqual(result["next_page_token"], "opaque-next-page-token")
+        self.assertFalse(result["is_last_page"])
+        self.assertEqual(result["videos"][0]["video_id"], "3nuB0oZjFF4")
+        self.assertEqual(result["videos"][0]["duration_seconds"], 469)
+        self.assertEqual(result["videos"][0]["view_count"], 12)
+        self.assertTrue(result["videos"][0]["tags_field_returned"])
+        self.assertEqual(result["videos"][1]["tags"], [])
+        self.assertFalse(result["videos"][1]["tags_field_returned"])
+        self.youtube.playlistItems.return_value.list.assert_called_once_with(
+            part="contentDetails,snippet",
+            playlistId="UU-SimplifiedLabUploads",
+            maxResults=2,
+        )
+
+    def test_passes_opaque_page_token_and_marks_final_page(self):
+        self._install_page(
+            {
+                "items": [{"contentDetails": {"videoId": "3nuB0oZjFF4"}}],
+                "pageInfo": {"totalResults": 1, "resultsPerPage": 1},
+            },
+            {
+                "items": [{
+                    "id": "3nuB0oZjFF4",
+                    "snippet": {
+                        "channelId": "UCS6Sb5rfaEnWTVPGyQlnHFQ",
+                        "title": "Machine Learning Basics",
+                    },
+                    "contentDetails": {"duration": "PT7M49S"},
+                    "statistics": {},
+                    "status": {},
+                }]
+            },
+        )
+        with patch.object(
+            self.backend, "_youtube_clients", return_value=(MagicMock(), self.youtube, None)
+        ):
+            result = self.backend.list_channel_videos(
+                page_token="opaque-token-from-youtube",
+                page_size=1,
+            )
+
+        self.assertTrue(result["is_last_page"])
+        self.assertIsNone(result["next_page_token"])
+        self.youtube.playlistItems.return_value.list.assert_called_once_with(
+            part="contentDetails,snippet",
+            playlistId="UU-SimplifiedLabUploads",
+            maxResults=1,
+            pageToken="opaque-token-from-youtube",
+        )
+
+    def test_excludes_any_video_not_owned_by_configured_channel(self):
+        self._install_page(
+            {
+                "items": [
+                    {"contentDetails": {"videoId": "3nuB0oZjFF4"}},
+                    {"contentDetails": {"videoId": "yxO0onxIiww"}},
+                ],
+                "pageInfo": {"totalResults": 2, "resultsPerPage": 2},
+            },
+            {
+                "items": [
+                    {
+                        "id": "3nuB0oZjFF4",
+                        "snippet": {"channelId": "UCS6Sb5rfaEnWTVPGyQlnHFQ", "title": "Owned"},
+                    },
+                    {
+                        "id": "yxO0onxIiww",
+                        "snippet": {"channelId": "UCThirdPartyChannel123", "title": "Not owned"},
+                    },
+                ]
+            },
+        )
+        with patch.object(
+            self.backend, "_youtube_clients", return_value=(MagicMock(), self.youtube, None)
+        ):
+            result = self.backend.list_channel_videos()
+
+        self.assertEqual([row["video_id"] for row in result["videos"]], ["3nuB0oZjFF4"])
+        self.assertEqual(result["not_owned_video_ids"], ["yxO0onxIiww"])
+
+    def test_rejects_page_sizes_outside_youtube_api_bounds(self):
+        for invalid in (0, 51, -1, True, "not-a-number"):
+            with self.subTest(page_size=invalid):
+                with self.assertRaises(ValueError):
+                    self.backend.list_channel_videos(page_size=invalid)
+
+    def test_duration_parser_handles_common_youtube_durations(self):
+        self.assertEqual(_youtube_duration_seconds("PT41S"), 41)
+        self.assertEqual(_youtube_duration_seconds("PT7M49S"), 469)
+        self.assertEqual(_youtube_duration_seconds("P1DT2H3M4S"), 93784)
+        self.assertIsNone(_youtube_duration_seconds("not-a-duration"))
 
 
 if __name__ == "__main__":

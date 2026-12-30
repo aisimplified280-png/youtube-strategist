@@ -54,6 +54,25 @@ def _derived_metrics_allowed() -> bool:
     return os.getenv("STRATEGY_DERIVED_METRICS_ALLOWED", "").strip().lower() == "true"
 
 
+def _youtube_duration_seconds(duration: str | None) -> int | None:
+    """Convert a YouTube ISO-8601 duration into whole seconds."""
+    if not isinstance(duration, str):
+        return None
+    match = re.fullmatch(
+        r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?",
+        duration,
+    )
+    if not match:
+        return None
+    days, hours, minutes, seconds = match.groups()
+    return int(
+        (int(days or 0) * 86400)
+        + (int(hours or 0) * 3600)
+        + (int(minutes or 0) * 60)
+        + float(seconds or 0)
+    )
+
+
 def _validate_video_id(video_id: str) -> str:
     value = str(video_id or "").strip()
     if not VIDEO_ID_RE.fullmatch(value):
@@ -92,6 +111,22 @@ def build_metadata_proposal(before: dict, changes: dict) -> tuple[dict, list[str
             changed.append(key)
     if not changed:
         raise ValueError("The proposed metadata is identical to the current YouTube metadata.")
+
+    # Keep the localized entry for the declared default language aligned with
+    # the default snippet. Other translations are preserved exactly; the MCP
+    # service must not invent translations or silently overwrite them.
+    if any(field in changes for field in ("title", "description")):
+        default_language = before_snippet.get("defaultLanguage")
+        localizations = proposed.get("localizations")
+        if isinstance(default_language, str) and isinstance(localizations, dict):
+            default_locale = localizations.get(default_language)
+            if isinstance(default_locale, dict):
+                synchronized_locale = copy.deepcopy(default_locale)
+                synchronized_locale["title"] = snippet.get("title", "")
+                synchronized_locale["description"] = snippet.get("description", "")
+                if synchronized_locale != default_locale:
+                    localizations[default_language] = synchronized_locale
+                    changed.append(f"localizations.{default_language}")
 
     connector._validate_metadata(
         {
@@ -244,6 +279,142 @@ class StrategistBackend:
             "note": "These are review items only. No proposal has been approved or published by this tool.",
         }
 
+    def list_channel_videos(self, page_token: str | None = None, page_size: int = 50) -> dict:
+        """List one page from the configured channel's owner-authorized uploads playlist."""
+        if isinstance(page_size, bool):
+            raise ValueError("page_size must be an integer between 1 and 50.")
+        try:
+            page_size = int(page_size)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("page_size must be an integer between 1 and 50.") from exc
+        if not 1 <= page_size <= 50:
+            raise ValueError("page_size must be between 1 and 50.")
+
+        if page_token is not None and not isinstance(page_token, str):
+            raise ValueError("page_token must be the opaque token returned by a previous catalog page.")
+        token = page_token.strip() if page_token else None
+        if token and (len(token) > 4096 or token != page_token):
+            raise ValueError("page_token is invalid. Pass the exact token returned by the previous page.")
+
+        _, youtube, _ = self._youtube_clients()
+        channel_response = youtube.channels().list(
+            part="contentDetails",
+            id=connector.CHANNEL_ID,
+            maxResults=1,
+        ).execute()
+        channel_rows = channel_response.get("items") or []
+        if not channel_rows:
+            raise RuntimeError("The configured YouTube channel could not be loaded.")
+        uploads_playlist_id = (
+            (channel_rows[0].get("contentDetails") or {})
+            .get("relatedPlaylists", {})
+            .get("uploads")
+        )
+        if not uploads_playlist_id:
+            raise RuntimeError("YouTube did not return the configured channel's uploads playlist.")
+
+        playlist_args = {
+            "part": "contentDetails,snippet",
+            "playlistId": uploads_playlist_id,
+            "maxResults": page_size,
+        }
+        if token:
+            playlist_args["pageToken"] = token
+        playlist_page = youtube.playlistItems().list(**playlist_args).execute()
+        playlist_items = playlist_page.get("items") or []
+
+        video_ids = []
+        invalid_playlist_item_count = 0
+        for item in playlist_items:
+            video_id = ((item.get("contentDetails") or {}).get("videoId"))
+            if not video_id:
+                invalid_playlist_item_count += 1
+                continue
+            try:
+                valid_id = _validate_video_id(video_id)
+            except ValueError:
+                invalid_playlist_item_count += 1
+                continue
+            if valid_id not in video_ids:
+                video_ids.append(valid_id)
+
+        video_rows_by_id = {}
+        not_owned_video_ids = []
+        if video_ids:
+            details_response = youtube.videos().list(
+                part="snippet,contentDetails,statistics,status",
+                id=",".join(video_ids),
+                maxResults=50,
+            ).execute()
+            for row in details_response.get("items") or []:
+                video_id = row.get("id")
+                snippet = row.get("snippet") or {}
+                if not video_id:
+                    continue
+                # Fail closed even though IDs came from the owner's uploads playlist.
+                if snippet.get("channelId") != connector.CHANNEL_ID:
+                    not_owned_video_ids.append(video_id)
+                    continue
+                video_rows_by_id[video_id] = row
+
+        unavailable_video_ids = [
+            video_id for video_id in video_ids
+            if video_id not in video_rows_by_id and video_id not in not_owned_video_ids
+        ]
+        videos = []
+        for video_id in video_ids:
+            row = video_rows_by_id.get(video_id)
+            if row is None:
+                continue
+            snippet = row.get("snippet") or {}
+            details = row.get("contentDetails") or {}
+            statistics = row.get("statistics") or {}
+            status = row.get("status") or {}
+            tags_present = "tags" in snippet
+            tags = snippet.get("tags") if isinstance(snippet.get("tags"), list) else []
+            duration = details.get("duration")
+            videos.append({
+                "video_id": video_id,
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "title": snippet.get("title"),
+                "published_at": snippet.get("publishedAt"),
+                "duration": duration,
+                "duration_seconds": _youtube_duration_seconds(duration),
+                "view_count": int(statistics["viewCount"]) if statistics.get("viewCount") is not None else None,
+                "like_count": int(statistics["likeCount"]) if statistics.get("likeCount") is not None else None,
+                "comment_count": int(statistics["commentCount"]) if statistics.get("commentCount") is not None else None,
+                "privacy_status": status.get("privacyStatus"),
+                "category_id": snippet.get("categoryId"),
+                "default_language": snippet.get("defaultLanguage"),
+                "description_length": len(str(snippet.get("description") or "")),
+                "tags_field_returned": tags_present,
+                "tags": tags,
+                "channel_id": snippet.get("channelId"),
+            })
+
+        next_page_token = playlist_page.get("nextPageToken")
+        page_info = playlist_page.get("pageInfo") or {}
+        return {
+            "channel_id": connector.CHANNEL_ID,
+            "uploads_playlist_id": uploads_playlist_id,
+            "total_results": page_info.get("totalResults"),
+            "results_per_page": page_info.get("resultsPerPage"),
+            "playlist_items_seen": len(playlist_items),
+            "videos_returned": len(videos),
+            "invalid_playlist_item_count": invalid_playlist_item_count,
+            "unavailable_video_ids": unavailable_video_ids,
+            "not_owned_video_ids": not_owned_video_ids,
+            "videos": videos,
+            "next_page_token": next_page_token,
+            "is_last_page": not bool(next_page_token),
+            "pagination_note": (
+                "Continue calling list_channel_videos with next_page_token unchanged until it is null. "
+                "Declare the catalog complete only after every page has been processed and the cumulative "
+                "unique video IDs have been compared with total_results."
+            ),
+            "data_source": "Owner-authorized YouTube uploads playlist and YouTube Data API v3",
+        }
+
     def get_video_metadata(self, video_id: str) -> dict:
         video_id = _validate_video_id(video_id)
         _, youtube, _ = self._youtube_clients()
@@ -340,7 +511,11 @@ class StrategistBackend:
                 "video_title": (proposed.get("snippet") or {}).get("title", ""),
                 "before_metadata": before,
                 "proposed_metadata": proposed,
-                "updated_parts": ["snippet"],
+                "updated_parts": (
+                    ["snippet", "localizations"]
+                    if proposed.get("localizations") != before.get("localizations")
+                    else ["snippet"]
+                ),
                 "approval_digest": digest,
                 "status": "pending_review",
                 "result": {
@@ -390,9 +565,12 @@ auth_settings = AuthSettings(
 mcp = MCPServer(
     name="ai-simplified-lab-youtube-strategist",
     title="AI Simplified Lab YouTube Strategist",
-    description="Owner-only channel intelligence, video metadata and review-queue tools.",
+    description="Owner-only channel catalog, video intelligence, and review-queue tools.",
     instructions=(
         "Only use this service for AI Simplified Lab, owned by the authenticated Google account. "
+        "For a complete catalog audit, call list_channel_videos repeatedly, passing each next_page_token "
+        "unchanged until it is null; count unique video IDs across every page and compare with total_results. "
+        "Use get_video_metadata to validate individual candidates before proposing changes. "
         "Read tools do not change YouTube. create_metadata_review_proposal writes only a pending "
         "review draft in the existing Metadata Editor; it does not approve or publish. "
         "Private Analytics/Reporting metrics are withheld unless the configured YouTube policy gate is enabled. "
@@ -437,6 +615,13 @@ def get_pending_review_queue(limit: int = 10) -> dict:
     """Read pending Channel Strategist proposals and Metadata Editor drafts."""
     _require_scope("channel.read")
     return backend.get_pending_review_queue(limit=limit)
+
+
+@mcp.tool(title="List channel videos", annotations=READ_ANNOTATIONS)
+def list_channel_videos(page_token: str | None = None, page_size: int = 50) -> dict:
+    """List a paginated page of all owner-uploaded videos, with public metadata and statistics."""
+    _require_scope("channel.read")
+    return backend.list_channel_videos(page_token=page_token, page_size=page_size)
 
 
 @mcp.tool(title="Get video metadata", annotations=READ_ANNOTATIONS)
