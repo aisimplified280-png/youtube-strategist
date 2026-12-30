@@ -32,6 +32,31 @@ class DiscordInteractionLatencyTests(unittest.TestCase):
         self.assertIn('approval_digest: `eq.${ref.digest}`', block)
         self.assertNotIn("const found = await supabaseRequest", block)
 
+    def test_individual_approval_dispatches_only_after_the_approval_write_succeeds(self):
+        block = SOURCE.split("async function decideMetadata", 1)[1].split(
+            "const STRATEGIST_APP_URL", 1
+        )[0]
+        approval_guard = block.index("if (!result.length)")
+        dispatch = block.index("await dispatchApprovedWorker()")
+        self.assertGreater(dispatch, approval_guard)
+        self.assertIn('decision === "approve" ? await dispatchApprovedWorker() : ""', block)
+
+    def test_bulk_approval_requests_one_worker_dispatch_for_approved_rows(self):
+        block = SOURCE.split("async function approveAllBatch", 1)[1].split(
+            "async function decideMetadata", 1
+        )[0]
+        self.assertIn("const approved = decisions.filter(Boolean).length", block)
+        self.assertIn("const dispatchNote = approved > 0 ? await dispatchApprovedWorker() : \"\"", block)
+        self.assertEqual(block.count("await dispatchApprovedWorker()"), 1)
+
+    def test_dispatch_errors_do_not_undo_approval_and_watchdog_is_named_as_recovery(self):
+        block = SOURCE.split("async function dispatchApprovedWorker", 1)[1].split(
+            "function safeText", 1
+        )[0]
+        self.assertIn("catch (error)", block)
+        self.assertIn("The approval is saved", block)
+        self.assertIn("database watchdog will retry", block)
+
     def test_read_only_status_commands_are_deferred_before_owner_lookup(self):
         command = HANDLER.split(
             'if (payload?.type === 2 && (readOnlyCommand === "status" || readOnlyCommand === "attention")) {',
