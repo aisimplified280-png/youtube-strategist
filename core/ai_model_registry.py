@@ -149,17 +149,80 @@ def is_model_eligible(
 
 
 
-# Provider priority applies consistently to every task. Task-specific preferences
-# still decide which models are tried within each provider:
-# Gemini first, Groq second, OpenRouter last-resort.
-TASK_PROVIDER_PRIORITY = ("gemini", "groq", "openrouter")
+# Cross-provider routing is task-specific and evidence-led. The first pass is
+# based on the 12-session historical campaign (Dec 19-29, 2026: 180 calls),
+# plus the Dec 30 manual session. Sample counts per exact model/task pair are
+# still small (usually 1-4), so these rankings are starting priorities rather
+# than claims of human-reviewed reasoning quality. OpenRouter remains excluded
+# from core task routes where prior availability/schema results were poor.
 TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
-    task: tuple(
-        (provider, model_id)
-        for provider in TASK_PROVIDER_PRIORITY
-        for model_id in preferences.get(provider, ())
-    )
-    for task, preferences in TASK_MODEL_PREFERENCES.items()
+    "metadata_editor": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("gemini", "gemini-3.6-flash"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("gemini", "gemini-3.5-flash"),
+    ),
+    "metadata_gatekeeper": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("gemini", "gemini-3.6-flash"),
+        ("gemini", "gemini-3.5-flash"),
+    ),
+    "channel_strategy": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-2.5-flash"),
+        ("gemini", "gemini-3.5-flash"),
+    ),
+    "playlist": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "retention": (
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-2.5-flash"),
+        ("gemini", "gemini-3.6-flash"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+    "comments": (
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+    ),
+    # Tasks without directly comparable historical benchmark fixtures keep the
+    # conservative Gemini-first defaults until a task-specific evaluation exists.
+    "batch_metadata": (
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "qwen/qwen3.8-27b"),
+    ),
+    "batch_parser": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+    ),
+    "daily_briefing": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "default": (
+        ("gemini", "gemini-3.8-flash"),
+        ("gemini", "gemini-3.6-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
 }
 
 def get_task_ranked_model_candidates(
