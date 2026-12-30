@@ -27,15 +27,15 @@ MODEL_REGISTRY: dict[str, list[dict[str, Any]]] = {
     "gemini": [
         {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
         {"id": "gemini-3.7-flash", "name": "Gemini 3.7 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
-        {"id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
+        {"id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default", "benchmark_judge"], "role": "general_reasoning"},
         {"id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
         {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "playlist", "default"], "role": "fast_structured"},
         {"id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash-Lite", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "playlist", "default"], "role": "fast_structured"},
-        {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "general_reasoning"},
+        {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "tier": "free", "supports_json": True, "context_tokens": 1048576, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default", "benchmark_judge"], "role": "general_reasoning"},
     ],
     "groq": [
-        {"id": "openai/gpt-oss-120b", "name": "GPT-OSS 120B", "tier": "free", "supports_json": True, "context_tokens": 131072, "limits": {"rpm": 30, "rpd": 1000, "tpm": 8000, "tpd": 200000}, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "deep_reasoning"},
-        {"id": "qwen/qwen3.8-27b", "name": "Qwen 3.8 27B", "tier": "free", "supports_json": True, "context_tokens": 131072, "limits": {"rpm": 30, "rpd": 1000, "tpm": 8000, "tpd": 200000}, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "balanced_reasoning"},
+        {"id": "openai/gpt-oss-120b", "name": "GPT-OSS 120B", "tier": "free", "supports_json": True, "context_tokens": 131072, "limits": {"rpm": 30, "rpd": 1000, "tpm": 8000, "tpd": 200000}, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default", "benchmark_judge"], "role": "deep_reasoning"},
+        {"id": "qwen/qwen3.8-27b", "name": "Qwen 3.8 27B", "tier": "free", "supports_json": True, "context_tokens": 131072, "limits": {"rpm": 30, "rpd": 1000, "tpm": 8000, "tpd": 200000}, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default", "benchmark_judge"], "role": "balanced_reasoning"},
         {"id": "openai/gpt-oss-20b", "name": "GPT-OSS 20B", "tier": "free", "supports_json": True, "context_tokens": 131072, "limits": {"rpm": 30, "rpd": 1000, "tpm": 8000, "tpd": 200000}, "tasks": ["batch_metadata", "batch_parser", "metadata_editor", "metadata_gatekeeper", "comments", "daily_briefing", "channel_strategy", "retention", "playlist", "default"], "role": "fast_reasoning"},
         {"id": "openai/gpt-oss-safeguard-20b", "name": "GPT-OSS Safeguard 20B", "tier": "free", "supports_json": False, "context_tokens": 131072, "limits": {"rpm": 3, "rpd": 1000, "tpm": 2000, "tpd": 200000}, "tasks": ["safety_review"], "role": "safety_specialist", "router_eligible": False},
     ],
@@ -149,17 +149,95 @@ def is_model_eligible(
 
 
 
-# Provider priority applies consistently to every task. Task-specific preferences
-# still decide which models are tried within each provider:
-# Gemini first, Groq second, OpenRouter last-resort.
+# Compatibility export for older settings/tests that inspect provider tiers.
+# Production routing no longer groups by this tuple; it uses the task-specific
+# sequence in TASK_MODEL_ROUTING_ORDER below.
 TASK_PROVIDER_PRIORITY = ("gemini", "groq", "openrouter")
+
+# Cross-provider routing is task-specific and evidence-led. The first pass uses
+# the Dec 19-29 historical campaign plus the Dec 30 manual run. Model/task
+# sample sizes remain small, so these are provisional technical-quality orders,
+# not final human-quality rankings. OpenRouter is retained as last resort only.
 TASK_MODEL_ROUTING_ORDER: dict[str, tuple[tuple[str, str], ...]] = {
-    task: tuple(
-        (provider, model_id)
-        for provider in TASK_PROVIDER_PRIORITY
-        for model_id in preferences.get(provider, ())
-    )
-    for task, preferences in TASK_MODEL_PREFERENCES.items()
+    "metadata_editor": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("gemini", "gemini-3.6-flash"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("gemini", "gemini-3.5-flash"),
+        ("gemini", "gemini-2.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "metadata_gatekeeper": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("gemini", "gemini-3.6-flash"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "channel_strategy": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-2.5-flash"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "playlist": (
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "retention": (
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-2.5-flash"),
+        ("gemini", "gemini-3.6-flash"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "comments": (
+        ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+    ),
+    "batch_metadata": (
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "qwen/qwen3.8-27b"),
+    ),
+    "batch_parser": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+    ),
+    "daily_briefing": (
+        ("gemini", "gemini-3.1-flash-lite"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "default": (
+        ("gemini", "gemini-3.8-flash"),
+        ("gemini", "gemini-3.7-flash"),
+        ("gemini", "gemini-3.6-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ),
+    "benchmark_judge": (
+        ("groq", "openai/gpt-oss-120b"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("gemini", "gemini-3.6-flash"),
+        ("gemini", "gemini-2.5-flash"),
+    ),
 }
 
 def get_task_ranked_model_candidates(

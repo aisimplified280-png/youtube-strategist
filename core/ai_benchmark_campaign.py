@@ -15,6 +15,7 @@ from core.ai_benchmark import (
     build_benchmark_prompt,
     load_synthetic_benchmark_cases,
     run_synthetic_benchmark,
+    judge_synthetic_response,
     score_human_review,
 )
 from core.ai_model_registry import REGISTRY_VERSION, get_all_free_benchmark_models, get_model_record
@@ -34,6 +35,17 @@ TASK_OUTPUT_TOKEN_BUDGETS = {
     "comments": 700,
 }
 DEFAULT_OUTPUT_TOKEN_BUDGET = 1800
+# The benchmark is synthetic-only, so longer waits do not expose owner data.
+# Strategy and Retention need more reasoning time; the other JSON contracts
+# receive a moderate allowance above the former hard-coded 30-second limit.
+TASK_TIMEOUT_SECONDS = {
+    "metadata_editor": 45,
+    "channel_strategy": 60,
+    "playlist": 45,
+    "retention": 60,
+    "comments": 45,
+}
+DEFAULT_TIMEOUT_SECONDS = 30
 
 
 def config_from_environment() -> dict[str, Any]:
@@ -182,8 +194,9 @@ def _retry_delay_seconds(error: Exception, attempt_number: int) -> float:
 def _run_with_transient_retry(operation, *, max_attempts: int = 3):
     """Retry transient provider/network failures; never retry budget or permanent policy errors.
 
-    Timeouts get one retry because each provider request can already occupy 30 seconds.
-    Rate limits and 5xx responses get up to three attempts with bounded backoff.
+    Timeouts get one retry because a task-specific provider request can occupy
+    30–60 seconds. Rate limits and 5xx responses get up to three attempts with
+    bounded backoff.
     """
     attempts = max(1, int(max_attempts))
     for attempt_number in range(attempts):
@@ -240,6 +253,7 @@ def _record_result(
     error_message: str = "",
     candidate_index: int | None = None,
     candidate_count: int | None = None,
+    llm_judge_review: Mapping[str, Any] | None = None,
 ) -> None:
     checks = {
         "json_and_task_contract_pass": schema_pass,
@@ -250,6 +264,7 @@ def _record_result(
         },
         "schema_errors": list(schema_errors or []),
         "fixture_hard_failures_to_watch": list(case.get("hard_failures") or []),
+        "llm_judge_review": dict(llm_judge_review or {"status": "not_run"}),
         "owner_quality_review": "pending",
     }
     payload = {
@@ -407,6 +422,7 @@ def run_campaign_session(
                     lambda: run_synthetic_benchmark(
                         config, case, provider, model_id,
                         max_output_tokens=TASK_OUTPUT_TOKEN_BUDGETS.get(item["task"], DEFAULT_OUTPUT_TOKEN_BUDGET),
+                        timeout_seconds=TASK_TIMEOUT_SECONDS.get(item["task"], DEFAULT_TIMEOUT_SECONDS),
                     ),
                     max_attempts=3,
                 )
@@ -444,6 +460,34 @@ def run_campaign_session(
         attempt.setdefault("response_text", "")
         attempt.setdefault("latency_ms", round((time.perf_counter() - attempt_started) * 1000))
         attempt.setdefault("actual_tokens", None)
+        if attempt["status"] == "success" and attempt["response_text"]:
+            try:
+                attempt["llm_judge_review"] = judge_synthetic_response(
+                    config,
+                    case,
+                    attempt["response_text"],
+                    candidate_provider=provider,
+                    schema_pass=attempt["schema_pass"],
+                    schema_errors=attempt["schema_errors"],
+                )
+            except Exception as judge_error:
+                attempt["llm_judge_review"] = {
+                    "version": "llm_judge_v1",
+                    "status": "failed",
+                    "blind_candidate_identity": True,
+                    "judges": [],
+                    "aggregate": None,
+                    "human_review_required": True,
+                    "error_type": type(judge_error).__name__,
+                    "error_message": _redact_error(judge_error, config),
+                }
+        else:
+            attempt["llm_judge_review"] = {
+                "version": "llm_judge_v1",
+                "status": "not_run",
+                "reason": "No successful candidate response was available to evaluate.",
+                "human_review_required": True,
+            }
         _record_result(
             url, service_key,
             campaign_id=str(claim["campaign_id"]),
@@ -462,6 +506,7 @@ def run_campaign_session(
             error_message=attempt["error_message"],
             candidate_index=int(item["candidate_index"]),
             candidate_count=int(item["candidate_count"]),
+            llm_judge_review=attempt["llm_judge_review"],
         )
         attempts.append(attempt)
         persisted_results += 1
@@ -472,7 +517,32 @@ def run_campaign_session(
     schema_passed = [row for row in succeeded if row.get("schema_pass") is True]
     latencies = [row["latency_ms"] for row in succeeded if row.get("latency_ms") is not None]
     token_counts = [row["actual_tokens"] for row in succeeded if row.get("actual_tokens") is not None]
-    quality_issues = bool(failed or skipped or len(schema_passed) != len(plan))
+    judge_reviews = [row.get("llm_judge_review") or {} for row in succeeded]
+    judge_complete = [review for review in judge_reviews if review.get("status") == "complete"]
+    judge_partial = [review for review in judge_reviews if review.get("status") == "partial"]
+    judge_failed = [review for review in judge_reviews if review.get("status") == "failed"]
+    judge_averages = [
+        float((review.get("aggregate") or {}).get("average"))
+        for review in judge_complete + judge_partial
+        if (review.get("aggregate") or {}).get("average") is not None
+    ]
+    judge_high_disagreement = [
+        review for review in judge_reviews
+        if (review.get("aggregate") or {}).get("high_disagreement_dimensions")
+    ]
+    judge_hard_failures = [
+        failure
+        for review in judge_reviews
+        for failure in (review.get("aggregate") or {}).get("hard_failures", [])
+    ]
+    quality_issues = bool(
+        failed
+        or skipped
+        or len(schema_passed) != len(plan)
+        or len(judge_complete) != len(succeeded)
+        or judge_high_disagreement
+        or judge_hard_failures
+    )
     summary = {
         "expected": len(plan),
         "attempted": len(attempts),
@@ -485,6 +555,17 @@ def run_campaign_session(
         "schema_passed": len(schema_passed),
         "schema_failed": len(succeeded) - len(schema_passed),
         "schema_pass_rate": round(len(schema_passed) / len(succeeded), 4) if succeeded else None,
+        "llm_judge": {
+            "policy": "two_blind_cross_provider_judges_v1",
+            "reviewed": len(judge_complete) + len(judge_partial),
+            "complete": len(judge_complete),
+            "partial": len(judge_partial),
+            "failed": len(judge_failed),
+            "average_score": round(statistics.mean(judge_averages), 2) if judge_averages else None,
+            "high_disagreement_count": len(judge_high_disagreement),
+            "hard_failure_count": len(judge_hard_failures),
+            "human_review_required": True,
+        },
         "average_latency_ms": round(statistics.mean(latencies)) if latencies else None,
         "median_latency_ms": round(statistics.median(latencies)) if latencies else None,
         "actual_tokens": sum(token_counts) if token_counts else 0,
@@ -549,21 +630,32 @@ def write_github_step_summary(outcome: Mapping[str, Any]) -> None:
             f"**{summary.get('failed', 0)} failed**, **{summary.get('skipped', 0)} skipped**\n"
             f"- JSON/task-contract pass rate: **{(summary.get('schema_pass_rate') or 0) * 100:.1f}%**\n"
             f"- Median latency: **{summary.get('median_latency_ms') or 'n/a'} ms**\n"
-            f"- Tokens used: **{summary.get('actual_tokens') or 0:,}**\n\n"
-            "| Task | Provider | Model | Rotation | Status | Contract |\n|---|---|---|---|---|---|\n"
+            f"- Tokens used: **{summary.get('actual_tokens') or 0:,}**\n"
+            f"- LLM-judge review: **{(summary.get('llm_judge') or {}).get('complete', 0)} complete**, "
+            f"**{(summary.get('llm_judge') or {}).get('partial', 0)} partial**, "
+            f"**{(summary.get('llm_judge') or {}).get('failed', 0)} failed**; average "
+            f"**{(summary.get('llm_judge') or {}).get('average_score') if (summary.get('llm_judge') or {}).get('average_score') is not None else 'n/a'}/5**\n"
+            f"- Judge disagreements: **{(summary.get('llm_judge') or {}).get('high_disagreement_count', 0)}**; hard failures: **{(summary.get('llm_judge') or {}).get('hard_failure_count', 0)}**\n\n"
+            "| Task | Provider | Model | Rotation | Status | Contract | Judges | Score |\n|---|---|---|---|---|---|---|---|\n"
         )
         for row in outcome.get("attempts") or []:
             contract = "pass" if row.get("schema_pass") is True else (
                 "fail" if row.get("schema_pass") is False else "n/a"
             )
+            judge_review = row.get("llm_judge_review") if isinstance(row.get("llm_judge_review"), dict) else {}
+            judge_aggregate = judge_review.get("aggregate") if isinstance(judge_review.get("aggregate"), dict) else {}
+            judge_status = str(judge_review.get("status") or "not_run")
+            judge_count = f"{judge_aggregate.get('judge_count', 0)}/{judge_aggregate.get('expected_judges', 0)}" if judge_aggregate else "—"
+            judge_score = judge_aggregate.get("average")
             body += (
                 f"| {row.get('task')} | {row.get('provider')} | {row.get('model_id')} "
                 f"| {int(row.get('candidate_index', 0)) + 1}/{row.get('candidate_count')} "
-                f"| {row.get('status')} | {contract} |\n"
+                f"| {row.get('status')} | {contract} | {judge_status} ({judge_count}) | "
+                f"{judge_score if judge_score is not None else '—'} |\n"
             )
         body += (
-            "\n> This is a synthetic technical-reliability benchmark. "
-            "Subjective reasoning quality still requires owner review; production routing is unchanged."
+            "\n> LLM-judge scores are blind, cross-provider and advisory. Owner scoring remains separate and required. "
+            "The campaign never changes production routing."
         )
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(body + "\n")
@@ -613,7 +705,7 @@ def load_campaign_result(config: Mapping[str, Any], result_id: str) -> dict[str,
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,automated_checks,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "id": f"eq.{result_id}",
             "limit": "1",
         },
@@ -654,7 +746,7 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,automated_checks,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "campaign_id": f"eq.{campaign_id}",
             "order": "created_at.desc",
             "limit": "500",
@@ -665,7 +757,7 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,automated_checks,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "campaign_id": f"eq.{campaign_id}",
             "order": "created_at.desc",
             "limit": "15",
@@ -692,6 +784,26 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             float(row["score_average"]) for row in reviewed if row.get("score_average") is not None
         ]
         human_passes = sum(1 for row in reviewed if row.get("passed") is True)
+        judge_reviews = []
+        for row in successes:
+            checks = row.get("automated_checks") if isinstance(row.get("automated_checks"), dict) else {}
+            judge = checks.get("llm_judge_review") if isinstance(checks.get("llm_judge_review"), dict) else {}
+            aggregate = judge.get("aggregate") if isinstance(judge.get("aggregate"), dict) else {}
+            if judge.get("status") in {"complete", "partial"} and aggregate.get("average") is not None:
+                judge_reviews.append((judge, aggregate))
+        judge_complete = [
+            (judge, aggregate) for judge, aggregate in judge_reviews
+            if judge.get("status") == "complete"
+        ]
+        judge_averages = [float(aggregate["average"]) for _, aggregate in judge_complete]
+        judge_passes = sum(1 for _, aggregate in judge_complete if aggregate.get("provisional_pass") is True)
+        judge_disagreements = sum(
+            1 for _, aggregate in judge_reviews
+            if aggregate.get("high_disagreement_dimensions")
+        )
+        judge_hard_failures = sum(
+            len(aggregate.get("hard_failures") or []) for _, aggregate in judge_reviews
+        )
         leaderboard.append({
             "task": task,
             "provider": provider,
@@ -705,6 +817,12 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             "human_review_count": len(reviewed),
             "human_average_score": round(statistics.mean(human_averages), 2) if human_averages else None,
             "human_pass_rate": round(human_passes / len(reviewed), 3) if reviewed else None,
+            "llm_judge_review_count": len(judge_reviews),
+            "llm_judge_complete_count": len(judge_complete),
+            "llm_judge_average_score": round(statistics.mean(judge_averages), 2) if judge_averages else None,
+            "llm_judge_provisional_pass_rate": round(judge_passes / len(judge_complete), 3) if judge_complete else None,
+            "llm_judge_disagreement_count": judge_disagreements,
+            "llm_judge_hard_failure_count": judge_hard_failures,
         })
     results = results if isinstance(results, list) else []
     model_coverage = []

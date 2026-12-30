@@ -546,7 +546,8 @@ class StrategistChatTests(unittest.TestCase):
             strategist_chat._gemini_generate(
                 "test-key", "primary-model", "prompt", ["fallback-model"]
             )
-        self.assertEqual(call_gemini.call_count, 4)
+        # Four general Gemini fallbacks plus two task-eligible metadata fallbacks.
+        self.assertEqual(call_gemini.call_count, 6)
 
     @patch("core.llm.call_gemini_api")
     def test_invalid_api_key_does_not_retry_other_models(self, call_gemini):

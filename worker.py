@@ -107,6 +107,49 @@ def _touch_worker_run(store, run_id, **values):
         log.warning("Could not refresh the background worker heartbeat.", exc_info=True)
 
 
+def _dispatch_approved_work_continuation(store, trigger_source: str = "worker_continuation"):
+    """Dispatch another worker run when explicitly approved Discord work remains."""
+    pending = False
+    for table in ("metadata_editor_audits", "channel_strategy_actions"):
+        try:
+            rows = store._request("GET", table, params={
+                "status": "eq.approved",
+                "result->>source": "eq.discord",
+                "select": "id",
+                "limit": "1",
+            })
+            if rows:
+                pending = True
+                break
+        except Exception:
+            log.exception("Could not check the remaining Discord-approved queue in %s.", table)
+            return None
+
+    if not pending:
+        return None
+
+    try:
+        result = store._request(
+            "POST",
+            "rpc/request_approved_worker_dispatch",
+            payload={"p_trigger_source": trigger_source},
+        )
+        if isinstance(result, list):
+            result = result[0] if result else {}
+        status = result.get("status") if isinstance(result, dict) else "unknown"
+        log.info(
+            "Approved-work continuation dispatch status=%s trigger=%s",
+            status or "unknown",
+            trigger_source,
+        )
+        return result
+    except Exception:
+        # Publishing that already completed remains successful; the watchdog
+        # will retry a failed continuation dispatch on its next tick.
+        log.exception("Could not dispatch the remaining Discord-approved work.")
+        return None
+
+
 def _persist_row(store, job_id: str, owner_key: str, row_record: dict, row: dict):
     proposed = row.get("proposed") or {}
     before = row.get("before") or {}
@@ -395,6 +438,7 @@ def main():
             jobs_claimed=processed,
             last_error=None,
         )
+        _dispatch_approved_work_continuation(store)
 
 
 def process_discord_approved_strategy_actions(store, cipher, limit: int = 10) -> int:

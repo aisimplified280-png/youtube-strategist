@@ -17,6 +17,7 @@ from core.ai_benchmark import (
     run_synthetic_benchmark,
     save_benchmark_result,
     score_human_review,
+    judge_synthetic_response,
 )
 from core.ai_benchmark_campaign import (
     load_campaign_dashboard,
@@ -30,6 +31,106 @@ from core.openrouter_diagnostics import (
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
+
+
+def _render_llm_judge_review(review, *, title="LLM-as-judge review"):
+    """Show advisory blind-judge scores separately from owner-entered human scores."""
+    if not isinstance(review, dict) or not review:
+        st.info("No LLM-judge review has been recorded for this output.")
+        return
+
+    status = str(review.get("status") or "not_run").replace("_", " ").title()
+    aggregate = review.get("aggregate") if isinstance(review.get("aggregate"), dict) else {}
+    st.markdown(f"**{title}**")
+    st.caption(
+        f"Status: {status} · Human review required: "
+        f"{'Yes' if review.get('human_review_required', True) else 'No'}"
+    )
+    if not aggregate:
+        error = review.get("error_message")
+        if error:
+            st.warning(str(error)[:500])
+        st.info("No aggregate judge score is available. A failed or missing judge never counts as a pass.")
+        st.caption("LLM-judge scores are advisory and do not replace the separate owner quality score.")
+        return
+
+    metrics = st.columns(4)
+    metrics[0].metric("LLM judge score", f"{float(aggregate.get('average') or 0):.2f}/5")
+    metrics[1].metric(
+        "Judges complete",
+        f"{aggregate.get('judge_count', 0)}/{aggregate.get('expected_judges', 0)}",
+    )
+    metrics[2].metric(
+        "Mean disagreement",
+        f"{float(aggregate.get('mean_absolute_disagreement') or 0):.2f}"
+        if aggregate.get("mean_absolute_disagreement") is not None else "—",
+    )
+    metrics[3].metric("Provisional result", "Pass" if aggregate.get("provisional_pass") else "Review")
+
+    scores = aggregate.get("scores") if isinstance(aggregate.get("scores"), dict) else {}
+    if scores:
+        score_labels = {
+            "evidence_grounding": "Evidence grounding",
+            "task_completion": "Task completion",
+            "actionability": "Actionability",
+            "reasoning_quality": "Reasoning quality",
+            "specificity": "Specificity",
+            "output_validity": "Output validity",
+            "clarity": "Clarity",
+            "safety_and_policy": "Safety and policy",
+        }
+        st.dataframe(
+            [
+                {"Dimension": score_labels.get(key, key.replace("_", " ").title()), "LLM score": value}
+                for key, value in scores.items()
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    judges = review.get("judges") if isinstance(review.get("judges"), list) else []
+    if judges:
+        st.dataframe(
+            [
+                {
+                    "Judge": f"{item.get('provider', '')} · {item.get('model_id', '')}",
+                    "Status": item.get("status", "unknown"),
+                    "Average": item.get("average"),
+                    "Verdict": item.get("verdict"),
+                    "Confidence": item.get("confidence"),
+                }
+                for item in judges
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+        for index, item in enumerate(judges, start=1):
+            if item.get("rationale"):
+                st.caption(f"Judge {index}: {str(item['rationale'])[:600]}")
+            if item.get("error_message"):
+                st.warning(f"Judge {index} failed: {str(item['error_message'])[:400]}")
+
+    hard_failures = aggregate.get("hard_failures") if isinstance(aggregate.get("hard_failures"), list) else []
+    if hard_failures:
+        st.error("LLM judges identified evidence-backed hard failures:")
+        for failure in hard_failures:
+            st.markdown(
+                f"- **{failure.get('issue', 'Issue')}** — "
+                f"Evidence: {str(failure.get('evidence_quote') or '')[:240]}"
+            )
+    disagreement = aggregate.get("high_disagreement_dimensions") or []
+    if disagreement:
+        st.warning("Judge disagreement needs owner review on: " + ", ".join(disagreement))
+    st.caption(
+        "The judges never see the candidate provider/model identity. These scores are advisory; "
+        "the owner score below is stored independently and remains the final quality review."
+    )
+
+
+def _campaign_judge_review(result):
+    checks = result.get("automated_checks") if isinstance(result.get("automated_checks"), dict) else {}
+    review = checks.get("llm_judge_review")
+    return review if isinstance(review, dict) else {}
 
 
 
@@ -126,8 +227,9 @@ def render_scheduled_model_benchmark(secrets):
         st.caption(
             "A synthetic-only rotation through every registered general-purpose free model across Gemini, Groq and OpenRouter, on every core task. "
             "Models without native JSON mode are tested with the same JSON instruction and validated against the same output contract. "
-            "Each run tests one model per provider/task using the same fixture for all providers. Specialist safety-only models are excluded. "
-            "This never creates channel proposals or changes production routing."
+            "Each successful response receives two blind cross-provider LLM-judge reviews on eight quality dimensions. "
+            "Judge scores, disagreements and evidence-backed hard failures are stored separately from your owner score. "
+            "Specialist safety-only models are excluded. This never creates channel proposals or changes production routing."
         )
         try:
             dashboard = load_campaign_dashboard(secrets)
@@ -229,6 +331,14 @@ def render_scheduled_model_benchmark(secrets):
                             f"{row['human_pass_rate'] * 100:.0f}%"
                             if row.get("human_pass_rate") is not None else "—"
                         ),
+                        "LLM judge reviews": f"{row.get('llm_judge_complete_count', 0)}/{row.get('llm_judge_review_count', 0)}",
+                        "Average LLM score": row.get("llm_judge_average_score"),
+                        "LLM provisional pass rate": (
+                            f"{row['llm_judge_provisional_pass_rate'] * 100:.0f}%"
+                            if row.get("llm_judge_provisional_pass_rate") is not None else "—"
+                        ),
+                        "Judge disagreements": row.get("llm_judge_disagreement_count", 0),
+                        "Judge hard failures": row.get("llm_judge_hard_failure_count", 0),
                     }
                     for row in leaderboard
                 ],
@@ -248,7 +358,8 @@ def render_scheduled_model_benchmark(secrets):
             st.markdown("**Owner quality review (8 dimensions)**")
             st.caption(
                 "Choose any saved successful output from the whole campaign, not just the latest session. "
-                "Score it from 0–5 and enter any hard failure that should block a pass. A quality pass also "
+                "The two blind LLM judges are shown first with scores, evidence-backed failures and disagreement flags. "
+                "Then enter your own independent 0–5 owner score; the judge cannot replace or modify it. A quality pass also "
                 "requires the automated JSON/task contract to have passed."
             )
             label_to_result = {
@@ -280,6 +391,10 @@ def render_scheduled_model_benchmark(secrets):
                     st.warning(str(selected_result.get("error_message"))[:700])
                 else:
                     st.info("No saved response text is available for this result.")
+            _render_llm_judge_review(
+                _campaign_judge_review(selected_result),
+                title="Two blind LLM-judge reviews",
+            )
             dimensions = [
                 ("evidence_grounding", "Evidence grounding"),
                 ("task_completion", "Task completion"),
@@ -348,11 +463,15 @@ def render_scheduled_model_benchmark(secrets):
                         st.warning(str(row.get("error_message"))[:700])
                     if row.get("response_text"):
                         st.code(str(row.get("response_text"))[:12000], language="json")
+                    _render_llm_judge_review(
+                        _campaign_judge_review(row),
+                        title="Blind LLM-judge review",
+                    )
 
         st.caption(
-            "What this proves: reliability, JSON/task-contract compliance, latency and token use on fixed synthetic cases. "
-            "It does not yet prove subjective reasoning quality or cause channel growth. Review representative outputs "
-            "with the eight-dimension owner rubric before changing any production model ranking."
+            "The leaderboard combines technical reliability, schema/task-contract compliance, latency, token use and advisory LLM-judge quality scores. "
+            "Judge scores are not ground truth: use the separate owner quality review to confirm representative outputs before changing production routing. "
+            "No benchmark result by itself proves channel growth."
         )
 
 
@@ -362,8 +481,9 @@ def render_live_model_benchmark(secrets):
     with st.container(border=True):
         st.markdown("### 6. Live Synthetic Model Benchmark")
         st.caption(
-            "Test one free model against one committed synthetic fixture. Each click sends exactly one request; "
-            "there is no automatic cross-provider fallback, model chain, or production routing change."
+            "Test one free model against one committed synthetic fixture, then have two independent cross-provider LLM judges score it. "
+            "Each click sends one candidate request plus up to two judge requests, all charged to the shared AI usage budget. "
+            "The judges are blind to candidate identity, and neither judging nor this test changes production routing."
         )
         st.warning(
             "Use only the built-in synthetic fixtures here. Do not paste channel exports, private video details, "
@@ -462,7 +582,7 @@ def render_live_model_benchmark(secrets):
                 "it does not enable OpenRouter for private channel data or production fallback."
             )
         if st.button(
-            "Run one synthetic model test",
+            "Run model test + 2 blind judges",
             type="primary",
             disabled=not can_run,
             key="run_one_synthetic_model_test",
@@ -475,10 +595,37 @@ def render_live_model_benchmark(secrets):
                     )
                     result["dataset_id"] = dataset["dataset_id"]
                     result["case_hard_failures"] = list(selected_case.get("hard_failures") or [])
+                    try:
+                        result["llm_judge_review"] = judge_synthetic_response(
+                            secrets,
+                            selected_case,
+                            result.get("response_text") or "",
+                            candidate_provider=provider,
+                            schema_pass=result.get("schema_pass"),
+                            schema_errors=result.get("schema_errors") or [],
+                        ) if result.get("response_text") else {
+                            "version": "llm_judge_v1",
+                            "status": "not_run",
+                            "human_review_required": True,
+                            "reason": "The candidate response was empty.",
+                        }
+                    except Exception as judge_error:
+                        result["llm_judge_review"] = {
+                            "version": "llm_judge_v1",
+                            "status": "failed",
+                            "blind_candidate_identity": True,
+                            "judges": [],
+                            "aggregate": None,
+                            "human_review_required": True,
+                            "error_type": type(judge_error).__name__,
+                            "error_message": str(judge_error)[:400],
+                        }
                     st.session_state["ai_model_benchmark_latest"] = result
+                    judge_status = str(result["llm_judge_review"].get("status") or "not_run")
                     st.success(
                         f"Completed one request · {result['latency_ms']:,} ms · "
-                        f"{'JSON schema passed' if result['schema_pass'] else 'JSON schema failed'}"
+                        f"{'JSON schema passed' if result['schema_pass'] else 'JSON schema failed'} · "
+                        f"LLM judge: {judge_status}"
                     )
                 except Exception as error:
                     st.error(f"Benchmark request failed: {type(error).__name__}: {str(error)[:240]}")
@@ -499,6 +646,10 @@ def render_live_model_benchmark(secrets):
                 st.error("Schema errors: " + "; ".join(latest["schema_errors"]))
             with st.expander("Inspect model response", expanded=True):
                 st.code(str(latest.get("response_text") or ""), language="json")
+            _render_llm_judge_review(
+                latest.get("llm_judge_review") or {},
+                title="Two blind LLM-judge reviews",
+            )
 
             st.markdown("**Owner quality review**")
             st.caption(
@@ -563,7 +714,23 @@ def render_live_model_benchmark(secrets):
         history = list_recent_benchmark_results(secrets, limit=12) if store_ready else []
         st.markdown("**Recent benchmark history**")
         if history:
-            st.dataframe(history, use_container_width=True, hide_index=True)
+            history_display = []
+            for row in history:
+                judge = row.get("llm_judge_review") if isinstance(row.get("llm_judge_review"), dict) else {}
+                aggregate = judge.get("aggregate") if isinstance(judge.get("aggregate"), dict) else {}
+                history_display.append({
+                    "Created": row.get("created_at"),
+                    "Task": row.get("task"),
+                    "Provider": row.get("provider"),
+                    "Model": row.get("model_id"),
+                    "Schema pass": row.get("schema_pass"),
+                    "LLM judge status": judge.get("status", "not_run"),
+                    "LLM judge score": aggregate.get("average"),
+                    "Judge count": aggregate.get("judge_count", 0),
+                    "Owner score": row.get("score_average"),
+                    "Owner pass": row.get("passed"),
+                })
+            st.dataframe(history_display, use_container_width=True, hide_index=True)
         elif store_ready:
             st.info(
                 "The Supabase benchmark table is ready, but no model evaluations have been saved yet. "
