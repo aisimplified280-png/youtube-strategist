@@ -299,10 +299,15 @@ def _readback_part_mismatches(part: str, before_part: dict, expected_part: dict,
         if part == "snippet" and key == "tags":
             # YouTube may reorder tags in videos.list read-back. Order does not
             # change tag semantics, but count and exact values must still match.
-            expected_tags = expected_value if isinstance(expected_value, list) else []
-            actual_tags = actual_part.get("tags")
-            actual_tags = actual_tags if isinstance(actual_tags, list) else []
-            if sorted(expected_tags) != sorted(actual_tags):
+            expected_tags = expected_value if isinstance(expected_value, list) else None
+            actual_tags = actual_part.get("tags", [])
+            if actual_tags is None:
+                actual_tags = []
+            if (
+                expected_tags is None
+                or not isinstance(actual_tags, list)
+                or sorted(expected_tags) != sorted(actual_tags)
+            ):
                 mismatches.append("tags")
         elif actual_part.get(key) != expected_value:
             mismatches.append(key)
@@ -338,6 +343,11 @@ def compare_approved_resource_readback(
     expected_digest = connector.metadata_proposal_digest(video_id, before, proposed)
     if not isinstance(approved_digest, str) or not hmac.compare_digest(expected_digest, approved_digest):
         raise connector.MetadataValidationError("The approval does not match this exact metadata proposal.")
+
+    merged_proposal = copy.deepcopy(before)
+    for part, value in proposed.items():
+        merged_proposal[part] = copy.deepcopy(value)
+    _validate_resource(merged_proposal)
 
     actual = normalize_video_resource(verified_resource)
     parts = _changed_parts(before, proposed)
