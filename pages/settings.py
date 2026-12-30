@@ -227,8 +227,9 @@ def render_scheduled_model_benchmark(secrets):
         st.caption(
             "A synthetic-only rotation through every registered general-purpose free model across Gemini, Groq and OpenRouter, on every core task. "
             "Models without native JSON mode are tested with the same JSON instruction and validated against the same output contract. "
-            "Each run tests one model per provider/task using the same fixture for all providers. Specialist safety-only models are excluded. "
-            "This never creates channel proposals or changes production routing."
+            "Each successful response receives two blind cross-provider LLM-judge reviews on eight quality dimensions. "
+            "Judge scores, disagreements and evidence-backed hard failures are stored separately from your owner score. "
+            "Specialist safety-only models are excluded. This never creates channel proposals or changes production routing."
         )
         try:
             dashboard = load_campaign_dashboard(secrets)
@@ -468,9 +469,9 @@ def render_scheduled_model_benchmark(secrets):
                     )
 
         st.caption(
-            "What this proves: reliability, JSON/task-contract compliance, latency and token use on fixed synthetic cases. "
-            "It does not yet prove subjective reasoning quality or cause channel growth. Review representative outputs "
-            "with the eight-dimension owner rubric before changing any production model ranking."
+            "The leaderboard combines technical reliability, schema/task-contract compliance, latency, token use and advisory LLM-judge quality scores. "
+            "Judge scores are not ground truth: use the separate owner quality review to confirm representative outputs before changing production routing. "
+            "No benchmark result by itself proves channel growth."
         )
 
 
@@ -480,8 +481,9 @@ def render_live_model_benchmark(secrets):
     with st.container(border=True):
         st.markdown("### 6. Live Synthetic Model Benchmark")
         st.caption(
-            "Test one free model against one committed synthetic fixture. Each click sends exactly one request; "
-            "there is no automatic cross-provider fallback, model chain, or production routing change."
+            "Test one free model against one committed synthetic fixture, then have two independent cross-provider LLM judges score it. "
+            "Each click sends one candidate request plus up to two judge requests, all charged to the shared AI usage budget. "
+            "The judges are blind to candidate identity, and neither judging nor this test changes production routing."
         )
         st.warning(
             "Use only the built-in synthetic fixtures here. Do not paste channel exports, private video details, "
@@ -580,7 +582,7 @@ def render_live_model_benchmark(secrets):
                 "it does not enable OpenRouter for private channel data or production fallback."
             )
         if st.button(
-            "Run one synthetic model test",
+            "Run model test + 2 blind judges",
             type="primary",
             disabled=not can_run,
             key="run_one_synthetic_model_test",
