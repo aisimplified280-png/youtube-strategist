@@ -114,13 +114,15 @@ class LiveSyntheticBenchmarkTests(unittest.TestCase):
              patch("core.llm.call_groq_api") as groq, \
              patch("core.llm.call_openrouter_api") as openrouter:
             result = run_synthetic_benchmark(
-                self.config, self.case, "gemini", "gemini-3.8-flash"
+                self.config, self.case, "gemini", "gemini-3.8-flash",
+                timeout_seconds=60,
             )
 
         gemini.assert_called_once()
         groq.assert_not_called()
         openrouter.assert_not_called()
         self.assertEqual(gemini.call_args.args[:2], ("synthetic-gemini-key", "gemini-3.8-flash"))
+        self.assertEqual(gemini.call_args.kwargs["timeout"], 60)
         self.assertTrue(result["schema_pass"])
         self.assertEqual(result["actual_tokens"], 150)
         self.assertEqual(result["provider"], "gemini")
