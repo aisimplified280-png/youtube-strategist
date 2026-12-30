@@ -11,7 +11,13 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 import requests
 
 from core.ai_usage import AIUsageBudget, AIUsageBudgetError
-from core.ai_model_registry import get_free_model_ids, get_model_record, get_task_ranked_model_candidates, is_model_eligible
+from core.ai_model_registry import (
+    TASK_PROVIDER_PRIORITY,
+    get_free_model_ids,
+    get_model_record,
+    get_task_ranked_model_candidates,
+    is_model_eligible,
+)
 from core.prompts import REPAIR_PROMPT
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -186,8 +192,8 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     )
 
 
-    # Build one model-first sequence across providers. Provider identity is
-    # metadata for selecting the adapter and usage ledger, never the priority.
+    # Keep provider priority stable for every task: Gemini first, Groq second,
+    # and OpenRouter only after the primary providers have been exhausted.
     require_json = bool(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]).get("json_mode", False))
     ranked_model_order = get_task_ranked_model_candidates(task, require_json=require_json)
     configured_order = task_cfg.get("model_order")
@@ -210,7 +216,21 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
                 if pair not in parsed_order:
                     parsed_order.append(pair)
         if parsed_order:
-            ranked_model_order = parsed_order
+            # Persisted settings may reorder exact models within a provider,
+            # but cannot promote OpenRouter ahead of Gemini or Groq. Append
+            # task-ranked candidates so a partial saved order cannot drop the
+            # remaining eligible primary models.
+            grouped_order = []
+            for preferred_provider in TASK_PROVIDER_PRIORITY:
+                provider_models = [
+                    pair for pair in parsed_order if pair[0] == preferred_provider
+                ]
+                provider_models.extend(
+                    pair for pair in ranked_model_order
+                    if pair[0] == preferred_provider and pair not in provider_models
+                )
+                grouped_order.extend(provider_models)
+            ranked_model_order = grouped_order
 
     configured_keys = {
         "gemini": bool(gemini_key),
