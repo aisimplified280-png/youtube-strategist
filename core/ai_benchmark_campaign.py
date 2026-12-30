@@ -694,7 +694,7 @@ def load_campaign_result(config: Mapping[str, Any], result_id: str) -> dict[str,
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,automated_checks,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "id": f"eq.{result_id}",
             "limit": "1",
         },
@@ -735,7 +735,7 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,automated_checks,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "campaign_id": f"eq.{campaign_id}",
             "order": "created_at.desc",
             "limit": "500",
@@ -746,7 +746,7 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
         f"{url}/rest/v1/{RESULT_TABLE}",
         service_key,
         params={
-            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
+            "select": "id,created_at,task,fixture_id,provider,model_id,request_status,schema_pass,latency_ms,actual_tokens,response_text,error_type,error_message,automated_checks,human_scores,hard_failures,score_average,score_total,passed,reviewed_at",
             "campaign_id": f"eq.{campaign_id}",
             "order": "created_at.desc",
             "limit": "15",
@@ -773,6 +773,26 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             float(row["score_average"]) for row in reviewed if row.get("score_average") is not None
         ]
         human_passes = sum(1 for row in reviewed if row.get("passed") is True)
+        judge_reviews = []
+        for row in successes:
+            checks = row.get("automated_checks") if isinstance(row.get("automated_checks"), dict) else {}
+            judge = checks.get("llm_judge_review") if isinstance(checks.get("llm_judge_review"), dict) else {}
+            aggregate = judge.get("aggregate") if isinstance(judge.get("aggregate"), dict) else {}
+            if judge.get("status") in {"complete", "partial"} and aggregate.get("average") is not None:
+                judge_reviews.append((judge, aggregate))
+        judge_complete = [
+            (judge, aggregate) for judge, aggregate in judge_reviews
+            if judge.get("status") == "complete"
+        ]
+        judge_averages = [float(aggregate["average"]) for _, aggregate in judge_complete]
+        judge_passes = sum(1 for _, aggregate in judge_complete if aggregate.get("provisional_pass") is True)
+        judge_disagreements = sum(
+            1 for _, aggregate in judge_reviews
+            if aggregate.get("high_disagreement_dimensions")
+        )
+        judge_hard_failures = sum(
+            len(aggregate.get("hard_failures") or []) for _, aggregate in judge_reviews
+        )
         leaderboard.append({
             "task": task,
             "provider": provider,
@@ -786,6 +806,12 @@ def load_campaign_dashboard(config: Mapping[str, Any]) -> dict[str, Any]:
             "human_review_count": len(reviewed),
             "human_average_score": round(statistics.mean(human_averages), 2) if human_averages else None,
             "human_pass_rate": round(human_passes / len(reviewed), 3) if reviewed else None,
+            "llm_judge_review_count": len(judge_reviews),
+            "llm_judge_complete_count": len(judge_complete),
+            "llm_judge_average_score": round(statistics.mean(judge_averages), 2) if judge_averages else None,
+            "llm_judge_provisional_pass_rate": round(judge_passes / len(judge_complete), 3) if judge_complete else None,
+            "llm_judge_disagreement_count": judge_disagreements,
+            "llm_judge_hard_failure_count": judge_hard_failures,
         })
     results = results if isinstance(results, list) else []
     model_coverage = []
