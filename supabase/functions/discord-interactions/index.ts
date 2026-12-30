@@ -103,6 +103,45 @@ async function supabaseRequest(path: string, method = "GET", body?: unknown): Pr
   return response.status === 204 ? [] : await response.json();
 }
 
+
+// A Discord approval is durable before dispatch is requested. Dispatch failures
+// must never turn that approval into an apparent rejection or lose the row;
+// the database watchdog retries preserved approved rows independently.
+async function dispatchApprovedWorker(): Promise<string> {
+  try {
+    const raw = await supabaseRequest(
+      "rpc/request_approved_worker_dispatch",
+      "POST",
+      { p_trigger_source: "metadata_approval" },
+    ) as any;
+    const result = Array.isArray(raw) ? raw[0] : raw;
+    const status = String(result?.status || "dispatch_unknown");
+    switch (status) {
+      case "dispatch_submitted":
+        return "The verified publishing worker was dispatched. It will re-check the live metadata before any YouTube write.";
+      case "worker_active":
+      case "dispatch_pending":
+      case "dispatch_accepted":
+        return "A background worker is already running or starting and will pick up the approved proposal.";
+      case "no_approved_work":
+        return "The approval is saved; no queued approved proposal was found for dispatch.";
+      case "secret_missing":
+      case "dispatch_failed":
+      case "dispatch_cooldown":
+      case "dispatch_exhausted":
+        return `The approval is saved, but worker dispatch needs attention (${status}). The database watchdog will retry where possible.`;
+      default:
+        return "The approval is saved; dispatch is not yet confirmed. The database watchdog will check again.";
+    }
+  } catch (error) {
+    console.error(
+      "Could not request the approved-work worker dispatch:",
+      error instanceof Error ? error.message : "unknown error",
+    );
+    return "The approval is saved; dispatch could not be confirmed. The database watchdog will retry the preserved approval.";
+  }
+}
+
 function safeText(value: unknown, max = 180): string {
   return String(value ?? "").replace(/[\r\n\t]+/g, " ").slice(0, max);
 }
@@ -378,7 +417,8 @@ async function approveAllBatch(payload: any, ownerKey: string, actorId: string) 
   await supabaseRequest(`discord_approval_batches?id=eq.${batchId}&owner_key=eq.${ownerKey}&status=eq.pending`, "PATCH", {
     status: "completed", completed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
   });
-  return { type: 7, data: { content: `Bulk approval complete: **${approved}** proposal(s) queued for verified publishing; **${skipped}** skipped because they were no longer pending or had changed. No unlisted proposals were approved.`, components: [] } };
+  const dispatchNote = approved > 0 ? await dispatchApprovedWorker() : "";
+  return { type: 7, data: { content: `Bulk approval complete: **${approved}** proposal(s) approved; **${skipped}** skipped because they were no longer pending or had changed. No unlisted proposals were approved.${dispatchNote ? `\\n\\n${dispatchNote}` : ""}`, components: [] } };
 }
 
 async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
@@ -425,8 +465,9 @@ async function decideMetadata(payload: any, ownerKey: string, actorId: string) {
     return { type: 7, data: { content: "Another action already changed this proposal. No duplicate action was applied.", components: [] } };
   }
   const title = safeText(audit.video_title || audit.video_id || "Metadata proposal", 160);
+  const dispatchNote = decision === "approve" ? await dispatchApprovedWorker() : "";
   const content = decision === "approve"
-    ? `Approved: **${title}**. It is queued for the verified publishing worker.`
+    ? `Approved: **${title}**. ${dispatchNote}`
     : `Rejected: **${title}**. No YouTube changes were made.`;
   return { type: 7, data: { content, embeds: [], components: [] } };
 }
