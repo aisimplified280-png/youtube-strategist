@@ -68,6 +68,14 @@ If the default-language localization key is missing or the live localization sna
 
 The current MCP service has no update, withdraw, approve, reject, or delete operation for pending drafts. Do not create a replacement proposal while an existing draft for the same video remains pending. Ask the owner to resolve the existing draft in the Metadata Editor first.
 
+### Discord handoff
+
+When Gemini successfully calls `create_metadata_review_proposal`, the proposal is saved as a durable `metadata_editor_audits` record with source `gemini_mcp`. The existing five-minute background-worker attention scanner automatically includes it in the Discord notification flow. The Discord embed labels it **Gemini MCP suggestion**, includes its draft ID and video link, and points to the Metadata Editor.
+
+The alert is deduplicated against the proposal's exact approval digest. The notification may arrive on the next background-worker scan (normally within about five minutes, subject to GitHub Actions scheduling). No Discord webhook secret is needed in Render or Gemini; it remains in GitHub Actions Secrets.
+
+Only suggestions actually staged in the MCP review queue are sent. A recommendation that Gemini merely writes in chat, without creating a review proposal, is not a durable workflow item and does not trigger a Discord alert. Keep the final report explicit about which proposals were staged.
+
 ## Recommended operating cadence
 
 ### Initial full audit
