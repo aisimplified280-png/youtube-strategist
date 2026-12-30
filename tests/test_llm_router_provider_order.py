@@ -411,5 +411,63 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         self.assertEqual(provider_sequence, ["gemini", "groq", "openrouter"])
         self.assertEqual(profile["model_order"][0], ("gemini", "gemini-3.8-flash"))
 
+
+    def test_stale_disabled_openrouter_preferences_do_not_break_comments_routing(self):
+        profile = resolve_ai_profile({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+            },
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": False,
+                "allow_private_data": False,
+                "model": "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": ["nvidia/nemotron-3.5-lightning:free"],
+            },
+        }, task="comments")
+
+        self.assertFalse(profile["openrouter_available"])
+        self.assertEqual(
+            profile["model_order"],
+            [
+                ("groq", "openai/gpt-oss-120b"),
+                ("gemini", "gemini-3.1-flash-lite"),
+                ("gemini", "gemini-2.5-flash"),
+                ("groq", "openai/gpt-oss-20b"),
+            ],
+        )
+        self.assertEqual(profile["openrouter_model"], "")
+        self.assertEqual(profile["openrouter_fallbacks"], [])
+
+    def test_active_openrouter_uses_only_registry_models_when_saved_preferences_are_stale(self):
+        profile = resolve_ai_profile({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+            },
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": True,
+                "allow_private_data": True,
+                "model": "baidu/ernie-5.5-flash-preview:free",
+                "fallback_models": ["nvidia/nemotron-3.5-lightning:free"],
+            },
+        }, task="comments")
+
+        self.assertTrue(profile["openrouter_available"])
+        self.assertEqual(
+            profile["model_order"][-1],
+            ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        )
+        self.assertEqual(profile["openrouter_model"], "google/gemma-4-26b-a4b-it:free")
+        self.assertEqual(profile["openrouter_fallbacks"], [])
+
 if __name__ == "__main__":
     unittest.main()

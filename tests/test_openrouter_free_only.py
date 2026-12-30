@@ -34,16 +34,25 @@ class OpenRouterFreeOnlyTests(unittest.TestCase):
                 },
             })
 
-    def test_paid_or_unlisted_models_are_rejected_during_profile_resolution(self):
-        with self.assertRaisesRegex(ValueError, "allowlisted free model IDs"):
-            resolve_ai_profile({
-                "openrouter": {
-                    "api_key": "openrouter-key",
-                    "enabled": True,
-                    "allow_private_data": True,
-                    "model": "openai/gpt-4.1",
-                },
-            })
+    def test_paid_or_unlisted_preferences_are_ignored_during_profile_resolution(self):
+        profile = resolve_ai_profile({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+            },
+            "gemini": {"api_key": "gemini-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": True,
+                "allow_private_data": True,
+                "model": "openai/gpt-4.1",
+            },
+        }, task="metadata_editor")
+
+        self.assertTrue(profile["openrouter_available"])
+        self.assertEqual(profile["openrouter_model"], FREE_MODEL)
+        self.assertIn(("openrouter", FREE_MODEL), profile["model_order"])
 
     @patch("core.llm.requests.post")
     def test_adapter_sends_only_the_exact_free_model_and_json_mode(self, post):

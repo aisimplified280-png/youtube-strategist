@@ -113,19 +113,14 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
     openrouter_private_data_approved = _enabled(
         openrouter.get("allow_private_data", config.get("OPENROUTER_ALLOW_PRIVATE_DATA")), False
     )
-    openrouter_model = str(openrouter.get("model") or DEFAULT_OPENROUTER_MODEL).strip()
-    openrouter_fallbacks = _model_list(openrouter.get("fallback_models", []))
-    configured_openrouter_models = [openrouter_model, *openrouter_fallbacks]
-    require_openrouter_json = bool(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]).get("json_mode", False))
-    invalid_openrouter_models = [
-        model for model in configured_openrouter_models
-        if not model.endswith(":free")
-        or model not in OPENROUTER_FREE_MODEL_ALLOWLIST
+    # These legacy OpenRouter preferences are not authoritative. Production
+    # candidates come from TASK_MODEL_ROUTING_ORDER and are revalidated for the
+    # current task/JSON contract below. A stale optional preference must never
+    # prevent Gemini or Groq from serving an unrelated task.
+    configured_openrouter_models = [
+        str(openrouter.get("model") or DEFAULT_OPENROUTER_MODEL).strip(),
+        *_model_list(openrouter.get("fallback_models", [])),
     ]
-    if invalid_openrouter_models:
-        raise ValueError(
-            "OpenRouter accepts only exact, code-allowlisted free model IDs that support this task and response format."
-        )
     openrouter_available = bool(openrouter_enabled and openrouter_private_data_approved and openrouter_key)
     if provider == "openrouter" and not openrouter_available:
         raise ValueError(
@@ -259,6 +254,27 @@ def resolve_ai_profile(secrets: Optional[Dict[str, Any]] = None, task: str = "de
             item for item in ranked_model_order
             if not (item[0] in seen_providers or seen_providers.add(item[0]))
         ]
+
+    # The registry-backed task order is the source of truth for OpenRouter.
+    # Ignore stale, paid, unavailable, text-only, or task-ineligible preferences
+    # and expose only models that will actually be attempted by this profile.
+    eligible_openrouter_models = [
+        model_id for candidate_provider, model_id in ranked_model_order
+        if candidate_provider == "openrouter"
+    ]
+    eligible_openrouter_set = set(eligible_openrouter_models)
+    ignored_openrouter_models = [
+        model_id for model_id in configured_openrouter_models
+        if model_id not in eligible_openrouter_set
+    ]
+    if openrouter_available and ignored_openrouter_models:
+        logger.warning(
+            "Ignoring ineligible OpenRouter preference(s) for task %s: %s",
+            task,
+            ", ".join(ignored_openrouter_models),
+        )
+    openrouter_model = eligible_openrouter_models[0] if eligible_openrouter_models else ""
+    openrouter_fallbacks = eligible_openrouter_models[1:]
 
     options = dict(TASK_OPTIONS.get(task, TASK_OPTIONS["default"]))
     options.update(_mapping(ai.get("defaults")))
