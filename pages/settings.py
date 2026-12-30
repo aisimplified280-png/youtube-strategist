@@ -17,6 +17,7 @@ from core.ai_benchmark import (
     run_synthetic_benchmark,
     save_benchmark_result,
     score_human_review,
+    judge_synthetic_response,
 )
 from core.ai_benchmark_campaign import (
     load_campaign_dashboard,
@@ -30,6 +31,106 @@ from core.openrouter_diagnostics import (
 from core.ai_usage import AIUsageBudget
 from core.auth import is_demo_mode
 from ui.components import status_pill
+
+
+def _render_llm_judge_review(review, *, title="LLM-as-judge review"):
+    """Show advisory blind-judge scores separately from owner-entered human scores."""
+    if not isinstance(review, dict) or not review:
+        st.info("No LLM-judge review has been recorded for this output.")
+        return
+
+    status = str(review.get("status") or "not_run").replace("_", " ").title()
+    aggregate = review.get("aggregate") if isinstance(review.get("aggregate"), dict) else {}
+    st.markdown(f"**{title}**")
+    st.caption(
+        f"Status: {status} · Human review required: "
+        f"{'Yes' if review.get('human_review_required', True) else 'No'}"
+    )
+    if not aggregate:
+        error = review.get("error_message")
+        if error:
+            st.warning(str(error)[:500])
+        st.info("No aggregate judge score is available. A failed or missing judge never counts as a pass.")
+        st.caption("LLM-judge scores are advisory and do not replace the separate owner quality score.")
+        return
+
+    metrics = st.columns(4)
+    metrics[0].metric("LLM judge score", f"{float(aggregate.get('average') or 0):.2f}/5")
+    metrics[1].metric(
+        "Judges complete",
+        f"{aggregate.get('judge_count', 0)}/{aggregate.get('expected_judges', 0)}",
+    )
+    metrics[2].metric(
+        "Mean disagreement",
+        f"{float(aggregate.get('mean_absolute_disagreement') or 0):.2f}"
+        if aggregate.get("mean_absolute_disagreement") is not None else "—",
+    )
+    metrics[3].metric("Provisional result", "Pass" if aggregate.get("provisional_pass") else "Review")
+
+    scores = aggregate.get("scores") if isinstance(aggregate.get("scores"), dict) else {}
+    if scores:
+        score_labels = {
+            "evidence_grounding": "Evidence grounding",
+            "task_completion": "Task completion",
+            "actionability": "Actionability",
+            "reasoning_quality": "Reasoning quality",
+            "specificity": "Specificity",
+            "output_validity": "Output validity",
+            "clarity": "Clarity",
+            "safety_and_policy": "Safety and policy",
+        }
+        st.dataframe(
+            [
+                {"Dimension": score_labels.get(key, key.replace("_", " ").title()), "LLM score": value}
+                for key, value in scores.items()
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    judges = review.get("judges") if isinstance(review.get("judges"), list) else []
+    if judges:
+        st.dataframe(
+            [
+                {
+                    "Judge": f"{item.get('provider', '')} · {item.get('model_id', '')}",
+                    "Status": item.get("status", "unknown"),
+                    "Average": item.get("average"),
+                    "Verdict": item.get("verdict"),
+                    "Confidence": item.get("confidence"),
+                }
+                for item in judges
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+        for index, item in enumerate(judges, start=1):
+            if item.get("rationale"):
+                st.caption(f"Judge {index}: {str(item['rationale'])[:600]}")
+            if item.get("error_message"):
+                st.warning(f"Judge {index} failed: {str(item['error_message'])[:400]}")
+
+    hard_failures = aggregate.get("hard_failures") if isinstance(aggregate.get("hard_failures"), list) else []
+    if hard_failures:
+        st.error("LLM judges identified evidence-backed hard failures:")
+        for failure in hard_failures:
+            st.markdown(
+                f"- **{failure.get('issue', 'Issue')}** — "
+                f"Evidence: {str(failure.get('evidence_quote') or '')[:240]}"
+            )
+    disagreement = aggregate.get("high_disagreement_dimensions") or []
+    if disagreement:
+        st.warning("Judge disagreement needs owner review on: " + ", ".join(disagreement))
+    st.caption(
+        "The judges never see the candidate provider/model identity. These scores are advisory; "
+        "the owner score below is stored independently and remains the final quality review."
+    )
+
+
+def _campaign_judge_review(result):
+    checks = result.get("automated_checks") if isinstance(result.get("automated_checks"), dict) else {}
+    review = checks.get("llm_judge_review")
+    return review if isinstance(review, dict) else {}
 
 
 
