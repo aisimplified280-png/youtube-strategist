@@ -149,6 +149,11 @@ def is_model_eligible(
 
 
 
+# Compatibility export for older settings/tests that inspect provider tiers.
+# Production routing no longer groups by this tuple; it uses the task-specific
+# sequence in TASK_MODEL_ROUTING_ORDER below.
+TASK_PROVIDER_PRIORITY = ("gemini", "groq", "openrouter")
+
 # Cross-provider routing is task-specific and evidence-led. The first pass is
 # based on the 12-session historical campaign (Dec 19-29, 2026: 180 calls),
 # plus the Dec 30 manual session. Sample counts per exact model/task pair are
