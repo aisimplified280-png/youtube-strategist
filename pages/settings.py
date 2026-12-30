@@ -330,6 +330,14 @@ def render_scheduled_model_benchmark(secrets):
                             f"{row['human_pass_rate'] * 100:.0f}%"
                             if row.get("human_pass_rate") is not None else "—"
                         ),
+                        "LLM judge reviews": f"{row.get('llm_judge_complete_count', 0)}/{row.get('llm_judge_review_count', 0)}",
+                        "Average LLM score": row.get("llm_judge_average_score"),
+                        "LLM provisional pass rate": (
+                            f"{row['llm_judge_provisional_pass_rate'] * 100:.0f}%"
+                            if row.get("llm_judge_provisional_pass_rate") is not None else "—"
+                        ),
+                        "Judge disagreements": row.get("llm_judge_disagreement_count", 0),
+                        "Judge hard failures": row.get("llm_judge_hard_failure_count", 0),
                     }
                     for row in leaderboard
                 ],
@@ -349,7 +357,8 @@ def render_scheduled_model_benchmark(secrets):
             st.markdown("**Owner quality review (8 dimensions)**")
             st.caption(
                 "Choose any saved successful output from the whole campaign, not just the latest session. "
-                "Score it from 0–5 and enter any hard failure that should block a pass. A quality pass also "
+                "The two blind LLM judges are shown first with scores, evidence-backed failures and disagreement flags. "
+                "Then enter your own independent 0–5 owner score; the judge cannot replace or modify it. A quality pass also "
                 "requires the automated JSON/task contract to have passed."
             )
             label_to_result = {
@@ -381,6 +390,10 @@ def render_scheduled_model_benchmark(secrets):
                     st.warning(str(selected_result.get("error_message"))[:700])
                 else:
                     st.info("No saved response text is available for this result.")
+            _render_llm_judge_review(
+                _campaign_judge_review(selected_result),
+                title="Two blind LLM-judge reviews",
+            )
             dimensions = [
                 ("evidence_grounding", "Evidence grounding"),
                 ("task_completion", "Task completion"),
@@ -449,6 +462,10 @@ def render_scheduled_model_benchmark(secrets):
                         st.warning(str(row.get("error_message"))[:700])
                     if row.get("response_text"):
                         st.code(str(row.get("response_text"))[:12000], language="json")
+                    _render_llm_judge_review(
+                        _campaign_judge_review(row),
+                        title="Blind LLM-judge review",
+                    )
 
         st.caption(
             "What this proves: reliability, JSON/task-contract compliance, latency and token use on fixed synthetic cases. "
@@ -576,10 +593,37 @@ def render_live_model_benchmark(secrets):
                     )
                     result["dataset_id"] = dataset["dataset_id"]
                     result["case_hard_failures"] = list(selected_case.get("hard_failures") or [])
+                    try:
+                        result["llm_judge_review"] = judge_synthetic_response(
+                            secrets,
+                            selected_case,
+                            result.get("response_text") or "",
+                            candidate_provider=provider,
+                            schema_pass=result.get("schema_pass"),
+                            schema_errors=result.get("schema_errors") or [],
+                        ) if result.get("response_text") else {
+                            "version": "llm_judge_v1",
+                            "status": "not_run",
+                            "human_review_required": True,
+                            "reason": "The candidate response was empty.",
+                        }
+                    except Exception as judge_error:
+                        result["llm_judge_review"] = {
+                            "version": "llm_judge_v1",
+                            "status": "failed",
+                            "blind_candidate_identity": True,
+                            "judges": [],
+                            "aggregate": None,
+                            "human_review_required": True,
+                            "error_type": type(judge_error).__name__,
+                            "error_message": str(judge_error)[:400],
+                        }
                     st.session_state["ai_model_benchmark_latest"] = result
+                    judge_status = str(result["llm_judge_review"].get("status") or "not_run")
                     st.success(
                         f"Completed one request · {result['latency_ms']:,} ms · "
-                        f"{'JSON schema passed' if result['schema_pass'] else 'JSON schema failed'}"
+                        f"{'JSON schema passed' if result['schema_pass'] else 'JSON schema failed'} · "
+                        f"LLM judge: {judge_status}"
                     )
                 except Exception as error:
                     st.error(f"Benchmark request failed: {type(error).__name__}: {str(error)[:240]}")
@@ -600,6 +644,10 @@ def render_live_model_benchmark(secrets):
                 st.error("Schema errors: " + "; ".join(latest["schema_errors"]))
             with st.expander("Inspect model response", expanded=True):
                 st.code(str(latest.get("response_text") or ""), language="json")
+            _render_llm_judge_review(
+                latest.get("llm_judge_review") or {},
+                title="Two blind LLM-judge reviews",
+            )
 
             st.markdown("**Owner quality review**")
             st.caption(
@@ -664,7 +712,23 @@ def render_live_model_benchmark(secrets):
         history = list_recent_benchmark_results(secrets, limit=12) if store_ready else []
         st.markdown("**Recent benchmark history**")
         if history:
-            st.dataframe(history, use_container_width=True, hide_index=True)
+            history_display = []
+            for row in history:
+                judge = row.get("llm_judge_review") if isinstance(row.get("llm_judge_review"), dict) else {}
+                aggregate = judge.get("aggregate") if isinstance(judge.get("aggregate"), dict) else {}
+                history_display.append({
+                    "Created": row.get("created_at"),
+                    "Task": row.get("task"),
+                    "Provider": row.get("provider"),
+                    "Model": row.get("model_id"),
+                    "Schema pass": row.get("schema_pass"),
+                    "LLM judge status": judge.get("status", "not_run"),
+                    "LLM judge score": aggregate.get("average"),
+                    "Judge count": aggregate.get("judge_count", 0),
+                    "Owner score": row.get("score_average"),
+                    "Owner pass": row.get("passed"),
+                })
+            st.dataframe(history_display, use_container_width=True, hide_index=True)
         elif store_ready:
             st.info(
                 "The Supabase benchmark table is ready, but no model evaluations have been saved yet. "
