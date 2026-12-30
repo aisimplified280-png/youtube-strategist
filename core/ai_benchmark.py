@@ -489,6 +489,11 @@ def _run_one_llm_judge(
             )
         actual_tokens = _actual_token_count(getattr(completion, "usage", None))
         review = _validate_llm_judge_review(str(completion))
+        for failure in review.get("hard_failures") or []:
+            if failure["evidence_quote"] not in response_text:
+                raise ValueError(
+                    "Judge hard-failure evidence quote does not occur in the candidate response."
+                )
         budget.settle(reservation, actual_tokens)
         reservation = None
         review.update({
@@ -610,7 +615,8 @@ def judge_synthetic_response(
             "confidence_average": round(
                 sum(review["confidence"] for review in successful) / len(successful), 3
             ),
-            "provisional_pass": aggregate_pass,
+            "low_confidence_judges": sum(1 for review in successful if review["confidence"] < 0.65),
+            "provisional_pass": aggregate_pass and all(review["confidence"] >= 0.65 for review in successful),
             "decision_note": (
                 "LLM-judge scores are advisory; human review remains required. "
                 "A schema failure, any judge hard failure, incomplete judging, or "
