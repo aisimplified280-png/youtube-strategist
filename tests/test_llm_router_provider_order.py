@@ -38,7 +38,7 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         self.assertEqual(groq.call_args.args[:3], ("groq-key", "qwen/qwen3.8-27b", "prompt"))
 
     @patch("core.llm.AIUsageBudget")
-    def test_cross_provider_chain_follows_interleaved_task_model_order(self, budget_class):
+    def test_cross_provider_chain_tries_all_gemini_models_then_groq(self, budget_class):
         from core.ai_usage import AIUsageBudgetError
 
         budget = budget_class.return_value
@@ -385,6 +385,38 @@ class LLMRouterCapabilityOrderTests(unittest.TestCase):
         groq.assert_not_called()
         gemini.assert_not_called()
 
+
+    def test_saved_model_order_cannot_promote_openrouter_ahead_of_primary_providers(self):
+        profile = resolve_ai_profile({
+            "ai": {
+                "provider": "gemini",
+                "allow_model_fallbacks": True,
+                "allow_cross_provider_fallback": True,
+                "tasks": {
+                    "default": {
+                        "model_order": [
+                            "openrouter:google/gemma-4-31b-it:free",
+                            "groq:qwen/qwen3.8-27b",
+                            "gemini:gemini-3.8-flash",
+                        ]
+                    }
+                },
+            },
+            "gemini": {"api_key": "gemini-key"},
+            "groq": {"api_key": "groq-key"},
+            "openrouter": {
+                "api_key": "openrouter-key",
+                "enabled": True,
+                "allow_private_data": True,
+            },
+        }, task="default")
+
+        provider_sequence = []
+        for provider, _model_id in profile["model_order"]:
+            if not provider_sequence or provider_sequence[-1] != provider:
+                provider_sequence.append(provider)
+        self.assertEqual(provider_sequence, ["gemini", "groq", "openrouter"])
+        self.assertEqual(profile["model_order"][0], ("gemini", "gemini-3.8-flash"))
 
 if __name__ == "__main__":
     unittest.main()
