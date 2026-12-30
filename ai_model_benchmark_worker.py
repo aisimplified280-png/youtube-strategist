@@ -6,6 +6,11 @@ import logging
 import os
 
 from core.ai_benchmark_campaign import config_from_environment, run_campaign_session
+from benchmark_notifications import (
+    build_benchmark_exception_notification,
+    build_benchmark_notification,
+)
+from discord_notifications import send_discord_message
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -14,14 +19,45 @@ logging.basicConfig(
 log = logging.getLogger("youtube-strategist.model-benchmark")
 
 
+def _workflow_url() -> str:
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    run_id = os.getenv("GITHUB_RUN_ID", "").strip()
+    server_url = os.getenv("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    if repository and run_id:
+        return f"{server_url}/{repository}/actions/runs/{run_id}"
+    return ""
+
+
+def _notify_discord(message: dict | None) -> None:
+    """Best-effort Discord delivery; notification errors never change benchmark outcome."""
+    webhook = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    if not webhook or not message:
+        return
+    try:
+        send_discord_message(message, webhook_url=webhook)
+        log.info("Sent model benchmark Discord notification: %s", message.get("title"))
+    except Exception:
+        log.exception("Could not deliver model benchmark Discord notification.")
+
+
 def main() -> int:
     start_campaign = os.getenv("AI_BENCHMARK_START_CAMPAIGN", "false").strip().lower() in {
         "1", "true", "yes", "on"
     }
-    outcome = run_campaign_session(
-        config_from_environment(),
-        start_campaign=start_campaign,
-    )
+    try:
+        outcome = run_campaign_session(
+            config_from_environment(),
+            start_campaign=start_campaign,
+        )
+    except Exception as exc:
+        _notify_discord(
+            build_benchmark_exception_notification(
+                type(exc).__name__,
+                workflow_url=_workflow_url(),
+                app_url=os.getenv("STRATEGIST_APP_URL", ""),
+            )
+        )
+        raise
     if not outcome.get("available"):
         log.info(
             "%s",
@@ -29,6 +65,13 @@ def main() -> int:
         )
         return 0
 
+    _notify_discord(
+        build_benchmark_notification(
+            outcome,
+            workflow_url=_workflow_url(),
+            app_url=os.getenv("STRATEGIST_APP_URL", ""),
+        )
+    )
     summary = outcome.get("summary") or {}
     log.info(
         "Model benchmark session %s/%s status=%s persisted=%s/%s quality=%s "
