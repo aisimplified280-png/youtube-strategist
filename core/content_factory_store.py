@@ -218,9 +218,10 @@ def save_content_plan(store, fields: dict[str, Any], *, plan_id: str | None = No
     if existing and (
         str(prior.get("owner_review_status") or "not_reviewed") != "not_reviewed"
         or str(prior.get("stage") or "") in {"approved_to_upload", "uploaded", "published"}
-    ) and "stage" in normalized:
+    ):
         raise ContentFactoryValidationError(
-            "Gemini cannot change the workflow stage after an owner approval or upload milestone."
+            "Gemini cannot revise a plan after an owner approval or upload milestone. "
+            "The owner must request revisions in Content Factory first."
         )
     now = _now()
     payload = {
@@ -269,6 +270,14 @@ def update_content_plan(store, plan_id: str, fields: dict[str, Any]) -> dict:
     if not existing:
         raise KeyError("The requested content plan does not exist in this owner's roadmap.")
     prior = existing.get("payload") if isinstance(existing.get("payload"), dict) else {}
+    if (
+        str(prior.get("owner_review_status") or "not_reviewed") != "not_reviewed"
+        or str(prior.get("stage") or "") in {"approved_to_upload", "uploaded", "published"}
+    ):
+        raise ContentFactoryValidationError(
+            "Gemini cannot revise a plan after an owner approval or upload milestone. "
+            "The owner must request revisions in Content Factory first."
+        )
     payload = {**prior, **normalized, "id": key, "updated_at": _now()}
     store._request(
         "PATCH",
