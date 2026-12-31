@@ -187,5 +187,99 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         self.assertEqual(result["discord_attention_notified_digest"], "exact-digest")
 
 
+    def test_content_factory_notification_is_review_only_and_shows_drive_link(self):
+        row = {
+            "record_key": "gemini-plan-123",
+            "payload": {
+                "title": "Build a practical AI job search assistant",
+                "target_format": "long",
+                "stage": "ready_for_review",
+                "script": "Complete narration.",
+                "drive_folder_url": "https://drive.google.com/drive/folders/example",
+            },
+        }
+        message = attention.build_content_factory_message([row])
+        self.assertEqual(message["title"], "Video production ready for your review")
+        self.assertIn("Build a practical AI job search assistant", message["message"])
+        self.assertIn("https://drive.google.com/drive/folders/example", message["message"])
+        self.assertIn("No video was uploaded or published", message["message"])
+
+    def test_content_factory_digest_changes_when_production_brief_changes(self):
+        original = {
+            "title": "AI tutorial",
+            "stage": "ready_for_review",
+            "script": "First draft",
+        }
+        changed = {**original, "script": "Revised draft"}
+        self.assertNotEqual(
+            attention._content_plan_digest(original),
+            attention._content_plan_digest(changed),
+        )
+
+    def test_content_factory_scan_skips_already_notified_and_owner_approved_plans(self):
+        rows = [
+            {
+                "record_key": "new-plan",
+                "payload": {
+                    "title": "New plan",
+                    "stage": "ready_for_review",
+                    "owner_review_status": "not_reviewed",
+                },
+            },
+            {
+                "record_key": "old-plan",
+                "payload": {
+                    "title": "Already notified",
+                    "stage": "ready_for_review",
+                    "owner_review_status": "not_reviewed",
+                },
+            },
+            {
+                "record_key": "approved-plan",
+                "payload": {
+                    "title": "Owner approved",
+                    "stage": "ready_for_review",
+                    "owner_review_status": "approved_to_upload",
+                },
+            },
+        ]
+        rows[1]["payload"]["discord_attention_notified_digest"] = attention._content_plan_digest(rows[1]["payload"])
+        with patch.object(attention, "_supabase_request", return_value=rows):
+            pending = attention._load_content_factory_ready_rows(
+                "https://supabase.example",
+                "service-role",
+                "owner-hash",
+            )
+        self.assertEqual([row["record_key"] for row in pending], ["new-plan"])
+
+    def test_content_factory_notification_marker_preserves_full_plan_and_uses_compare_and_set(self):
+        row = {
+            "record_key": "plan-1",
+            "updated_at": "2026-12-31T10:00:00+00:00",
+            "payload": {
+                "id": "plan-1",
+                "title": "Complete plan",
+                "stage": "ready_for_review",
+                "script": "Keep this script",
+                "storyboard": [{"scene": 1}],
+            },
+        }
+        row["_content_plan_digest"] = attention._content_plan_digest(row["payload"])
+        with patch.object(attention, "_supabase_request", return_value=[{"record_key": "plan-1"}]) as request:
+            marked = attention._mark_content_plan_notified(
+                "https://supabase.example",
+                "service-role",
+                "owner-hash",
+                row,
+            )
+        self.assertTrue(marked)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["updated_at"], "eq.2026-12-31T10:00:00+00:00")
+        payload = request.call_args.kwargs["payload"]["payload"]
+        self.assertEqual(payload["script"], "Keep this script")
+        self.assertEqual(payload["storyboard"], [{"scene": 1}])
+        self.assertEqual(payload["discord_attention_notified_digest"], row["_content_plan_digest"])
+
+
 if __name__ == "__main__":
     unittest.main()
