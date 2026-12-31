@@ -5,6 +5,8 @@ it never approves, publishes, edits YouTube, or changes an item's workflow statu
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -86,6 +88,129 @@ def _draft_age_days(row: dict) -> int | None:
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     return max(0, (datetime.now(timezone.utc) - created.astimezone(timezone.utc)).days)
+
+
+def _content_plan_digest(payload: dict) -> str:
+    """Hash only review-relevant fields so changed drafts trigger a fresh alert."""
+    fields = (
+        "id", "title", "target_format", "stage", "notes", "hook_text", "script",
+        "storyboard", "visual_direction", "voiceover_language", "thumbnail_brief",
+        "metadata_package", "research_sources", "drive_folder_url", "drive_script_url",
+        "drive_assets_url", "drive_video_url",
+    )
+    snapshot = {key: payload.get(key) for key in fields if key in payload}
+    encoded = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def build_content_factory_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
+    """Build one actionable Discord alert for production packages awaiting owner review."""
+    lines = [f"{len(rows)} content package(s) have reached owner review in Content Factory."]
+    for row in rows[:5]:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        title = _safe_text(payload.get("title") or row.get("record_key") or "Untitled video", 100)
+        target_format = _safe_text(payload.get("target_format") or "long", 20).title()
+        stage = _safe_text(payload.get("stage") or "ready_for_review", 32).replace("_", " ")
+        lines.append(f"• {title} — {target_format} · {stage}")
+        drive_folder = str(payload.get("drive_folder_url") or "").strip()
+        if drive_folder.startswith("https://"):
+            lines.append(f"  Drive folder: {drive_folder}")
+        elif payload.get("script"):
+            lines.append("  Video render is not linked yet; review the script/storyboard, not a finished export.")
+    if len(rows) > 5:
+        lines.append(f"• Plus {len(rows) - 5} more production package(s).")
+    lines.append(
+        "Open Content Factory to inspect the research, script, storyboard, thumbnail and assets. "
+        "This alert does not claim a finished video exists. Nothing was uploaded or published."
+    )
+    return {
+        "title": "Content Factory review required",
+        "message": "\n".join(lines),
+        "priority": "4",
+        "tags": "clapper",
+        "click": app_url,
+    }
+
+
+def _load_content_factory_ready_rows(
+    base_url: str,
+    service_key: str,
+    owner_key: str,
+) -> list[dict]:
+    """Read owner-scoped production cards and return only new/changed review-ready plans."""
+    rows = _supabase_request(base_url, service_key, "creator_memory_records", {
+        "owner_key": f"eq.{owner_key}",
+        "record_type": "eq.production_pipeline",
+        "payload->>stage": "eq.ready_for_review",
+        "select": "record_key,owner_key,payload,created_at,updated_at",
+        "order": "updated_at.asc",
+        "limit": "100",
+    })
+    pending = []
+    for row in rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        if str(payload.get("owner_review_status") or "not_reviewed") != "not_reviewed":
+            continue
+        digest = _content_plan_digest(payload)
+        if payload.get("discord_attention_notified_digest") == digest:
+            continue
+        row["_content_plan_digest"] = digest
+        pending.append(row)
+    return pending
+
+
+def _mark_content_plan_notified(
+    base_url: str,
+    service_key: str,
+    owner_key: str,
+    row: dict,
+) -> bool:
+    """Mark only the exact version observed; never overwrite a concurrent plan update."""
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    digest = str(row.get("_content_plan_digest") or _content_plan_digest(payload))
+    now = _now_iso()
+    updated_payload = {
+        **payload,
+        "discord_attention_notified_digest": digest,
+        "discord_attention_notified_at": now,
+        "updated_at": now,
+    }
+    params = {
+        "owner_key": f"eq.{owner_key}",
+        "record_type": "eq.production_pipeline",
+        "record_key": f"eq.{row['record_key']}",
+    }
+    if row.get("updated_at"):
+        params["updated_at"] = f"eq.{row['updated_at']}"
+    updated = _supabase_request(
+        base_url,
+        service_key,
+        "creator_memory_records",
+        params,
+        method="PATCH",
+        payload={"payload": updated_payload, "updated_at": now},
+    )
+    return bool(updated)
+
+
+def _send_content_factory_ready(
+    rows: list[dict],
+    base_url: str,
+    service_key: str,
+    owner_key: str,
+    webhook_url: str,
+    app_url: str = DEFAULT_APP_URL,
+) -> int:
+    if not rows:
+        return 0
+    send_discord_message(build_content_factory_message(rows, app_url), webhook_url=webhook_url)
+    marked = 0
+    for row in rows:
+        try:
+            marked += int(_mark_content_plan_notified(base_url, service_key, owner_key, row))
+        except Exception:
+            log.exception("Discord alert was sent but content-plan notification marker failed for %s.", row.get("record_key"))
+    return marked
 
 
 def build_comment_drafts_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
@@ -389,6 +514,16 @@ def main() -> int:
             base_url, service_key, owner_key
         )
         stalled_batches = _load_stalled_batch_jobs(base_url, service_key)
+        content_factory_ready = _load_content_factory_ready_rows(base_url, service_key, owner_key)
+        if content_factory_ready:
+            _send_content_factory_ready(
+                content_factory_ready,
+                base_url,
+                service_key,
+                owner_key,
+                webhook_url,
+                app_url,
+            )
         if stalled_batches:
             send_discord_message(
                 build_stalled_batch_message(stalled_batches, app_url),
@@ -431,6 +566,7 @@ def main() -> int:
             len(metadata_pending), len(comment_pending), len(metadata_failures), len(comment_failures),
         )
         log.info("Discord owner attention: %s stale queued metadata batches.", len(stalled_batches))
+        log.info("Discord owner attention: %s new/changed content packages ready for review.", len(content_factory_ready))
     except Exception:
         # Notifications never change worker publishing success/failure.
         log.exception("Could not scan or send owner-attention notifications.")

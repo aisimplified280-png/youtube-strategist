@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/worker-trigger.json"
       - "worker.py"
+      - "attention_notifications.py"
       - "core/metadata/resource.py"
   schedule:
     # GitHub's five-minute schedule is a fallback. Supabase pg_cron also dispatches

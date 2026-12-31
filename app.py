@@ -27,6 +27,7 @@ from ui.creator_overview import render_creator_overview
 from ui.playlist_intelligence import render_playlist_intelligence
 from ui.retention_intelligence import render_retention_intelligence
 from pages.settings import render_settings
+from pages.ideas_production import render_ideas_production
 
 
 def _read_secrets_safe():
@@ -184,6 +185,7 @@ def render_app():
         "Batch Metadata",
         "Comments Inbox",
         "Channel Strategist",
+        "Content Factory",
         "Playlist Intelligence",
         "Retention Intelligence",
         "Settings & Connections",
@@ -433,6 +435,8 @@ def render_app():
         render_comments_inbox(youtube, persistent_store, subject, secrets)
     elif active_workspace == "Channel Strategist":
         render_strategy_activity(persistent_store, youtube=youtube, secrets=secrets)
+    elif active_workspace == "Content Factory":
+        render_ideas_production(youtube=youtube, secrets=secrets, subject=subject)
     elif active_workspace == "Playlist Intelligence":
         render_playlist_intelligence(youtube, secrets, analytics=analytics)
     elif active_workspace == "Retention Intelligence":

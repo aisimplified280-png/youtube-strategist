@@ -21,6 +21,63 @@ from core.linter import score_hook_text
 from ui.components import demo_banner, status_pill
 
 
+def _render_plan_details(item, key_prefix: str) -> None:
+    """Show the complete research-to-production package without rendering unsafe links."""
+    has_details = any(item.get(key) for key in (
+        "script", "storyboard", "visual_direction", "thumbnail_brief",
+        "metadata_package", "research_sources", "drive_folder_url",
+        "drive_script_url", "drive_assets_url", "drive_video_url",
+    ))
+    if not has_details:
+        return
+
+    with st.expander("Open research, script and production brief", expanded=False):
+        if item.get("visual_direction"):
+            st.markdown("**Visual direction**")
+            st.write(item["visual_direction"])
+        if item.get("script"):
+            st.markdown("**Script / narration**")
+            st.code(item["script"], language="text")
+        if item.get("storyboard"):
+            st.markdown("**Storyboard and scene prompts**")
+            st.json(item["storyboard"], expanded=False)
+        if item.get("thumbnail_brief"):
+            st.markdown("**Thumbnail brief**")
+            st.write(item["thumbnail_brief"])
+        if item.get("metadata_package"):
+            st.markdown("**Proposed upload metadata**")
+            st.json(item["metadata_package"], expanded=False)
+
+        research_sources = item.get("research_sources") or []
+        if research_sources:
+            st.markdown("**Research sources**")
+            for source_index, source in enumerate(research_sources):
+                if not isinstance(source, dict):
+                    continue
+                source_title = source.get("title") or source.get("name") or "Research source"
+                source_url = str(source.get("url") or source.get("source_url") or "").strip()
+                if source_url.startswith("https://"):
+                    st.markdown(f"- [{html.escape(str(source_title))}]({source_url})")
+                else:
+                    st.markdown(f"- {html.escape(str(source_title))} — URL unavailable")
+                if source.get("summary"):
+                    st.caption(str(source["summary"]))
+
+        drive_links = [
+            ("Drive folder", item.get("drive_folder_url")),
+            ("Script", item.get("drive_script_url")),
+            ("Assets", item.get("drive_assets_url")),
+            ("Rendered video", item.get("drive_video_url")),
+        ]
+        safe_links = [(label, str(url).strip()) for label, url in drive_links if isinstance(url, str) and url.strip().startswith("https://")]
+        if safe_links:
+            st.markdown("**Saved files in Drive**")
+            link_cols = st.columns(min(4, len(safe_links)))
+            for index, (label, url) in enumerate(safe_links):
+                with link_cols[index % len(link_cols)]:
+                    st.link_button(label, url, use_container_width=True)
+
+
 def render_ideas_production(youtube=None, secrets=None, subject=None):
     """Render the Ideas & Production destination."""
     demo_banner()
@@ -44,7 +101,9 @@ def render_ideas_production(youtube=None, secrets=None, subject=None):
         unsafe_allow_html=True,
     )
 
-    tab_pipeline, tab_hook_lab = st.tabs(["📋 Production Pipeline", "🎯 Hook & Opening Review"])
+    tab_pipeline, tab_review, tab_hook_lab = st.tabs([
+        "📋 Production Pipeline", "👀 Creator Review", "🎯 Hook & Opening Review"
+    ])
 
     with tab_pipeline:
         col_btn1, col_btn2 = st.columns([3, 1])
@@ -61,7 +120,7 @@ def render_ideas_production(youtube=None, secrets=None, subject=None):
                 new_title = st.text_input("Working Title / Concept", placeholder="e.g. Fine-Tuning Llama 3.2 Locally with Unsloth")
                 col_f1, col_f2 = st.columns(2)
                 with col_f1:
-                    new_stage = st.selectbox("Stage", ["idea", "scripting", "recording", "published"])
+                    new_stage = st.selectbox("Stage", ["idea", "research", "scripting", "recording", "ready_for_review"])
                 with col_f2:
                     new_format = st.selectbox("Target Format", ["long", "short"])
                 new_notes = st.text_area("Concept Notes & Reference Links", placeholder="Key viewer questions or GitHub repo to demonstrate...")
@@ -80,12 +139,25 @@ def render_ideas_production(youtube=None, secrets=None, subject=None):
                     st.toast("Concept saved!")
                     st.rerun()
 
-        # Render Pipeline Columns using owner-scoped or demo-isolated data
-        stages = [("idea", "💡 Ideas"), ("scripting", "✍️ Scripting"), ("recording", "🎥 Recording"), ("published", "✅ Published")]
+        # Render Pipeline Columns using owner-scoped or demo-isolated data.
+        # Gemini can move work only through pre-review stages; owner review controls
+        # live in the separate Creator Review tab below.
+        stages = [
+            ("idea", "💡 Ideas"),
+            ("research", "🔎 Research"),
+            ("scripting", "✍️ Scripting"),
+            ("recording", "🎥 Production"),
+            ("ready_for_review", "👀 Ready for review"),
+        ]
         cols = st.columns(len(stages))
-
         items = get_pipeline_items(owner_id=subject, is_demo=is_demo)
 
+        next_stage_map = {
+            "idea": "research",
+            "research": "scripting",
+            "scripting": "recording",
+            "recording": "ready_for_review",
+        }
         for idx, (stg_key, stg_label) in enumerate(stages):
             with cols[idx]:
                 st.markdown(
@@ -103,22 +175,68 @@ def render_ideas_production(youtube=None, secrets=None, subject=None):
                     with st.container(border=True):
                         st.markdown(f"**{html.escape(it.get('title', ''))}**")
                         fmt = it.get("target_format", "long").title()
-                        st.caption(f"Format: {fmt}")
+                        st.caption(f"Format: {fmt} · {it.get('owner_review_status', 'not_reviewed').replace('_', ' ').title()}")
                         if it.get("notes"):
-                            st.markdown(f"<p style='color: #94A3B8; font-size: 0.82rem;'>{html.escape(it.get('notes'))}</p>", unsafe_allow_html=True)
+                            st.write(it.get("notes"))
                         if it.get("hook_text"):
-                            st.caption(f"Hook: {html.escape(it['hook_text'][:60])}...")
-                        
-                        # Move to next stage button
-                        if stg_key != "published":
-                            next_stage_map = {"idea": "scripting", "scripting": "recording", "recording": "published"}
-                            next_stage = next_stage_map.get(stg_key)
+                            st.caption(f"Hook: {html.escape(it['hook_text'][:120])}")
+                        _render_plan_details(it, f"pipeline_{it['id']}")
+                        next_stage = next_stage_map.get(stg_key)
+                        if next_stage:
                             if is_demo:
                                 st.caption("Stage changes disabled in Demo Mode")
-                            else:
-                                if st.button("Advance ➔", key=f"adv_{it['id']}", use_container_width=True):
-                                    update_pipeline_stage(it["id"], next_stage, owner_id=subject, is_demo=False)
-                                    st.rerun()
+                            elif st.button("Advance ➔", key=f"adv_{it['id']}", use_container_width=True):
+                                update_pipeline_stage(it["id"], next_stage, owner_id=subject, is_demo=False)
+                                st.rerun()
+
+    with tab_review:
+        st.subheader("Owner review before manual upload")
+        st.caption(
+            "Gemini may prepare a complete draft and place it here. Review the script, scenes, thumbnail, "
+            "metadata and Drive assets. Nothing is uploaded or published by this workspace."
+        )
+        ready_items = [item for item in items if item.get("stage") == "ready_for_review"]
+        approved_items = [item for item in items if item.get("stage") == "approved_to_upload"]
+        uploaded_items = [item for item in items if item.get("stage") == "uploaded"]
+        published_items = [item for item in items if item.get("stage") == "published"]
+
+        for label, collection in (
+            ("Ready for your review", ready_items),
+            ("Approved for you to upload manually", approved_items),
+            ("Marked uploaded", uploaded_items),
+            ("Published by you", published_items),
+        ):
+            st.markdown(f"#### {label} · {len(collection)}")
+            if not collection:
+                st.caption("Nothing here yet.")
+                continue
+            for item in collection:
+                with st.container(border=True):
+                    st.markdown(f"**{html.escape(item.get('title', 'Untitled plan'))}**")
+                    st.caption(f"{item.get('target_format', 'long').title()} · {item.get('id', '')}")
+                    if item.get("notes"):
+                        st.write(item["notes"])
+                    _render_plan_details(item, f"review_{item['id']}")
+                    if is_demo:
+                        st.caption("Review actions disabled in Demo Mode.")
+                    elif item.get("stage") == "ready_for_review":
+                        col_approve, col_revise = st.columns(2)
+                        with col_approve:
+                            if st.button("Approve for manual upload", key=f"owner_approve_{item['id']}", type="primary", use_container_width=True):
+                                update_pipeline_stage(item["id"], "approved_to_upload", owner_id=subject, is_demo=False)
+                                st.rerun()
+                        with col_revise:
+                            if st.button("Request revisions", key=f"owner_revise_{item['id']}", use_container_width=True):
+                                update_pipeline_stage(item["id"], "scripting", owner_id=subject, is_demo=False)
+                                st.rerun()
+                    elif item.get("stage") == "approved_to_upload":
+                        if st.button("Mark manually uploaded", key=f"owner_uploaded_{item['id']}", use_container_width=True):
+                            update_pipeline_stage(item["id"], "uploaded", owner_id=subject, is_demo=False)
+                            st.rerun()
+                    elif item.get("stage") == "uploaded":
+                        if st.button("Mark published", key=f"owner_published_{item['id']}", use_container_width=True):
+                            update_pipeline_stage(item["id"], "published", owner_id=subject, is_demo=False)
+                            st.rerun()
 
     with tab_hook_lab:
         st.subheader("Script Hook & Opening 15-Second Evaluator")

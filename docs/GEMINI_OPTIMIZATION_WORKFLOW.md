@@ -10,6 +10,14 @@ This guide defines how Gemini should coordinate native YouTube access with the o
 
 The channel owner is AI Simplified Lab, channel ID `UCS6Sb5rfaEnWTVPGyQlnHFQ`.
 
+## Content Factory workflow
+
+The separate Content Factory operating prompt is maintained in [GEMINI_CONTENT_FACTORY_PROMPT.md](GEMINI_CONTENT_FACTORY_PROMPT.md). Use it for the first end-to-end run after the MCP service deploys and the Gemini client reconnects with the content.plan scope.
+
+The Content Factory writes research into the existing owner-scoped research_radar records and production briefs into production_pipeline records. The Streamlit Content Factory workspace renders the saved script, storyboard, thumbnail brief, metadata package and verified Drive links. The five-minute Discord attention scanner alerts when a new or materially changed package reaches ready_for_review.
+
+Gemini may prepare and update a plan only before owner approval. The owner approves it for manual upload, marks it uploaded after using YouTube Studio, and marks it published after confirming publication. Gemini has no upload, scheduling, visibility, approval or publishing operation.
+
 ## MCP capabilities
 
 | Tool | Use |

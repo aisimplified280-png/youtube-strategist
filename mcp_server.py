@@ -33,6 +33,13 @@ import youtube_analytics_connector as connector
 from core.metadata.resource import _validate_resource, fetch_video_resource
 from core.mcp_auth import GoogleOwnerOAuthProvider, load_youtube_credentials
 from core.persistent_store import SupabasePersistentStore
+from core.content_factory_store import (
+    list_content_plans as _list_content_plans,
+    save_content_plan as _save_content_plan,
+    update_content_plan as _update_content_plan,
+    list_research_sources as _list_research_sources,
+    save_research_source as _save_research_source,
+)
 
 
 log = logging.getLogger("youtube-strategist-mcp")
@@ -535,11 +542,95 @@ class StrategistBackend:
         }
 
 
+    def list_content_roadmap(self, limit: int = 50, stage: str | None = None) -> dict:
+        """Read this owner's persistent production roadmap."""
+        return _list_content_plans(self._store(), limit=limit, stage=stage)
+
+    def save_content_plan(
+        self,
+        title: str,
+        target_format: str = "long",
+        notes: str = "",
+        hook_text: str = "",
+        script: str = "",
+        storyboard: list[dict] | None = None,
+        visual_direction: str = "",
+        voiceover_language: str = "en",
+        thumbnail_brief: str = "",
+        metadata_package: dict | None = None,
+        research_sources: list[dict] | None = None,
+        drive_folder_url: str | None = None,
+        drive_script_url: str | None = None,
+        drive_assets_url: str | None = None,
+        drive_video_url: str | None = None,
+        planned_publish_date: str = "",
+        estimated_duration_seconds: int | None = None,
+        stage: str = "idea",
+        plan_id: str | None = None,
+    ) -> dict:
+        """Save or update a researched production brief. Never approves or publishes."""
+        fields = {
+            "title": title,
+            "target_format": target_format,
+            "notes": notes,
+            "hook_text": hook_text,
+            "script": script,
+            "storyboard": storyboard,
+            "visual_direction": visual_direction,
+            "voiceover_language": voiceover_language,
+            "thumbnail_brief": thumbnail_brief,
+            "metadata_package": metadata_package,
+            "research_sources": research_sources,
+            "drive_folder_url": drive_folder_url,
+            "drive_script_url": drive_script_url,
+            "drive_assets_url": drive_assets_url,
+            "drive_video_url": drive_video_url,
+            "planned_publish_date": planned_publish_date,
+            "estimated_duration_seconds": estimated_duration_seconds,
+            "stage": stage,
+        }
+        return _save_content_plan(
+            self._store(),
+            {key: value for key, value in fields.items() if value is not None},
+            plan_id=plan_id,
+        )
+
+    def update_content_plan(self, plan_id: str, fields: dict) -> dict:
+        """Update an existing pre-publication content plan without changing owner approvals."""
+        return _update_content_plan(self._store(), plan_id, fields)
+
+    def list_research_radar(self, limit: int = 50) -> dict:
+        """Read saved Gemini research sources."""
+        return _list_research_sources(self._store(), limit=limit)
+
+    def save_research_radar_source(
+        self,
+        title: str,
+        source_url: str,
+        category: str,
+        summary: str,
+        source_date: str = "",
+        channel_relevance: str = "",
+        video_angles: list[dict] | None = None,
+    ) -> dict:
+        """Save a dated, source-linked research note to the persistent Research Radar."""
+        return _save_research_source(
+            self._store(),
+            title=title,
+            source_url=source_url,
+            category=category,
+            summary=summary,
+            source_date=source_date,
+            channel_relevance=channel_relevance,
+            video_angles=video_angles,
+        )
+
+
 backend = StrategistBackend()
 PUBLIC_BASE_URL = os.getenv("MCP_PUBLIC_BASE_URL", "http://localhost:8080").strip().rstrip("/")
 RESOURCE_URL = f"{PUBLIC_BASE_URL}/mcp"
 OWNER_EMAIL = os.getenv("MCP_OWNER_EMAIL", "").strip().casefold()
-SCOPES = ["channel.read", "metadata.draft"]
+SCOPES = ["channel.read", "metadata.draft", "content.plan"]
 
 oauth_provider = GoogleOwnerOAuthProvider(
     base_url=PUBLIC_BASE_URL,
@@ -565,7 +656,7 @@ auth_settings = AuthSettings(
 mcp = MCPServer(
     name="ai-simplified-lab-youtube-strategist",
     title="AI Simplified Lab YouTube Strategist",
-    description="Owner-only channel catalog, video intelligence, and review-queue tools.",
+    description="Owner-only YouTube intelligence, metadata review, persistent content planning, and research tools.",
     instructions=(
         "Only use this service for AI Simplified Lab, owned by the authenticated Google account. "
         "For a complete catalog audit, call list_channel_videos repeatedly, passing each next_page_token "
@@ -573,6 +664,9 @@ mcp = MCPServer(
         "Use get_video_metadata to validate individual candidates before proposing changes. "
         "Read tools do not change YouTube. create_metadata_review_proposal writes only a pending "
         "review draft in the existing Metadata Editor; it does not approve or publish. "
+        "Use save_research_radar_source and save_content_plan to persist dated research and production briefs "
+        "in this owner's existing Content Factory memory; use list_research_radar and list_content_roadmap "
+        "to read them. Gemini cannot set owner approval, upload, schedule, or publishing fields. "
         "Private Analytics/Reporting metrics are withheld unless the configured YouTube policy gate is enabled. "
         "There is no publishing or approval tool."
     ),
@@ -660,6 +754,122 @@ def create_metadata_review_proposal(
         title=title,
         description=description,
         tags=tags,
+    )
+
+
+
+@mcp.tool(title="List content roadmap", annotations=READ_ANNOTATIONS)
+def list_content_roadmap(limit: int = 50, stage: str | None = None) -> dict:
+    """Read persistent production plans and their current owner-review stage."""
+    _require_scope("channel.read")
+    return backend.list_content_roadmap(limit=limit, stage=stage)
+
+
+@mcp.tool(
+    title="Save content production plan",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+)
+def save_content_plan(
+    title: str,
+    target_format: str = "long",
+    notes: str = "",
+    hook_text: str = "",
+    script: str = "",
+    storyboard: list[dict] | None = None,
+    visual_direction: str = "",
+    voiceover_language: str = "en",
+    thumbnail_brief: str = "",
+    metadata_package: dict | None = None,
+    research_sources: list[dict] | None = None,
+    drive_folder_url: str | None = None,
+    drive_script_url: str | None = None,
+    drive_assets_url: str | None = None,
+    drive_video_url: str | None = None,
+    planned_publish_date: str = "",
+    estimated_duration_seconds: int | None = None,
+    stage: str = "idea",
+    plan_id: str | None = None,
+) -> dict:
+    """Persist a researched script/storyboard/thumbnail/metadata brief. This tool never approves or publishes."""
+    _require_scope("content.plan")
+    return backend.save_content_plan(
+        title=title,
+        target_format=target_format,
+        notes=notes,
+        hook_text=hook_text,
+        script=script,
+        storyboard=storyboard,
+        visual_direction=visual_direction,
+        voiceover_language=voiceover_language,
+        thumbnail_brief=thumbnail_brief,
+        metadata_package=metadata_package,
+        research_sources=research_sources,
+        drive_folder_url=drive_folder_url,
+        drive_script_url=drive_script_url,
+        drive_assets_url=drive_assets_url,
+        drive_video_url=drive_video_url,
+        planned_publish_date=planned_publish_date,
+        estimated_duration_seconds=estimated_duration_seconds,
+        stage=stage,
+        plan_id=plan_id,
+    )
+
+
+@mcp.tool(
+    title="Update content production plan",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+)
+def update_content_plan(plan_id: str, fields: dict) -> dict:
+    """Update a saved pre-publication plan. Owner approval and upload fields are immutable."""
+    _require_scope("content.plan")
+    return backend.update_content_plan(plan_id=plan_id, fields=fields)
+
+
+@mcp.tool(title="List research radar", annotations=READ_ANNOTATIONS)
+def list_research_radar(limit: int = 50) -> dict:
+    """Read dated, source-linked research notes saved by the content-planning workflow."""
+    _require_scope("channel.read")
+    return backend.list_research_radar(limit=limit)
+
+
+@mcp.tool(
+    title="Save research radar source",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+)
+def save_research_radar_source(
+    title: str,
+    source_url: str,
+    category: str,
+    summary: str,
+    source_date: str = "",
+    channel_relevance: str = "",
+    video_angles: list[dict] | None = None,
+) -> dict:
+    """Save a dated external source and video angles to the owner's persistent Research Radar."""
+    _require_scope("content.plan")
+    return backend.save_research_radar_source(
+        title=title,
+        source_url=source_url,
+        category=category,
+        summary=summary,
+        source_date=source_date,
+        channel_relevance=channel_relevance,
+        video_angles=video_angles,
     )
 
 

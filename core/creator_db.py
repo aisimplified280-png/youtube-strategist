@@ -1289,6 +1289,7 @@ def get_pipeline_items(
                 continue
             if payload.get("id") or remote_row.get("record_key"):
                 remote_items.append({
+                    **payload,
                     "id": payload.get("id") or remote_row.get("record_key"),
                     "title": payload.get("title") or "",
                     "stage": payload.get("stage") or "idea",
@@ -1424,14 +1425,36 @@ def update_pipeline_stage(
         conn.close()
 
     if updated_row:
+        # Preserve Gemini's extended script/storyboard/asset fields when the
+        # owner moves a card through the visual production board.
+        remote_payload = {}
+        remote = _ready_creator_memory_store(owner_id)
+        if remote is not None:
+            try:
+                current_record = remote.get_record("production_pipeline", item_id)
+                if current_record and isinstance(current_record.get("payload"), dict):
+                    remote_payload = current_record["payload"]
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Could not read extended content-plan fields before stage update.",
+                    exc_info=True,
+                )
+        owner_review_status = (
+            "approved_to_upload" if new_stage == "approved_to_upload"
+            else "uploaded" if new_stage == "uploaded"
+            else "published" if new_stage == "published"
+            else "not_reviewed"
+        )
         _write_remote_creator_record(
             owner_id,
             "production_pipeline",
             item_id,
             {
+                **remote_payload,
                 "id": updated_row[0],
                 "title": updated_row[1],
                 "stage": updated_row[2],
+                "owner_review_status": owner_review_status,
                 "target_format": updated_row[3],
                 "notes": updated_row[4] or "",
                 "concepts": _decode_json(updated_row[5], []),
@@ -1439,6 +1462,33 @@ def update_pipeline_stage(
                 "updated_at": updated_row[7],
             },
         )
+    else:
+        # Gemini MCP plans are created directly in Supabase and may not yet
+        # have a corresponding legacy SQLite row. Owner actions must still
+        # advance those plans without replacing their extended payload.
+        remote = _ready_creator_memory_store(owner_id)
+        if remote is not None:
+            current_record = remote.get_record("production_pipeline", item_id)
+            if current_record and isinstance(current_record.get("payload"), dict):
+                payload = dict(current_record["payload"])
+                owner_review_status = (
+                    "approved_to_upload" if new_stage == "approved_to_upload"
+                    else "uploaded" if new_stage == "uploaded"
+                    else "published" if new_stage == "published"
+                    else "not_reviewed"
+                )
+                payload.update({
+                    "stage": new_stage,
+                    "owner_review_status": owner_review_status,
+                    "updated_at": now_utc,
+                })
+                remote.upsert_record("production_pipeline", item_id, payload)
+            else:
+                raise LookupError("The requested content plan was not found in persistent memory.")
+        else:
+            raise RuntimeError(
+                "The content plan has no local recovery row and persistent cloud memory is unavailable."
+            )
 
 
 # --- AI Research Radar ---

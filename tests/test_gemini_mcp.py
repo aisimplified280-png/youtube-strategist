@@ -40,6 +40,17 @@ class OAuthTokenTests(unittest.TestCase):
         self.assertEqual(decoded["sub"], "stable-google-subject")
         self.assertEqual(decoded["aud"], "https://mcp.example.test/mcp")
 
+    def test_content_plan_scope_is_accepted_by_signed_owner_tokens(self):
+        token = self.provider._mint_access_token(
+            client_id="registered-client",
+            scopes=["channel.read", "content.plan"],
+            subject="stable-google-subject",
+            email="owner@example.com",
+        )
+        decoded = self.provider._decode_access_token(token)
+        self.assertIsNotNone(decoded)
+        self.assertEqual(decoded["scope"], ["channel.read", "content.plan"])
+
     def test_tampered_token_is_rejected(self):
         token = self.provider._mint_access_token(
             client_id="registered-client",
@@ -371,6 +382,68 @@ class ChannelCatalogTests(unittest.TestCase):
         self.assertEqual(_youtube_duration_seconds("PT7M49S"), 469)
         self.assertEqual(_youtube_duration_seconds("P1DT2H3M4S"), 93784)
         self.assertIsNone(_youtube_duration_seconds("not-a-duration"))
+
+
+class ContentFactoryMCPTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = StrategistBackend()
+        self.store = MagicMock()
+        self.store.owner_key = "verified-owner-hash"
+
+    def test_content_plan_backend_writes_to_owner_scoped_existing_memory_table(self):
+        self.store._request.side_effect = [[], []]
+        with patch.object(self.backend, "_store", return_value=self.store):
+            result = self.backend.save_content_plan(
+                title="Build an AI job search assistant",
+                target_format="long",
+                script="Complete script draft.",
+                storyboard=[{"scene": 1, "visual_prompt": "Animated dashboard"}],
+                stage="ready_for_review",
+            )
+        self.assertTrue(result["saved"])
+        self.assertEqual(result["stage"], "ready_for_review")
+        get_call, save_call = self.store._request.call_args_list
+        self.assertEqual(get_call.args[0], "GET")
+        self.assertEqual(save_call.args[0], "POST")
+        self.assertEqual(save_call.args[1], "creator_memory_records")
+        self.assertEqual(save_call.kwargs["payload"]["owner_key"], "verified-owner-hash")
+        self.assertEqual(save_call.kwargs["payload"]["record_type"], "production_pipeline")
+        self.assertEqual(save_call.kwargs["payload"]["payload"]["owner_review_status"], "not_reviewed")
+
+    def test_content_plan_list_is_read_only_and_owner_scoped(self):
+        self.store._request.return_value = [{
+            "record_key": "gemini-plan-1",
+            "payload": {"title": "A plan", "stage": "idea"},
+            "created_at": "2026-12-31T00:00:00Z",
+            "updated_at": "2026-12-31T00:00:00Z",
+        }]
+        with patch.object(self.backend, "_store", return_value=self.store):
+            result = self.backend.list_content_roadmap(limit=5)
+        self.assertEqual(result["returned"], 1)
+        self.assertEqual(result["plans"][0]["id"], "gemini-plan-1")
+        self.assertEqual(self.store._request.call_args.args[0], "GET")
+        self.assertEqual(
+            self.store._request.call_args.kwargs["params"]["owner_key"],
+            "eq.verified-owner-hash",
+        )
+
+    def test_content_plan_update_requires_existing_record_and_uses_patch(self):
+        self.store._request.side_effect = [
+            [{"record_key": "gemini-plan-1", "payload": {"title": "A plan", "stage": "scripting"}}],
+            [],
+        ]
+        with patch.object(self.backend, "_store", return_value=self.store):
+            result = self.backend.update_content_plan(
+                "gemini-plan-1",
+                {"script": "Revised script."},
+            )
+        self.assertTrue(result["updated"])
+        self.assertEqual(self.store._request.call_args_list[1].args[0], "PATCH")
+        self.assertEqual(
+            self.store._request.call_args_list[1].kwargs["params"]["owner_key"],
+            "eq.verified-owner-hash",
+        )
+
 
 
 if __name__ == "__main__":
