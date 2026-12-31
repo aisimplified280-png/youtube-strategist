@@ -199,10 +199,10 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
             },
         }
         message = attention.build_content_factory_message([row])
-        self.assertEqual(message["title"], "Video production ready for your review")
+        self.assertEqual(message["title"], "Content Factory review required")
         self.assertIn("Build a practical AI job search assistant", message["message"])
         self.assertIn("https://drive.google.com/drive/folders/example", message["message"])
-        self.assertIn("No video was uploaded or published", message["message"])
+        self.assertIn("Nothing was uploaded or published", message["message"])
 
     def test_content_factory_digest_changes_when_production_brief_changes(self):
         original = {
