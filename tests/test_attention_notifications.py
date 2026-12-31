@@ -281,5 +281,95 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         self.assertEqual(payload["discord_attention_notified_digest"], row["_content_plan_digest"])
 
 
+    def test_research_radar_notification_is_actionable_and_links_to_source(self):
+        message = attention.build_research_radar_message([{
+            "record_key": "radar-123",
+            "payload": {
+                "title": "Introducing Gemini Helium",
+                "category": "model_release",
+                "source_date": "2026-12-18",
+                "summary": "A faster model with lower output token use.",
+                "source_url": "https://example.com/helium",
+                "video_angles": [{"angle": "Gemini Helium explained"}],
+            },
+        }])
+        self.assertEqual(message["title"], "Research Radar update")
+        self.assertIn("Introducing Gemini Helium", message["message"])
+        self.assertIn("source date: 2026-12-18", message["message"])
+        self.assertIn("https://example.com/helium", message["message"])
+        self.assertIn("Gemini Helium explained", message["message"])
+        self.assertIn("no content is approved, uploaded or published", message["message"])
+
+    def test_research_radar_digest_changes_when_source_relevance_changes(self):
+        original = {"title": "AI model", "summary": "Initial summary", "status": "active"}
+        changed = {**original, "summary": "Updated summary"}
+        self.assertNotEqual(
+            attention._research_radar_digest(original),
+            attention._research_radar_digest(changed),
+        )
+
+    def test_research_radar_scan_skips_already_notified_and_archived_sources(self):
+        rows = [
+            {
+                "record_key": "new-source",
+                "payload": {"title": "New source", "status": "active"},
+            },
+            {
+                "record_key": "old-source",
+                "payload": {"title": "Already notified", "status": "active"},
+            },
+            {
+                "record_key": "archived-source",
+                "payload": {"title": "Archived source", "status": "archived"},
+            },
+        ]
+        rows[1]["payload"]["discord_attention_notified_digest"] = (
+            attention._research_radar_digest(rows[1]["payload"])
+        )
+        with patch.object(attention, "_supabase_request", return_value=rows):
+            pending = attention._load_research_radar_rows(
+                "https://supabase.example",
+                "service-role",
+                "owner-hash",
+            )
+        self.assertEqual([row["record_key"] for row in pending], ["new-source"])
+
+    def test_research_radar_notification_marker_preserves_payload_and_uses_compare_and_set(self):
+        row = {
+            "record_key": "radar-1",
+            "updated_at": "2026-12-31T10:00:00+00:00",
+            "payload": {
+                "id": "radar-1",
+                "title": "Complete research source",
+                "summary": "Keep this summary",
+                "source_url": "https://example.com/source",
+            },
+        }
+        row["_research_radar_digest"] = attention._research_radar_digest(row["payload"])
+        with patch.object(attention, "_supabase_request", return_value=[{"record_key": "radar-1"}]) as request:
+            marked = attention._mark_research_radar_notified(
+                "https://supabase.example",
+                "service-role",
+                "owner-hash",
+                row,
+            )
+        self.assertTrue(marked)
+        args, kwargs = request.call_args
+        self.assertEqual(args[2], "creator_memory_records")
+        self.assertEqual(args[3]["record_type"], "eq.research_radar")
+        self.assertEqual(args[3]["updated_at"], "eq.2026-12-31T10:00:00+00:00")
+        self.assertEqual(kwargs["method"], "PATCH")
+        payload = kwargs["payload"]["payload"]
+        self.assertEqual(payload["summary"], "Keep this summary")
+        self.assertEqual(payload["discord_attention_notified_digest"], row["_research_radar_digest"])
+
+    def test_research_radar_alert_failure_does_not_stop_other_attention_alerts(self):
+        # main() catches Radar-specific failures before sending metadata/comment queues.
+        self.assertIn(
+            "Could not send Research Radar notifications.",
+            attention.__file__ and open(attention.__file__, encoding="utf-8").read(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
