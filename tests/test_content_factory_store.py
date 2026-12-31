@@ -179,6 +179,24 @@ class ContentFactoryStoreTests(unittest.TestCase):
         self.assertEqual(listed["sources"][0]["summary"], "Updated source summary.")
         self.assertEqual(listed["sources"][0]["source_type"], "gemini_research")
 
+    def test_gemini_cannot_edit_after_owner_approval_or_upload(self):
+        saved = save_content_plan(
+            self.store,
+            {"title": "Owner reviewed plan", "stage": "ready_for_review"},
+        )
+        row = self.store.records[("production_pipeline", saved["id"])]
+        row["payload"]["stage"] = "approved_to_upload"
+        row["payload"]["owner_review_status"] = "approved_to_upload"
+
+        with self.assertRaises(ContentFactoryValidationError):
+            update_content_plan(self.store, saved["id"], {"script": "Changed after approval"})
+        with self.assertRaises(ContentFactoryValidationError):
+            save_content_plan(
+                self.store,
+                {"title": "Changed after approval", "stage": "scripting"},
+                plan_id=saved["id"],
+            )
+
     def test_limits_are_bounded(self):
         with self.assertRaises(ContentFactoryValidationError):
             list_content_plans(self.store, limit=1000)
