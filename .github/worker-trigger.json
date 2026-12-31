@@ -1,7 +1,7 @@
 {
-  "purpose": "A push update to this marker on main starts the background metadata worker.",
-  "trigger": "one-video-auto-publish-test",
-  "batch_job_id": "f8df61fd-83e9-4400-949d-33f740e27e9c",
-  "created_at": "2026-11-10T16:20:00+05:30",
+  "purpose": "A push update to this marker on main starts the background metadata worker and Discord owner-attention scanner.",
+  "trigger": "content-factory-discord-alert-verification",
+  "batch_job_id": null,
+  "created_at": "2026-12-31T07:53:34.603Z",
   "credentials_included": false
 }
