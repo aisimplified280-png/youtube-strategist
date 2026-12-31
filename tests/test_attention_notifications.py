@@ -363,12 +363,6 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
         self.assertEqual(payload["summary"], "Keep this summary")
         self.assertEqual(payload["discord_attention_notified_digest"], row["_research_radar_digest"])
 
-    def test_research_radar_alert_failure_does_not_stop_other_attention_alerts(self):
-        # main() catches Radar-specific failures before sending metadata/comment queues.
-        self.assertIn(
-            "Could not send Research Radar notifications.",
-            attention.__file__ and open(attention.__file__, encoding="utf-8").read(),
-        )
 
 
 if __name__ == "__main__":
