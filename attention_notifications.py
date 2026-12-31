@@ -105,7 +105,7 @@ def _content_plan_digest(payload: dict) -> str:
 
 def build_content_factory_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
     """Build one actionable Discord alert for production packages awaiting owner review."""
-    lines = [f"{len(rows)} content package(s) are ready for your review in Content Factory."]
+    lines = [f"{len(rows)} content package(s) have reached owner review in Content Factory."]
     for row in rows[:5]:
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
         title = _safe_text(payload.get("title") or row.get("record_key") or "Untitled video", 100)
@@ -116,15 +116,15 @@ def build_content_factory_message(rows: list[dict], app_url: str = DEFAULT_APP_U
         if drive_folder.startswith("https://"):
             lines.append(f"  Drive folder: {drive_folder}")
         elif payload.get("script"):
-            lines.append("  Script and production brief are saved in the Content Factory.")
+            lines.append("  Video render is not linked yet; review the script/storyboard, not a finished export.")
     if len(rows) > 5:
         lines.append(f"• Plus {len(rows) - 5} more production package(s).")
     lines.append(
         "Open Content Factory to inspect the research, script, storyboard, thumbnail and assets. "
-        "No video was uploaded or published by this alert; your approval is still required."
+        "This alert does not claim a finished video exists. Nothing was uploaded or published."
     )
     return {
-        "title": "Video production ready for your review",
+        "title": "Content Factory review required",
         "message": "\n".join(lines),
         "priority": "4",
         "tags": "clapper",
