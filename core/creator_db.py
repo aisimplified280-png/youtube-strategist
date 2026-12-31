@@ -1455,6 +1455,23 @@ def update_pipeline_stage(
                 "updated_at": updated_row[7],
             },
         )
+    else:
+        # Gemini MCP plans are created directly in Supabase and may not yet
+        # have a corresponding legacy SQLite row. Owner actions must still
+        # advance those plans without replacing their extended payload.
+        remote = _ready_creator_memory_store(owner_id)
+        if remote is not None:
+            current_record = remote.get_record("production_pipeline", item_id)
+            if current_record and isinstance(current_record.get("payload"), dict):
+                payload = dict(current_record["payload"])
+                payload.update({"stage": new_stage, "updated_at": now_utc})
+                remote.upsert_record("production_pipeline", item_id, payload)
+            else:
+                raise LookupError("The requested content plan was not found in persistent memory.")
+        else:
+            raise RuntimeError(
+                "The content plan has no local recovery row and persistent cloud memory is unavailable."
+            )
 
 
 # --- AI Research Radar ---
