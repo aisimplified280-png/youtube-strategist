@@ -7,6 +7,7 @@ ever exposed to Gemini or the Streamlit browser.
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -96,6 +97,12 @@ def normalize_plan_fields(fields: dict[str, Any], *, creating: bool = False) -> 
     """Validate a partial content-plan payload; approval and publication fields are immutable here."""
     if not isinstance(fields, dict):
         raise ContentFactoryValidationError("Content plan must be an object.")
+    try:
+        serialized_size = len(json.dumps(fields, ensure_ascii=False, default=str))
+    except (TypeError, ValueError) as exc:
+        raise ContentFactoryValidationError("Content plan fields must be JSON-serializable.") from exc
+    if serialized_size > 250_000:
+        raise ContentFactoryValidationError("A content plan update cannot exceed 250,000 characters.")
     reserved = {
         "owner_key", "owner_review_status", "approved_by", "approved_at",
         "uploaded_at", "published_at", "youtube_video_id", "youtube_write_result",
@@ -119,7 +126,7 @@ def normalize_plan_fields(fields: dict[str, Any], *, creating: bool = False) -> 
     normalized: dict[str, Any] = {}
     for field in PLAN_TEXT_FIELDS:
         if field in fields:
-            normalized[field] = _text(fields[field], field, required=(creating and field == "title"))
+            normalized[field] = _text(fields[field], field, required=(field == "title"))
     if "title" not in normalized and creating:
         raise ContentFactoryValidationError("title is required.")
 
