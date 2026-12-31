@@ -40,6 +40,17 @@ class OAuthTokenTests(unittest.TestCase):
         self.assertEqual(decoded["sub"], "stable-google-subject")
         self.assertEqual(decoded["aud"], "https://mcp.example.test/mcp")
 
+    def test_content_plan_scope_is_accepted_by_signed_owner_tokens(self):
+        token = self.provider._mint_access_token(
+            client_id="registered-client",
+            scopes=["channel.read", "content.plan"],
+            subject="stable-google-subject",
+            email="owner@example.com",
+        )
+        decoded = self.provider._decode_access_token(token)
+        self.assertIsNotNone(decoded)
+        self.assertEqual(decoded["scope"], ["channel.read", "content.plan"])
+
     def test_tampered_token_is_rejected(self):
         token = self.provider._mint_access_token(
             client_id="registered-client",
