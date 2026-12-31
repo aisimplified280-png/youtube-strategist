@@ -213,6 +213,138 @@ def _send_content_factory_ready(
     return marked
 
 
+
+def _research_radar_digest(payload: dict) -> str:
+    """Hash the research fields that materially change an owner-facing Radar alert."""
+    fields = (
+        "id", "title", "status", "summary", "category", "source_url",
+        "source_date", "source_type", "discovered_date", "channel_relevance",
+        "video_angles",
+    )
+    snapshot = {key: payload.get(key) for key in fields if key in payload}
+    encoded = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def build_research_radar_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
+    """Build an actionable Discord digest for new or changed Research Radar sources."""
+    lines = [f"{len(rows)} research source(s) were added or updated in Research Radar."]
+    for row in rows[:6]:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        title = _safe_text(payload.get("title") or row.get("record_key") or "Untitled source", 110)
+        category = _safe_text(payload.get("category") or "research", 36).replace("_", " ").title()
+        source_date = _safe_text(payload.get("source_date") or "date not supplied", 24)
+        lines.append(f"• {title} — {category} · source date: {source_date}")
+        summary = _safe_text(payload.get("summary") or "", 220)
+        if summary:
+            lines.append(f"  {summary}")
+        source_url = str(payload.get("source_url") or "").strip()
+        if source_url.startswith("https://"):
+            lines.append(f"  Source: {source_url}")
+        angles = payload.get("video_angles")
+        if isinstance(angles, list) and angles:
+            first = angles[0] if isinstance(angles[0], dict) else {}
+            angle = _safe_text(first.get("angle") or first.get("hook") or "", 150)
+            if angle:
+                lines.append(f"  Video angle: {angle}")
+    if len(rows) > 6:
+        lines.append(f"• Plus {len(rows) - 6} more research source(s).")
+    lines.append(
+        "Open Research Radar to assess relevance and evidence before using a source. "
+        "These are research suggestions only; no content is approved, uploaded or published."
+    )
+    return {
+        "title": "Research Radar update",
+        "message": "\\n".join(lines),
+        "priority": "4",
+        "tags": "mag",
+        "click": app_url,
+    }
+
+
+def _load_research_radar_rows(
+    base_url: str,
+    service_key: str,
+    owner_key: str,
+) -> list[dict]:
+    """Read owner-scoped new/changed Research Radar entries, excluding archived items."""
+    rows = _supabase_request(base_url, service_key, "creator_memory_records", {
+        "owner_key": f"eq.{owner_key}",
+        "record_type": "eq.research_radar",
+        "select": "record_key,owner_key,payload,created_at,updated_at",
+        "order": "updated_at.asc",
+        "limit": "100",
+    })
+    pending = []
+    for row in rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        status = str(payload.get("status") or "active").strip().lower()
+        if status in {"archived", "inactive", "dismissed", "rejected"}:
+            continue
+        digest = _research_radar_digest(payload)
+        if payload.get("discord_attention_notified_digest") == digest:
+            continue
+        row["_research_radar_digest"] = digest
+        pending.append(row)
+    return pending
+
+
+def _mark_research_radar_notified(
+    base_url: str,
+    service_key: str,
+    owner_key: str,
+    row: dict,
+) -> bool:
+    """Mark only the exact Radar version alerted; preserve concurrent updates."""
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    digest = str(row.get("_research_radar_digest") or _research_radar_digest(payload))
+    now = _now_iso()
+    updated_payload = {
+        **payload,
+        "discord_attention_notified_digest": digest,
+        "discord_attention_notified_at": now,
+        "updated_at": now,
+    }
+    params = {
+        "owner_key": f"eq.{owner_key}",
+        "record_type": "eq.research_radar",
+        "record_key": f"eq.{row['record_key']}",
+    }
+    if row.get("updated_at"):
+        params["updated_at"] = f"eq.{row['updated_at']}"
+    updated = _supabase_request(
+        base_url,
+        service_key,
+        "creator_memory_records",
+        params,
+        method="PATCH",
+        payload={"payload": updated_payload, "updated_at": now},
+    )
+    return bool(updated)
+
+
+def _send_research_radar_ready(
+    rows: list[dict],
+    base_url: str,
+    service_key: str,
+    owner_key: str,
+    webhook_url: str,
+    app_url: str = DEFAULT_APP_URL,
+) -> int:
+    if not rows:
+        return 0
+    send_discord_message(build_research_radar_message(rows, app_url), webhook_url=webhook_url)
+    marked = 0
+    for row in rows:
+        try:
+            marked += int(_mark_research_radar_notified(base_url, service_key, owner_key, row))
+        except Exception:
+            log.exception(
+                "Discord Research Radar alert was sent but marker failed for %s.",
+                row.get("record_key"),
+            )
+    return marked
+
 def build_comment_drafts_message(rows: list[dict], app_url: str = DEFAULT_APP_URL) -> dict:
     lines = [f"{len(rows)} pending comment-reply draft(s) are waiting for manual approval."]
     for row in rows[:5]:
@@ -524,6 +656,21 @@ def main() -> int:
                 webhook_url,
                 app_url,
             )
+        research_radar_ready = []
+        try:
+            research_radar_ready = _load_research_radar_rows(base_url, service_key, owner_key)
+            if research_radar_ready:
+                _send_research_radar_ready(
+                    research_radar_ready,
+                    base_url,
+                    service_key,
+                    owner_key,
+                    webhook_url,
+                    app_url,
+                )
+        except Exception:
+            # A Radar alert failure must not suppress other owner-attention alerts.
+            log.exception("Could not send Research Radar notifications.")
         if stalled_batches:
             send_discord_message(
                 build_stalled_batch_message(stalled_batches, app_url),
@@ -567,6 +714,7 @@ def main() -> int:
         )
         log.info("Discord owner attention: %s stale queued metadata batches.", len(stalled_batches))
         log.info("Discord owner attention: %s new/changed content packages ready for review.", len(content_factory_ready))
+        log.info("Discord owner attention: %s new/changed Research Radar sources.", len(research_radar_ready))
     except Exception:
         # Notifications never change worker publishing success/failure.
         log.exception("Could not scan or send owner-attention notifications.")
