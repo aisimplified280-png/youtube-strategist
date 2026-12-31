@@ -31,7 +31,7 @@ ACCESS_TOKEN_TTL_SECONDS = 8 * 60 * 60
 AUTHORIZATION_CODE_TTL_SECONDS = 5 * 60
 PENDING_LOGIN_TTL_SECONDS = 10 * 60
 REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60
-ALLOWED_SCOPES = frozenset({"channel.read", "metadata.draft"})
+ALLOWED_SCOPES = frozenset({"channel.read", "metadata.draft", "content.plan"})
 GOOGLE_REDIRECT_HOSTS = frozenset({
     "oauth-redirect.googleusercontent.com",
     "oauth-redirect-sandbox.googleusercontent.com",
@@ -164,7 +164,7 @@ class GoogleOwnerOAuthProvider(
         if not params.code_challenge:
             raise ValueError("OAuth authorization code flow requires PKCE.")
 
-        requested_scopes = list(params.scopes or ["channel.read", "metadata.draft"])
+        requested_scopes = list(params.scopes or ["channel.read", "metadata.draft", "content.plan"])
         if not requested_scopes or "channel.read" not in requested_scopes:
             raise ValueError("The channel.read scope is required.")
         if set(requested_scopes) - ALLOWED_SCOPES:
