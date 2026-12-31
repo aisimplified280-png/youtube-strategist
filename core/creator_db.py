@@ -1439,6 +1439,12 @@ def update_pipeline_stage(
                     "Could not read extended content-plan fields before stage update.",
                     exc_info=True,
                 )
+        owner_review_status = (
+            "approved_to_upload" if new_stage == "approved_to_upload"
+            else "uploaded" if new_stage == "uploaded"
+            else "published" if new_stage == "published"
+            else "not_reviewed"
+        )
         _write_remote_creator_record(
             owner_id,
             "production_pipeline",
@@ -1448,6 +1454,7 @@ def update_pipeline_stage(
                 "id": updated_row[0],
                 "title": updated_row[1],
                 "stage": updated_row[2],
+                "owner_review_status": owner_review_status,
                 "target_format": updated_row[3],
                 "notes": updated_row[4] or "",
                 "concepts": _decode_json(updated_row[5], []),
@@ -1464,7 +1471,17 @@ def update_pipeline_stage(
             current_record = remote.get_record("production_pipeline", item_id)
             if current_record and isinstance(current_record.get("payload"), dict):
                 payload = dict(current_record["payload"])
-                payload.update({"stage": new_stage, "updated_at": now_utc})
+                owner_review_status = (
+                    "approved_to_upload" if new_stage == "approved_to_upload"
+                    else "uploaded" if new_stage == "uploaded"
+                    else "published" if new_stage == "published"
+                    else "not_reviewed"
+                )
+                payload.update({
+                    "stage": new_stage,
+                    "owner_review_status": owner_review_status,
+                    "updated_at": now_utc,
+                })
                 remote.upsert_record("production_pipeline", item_id, payload)
             else:
                 raise LookupError("The requested content plan was not found in persistent memory.")
