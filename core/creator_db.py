@@ -1289,6 +1289,7 @@ def get_pipeline_items(
                 continue
             if payload.get("id") or remote_row.get("record_key"):
                 remote_items.append({
+                    **payload,
                     "id": payload.get("id") or remote_row.get("record_key"),
                     "title": payload.get("title") or "",
                     "stage": payload.get("stage") or "idea",
@@ -1424,11 +1425,26 @@ def update_pipeline_stage(
         conn.close()
 
     if updated_row:
+        # Preserve Gemini's extended script/storyboard/asset fields when the
+        # owner moves a card through the visual production board.
+        remote_payload = {}
+        remote = _ready_creator_memory_store(owner_id)
+        if remote is not None:
+            try:
+                current_record = remote.get_record("production_pipeline", item_id)
+                if current_record and isinstance(current_record.get("payload"), dict):
+                    remote_payload = current_record["payload"]
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Could not read extended content-plan fields before stage update.",
+                    exc_info=True,
+                )
         _write_remote_creator_record(
             owner_id,
             "production_pipeline",
             item_id,
             {
+                **remote_payload,
                 "id": updated_row[0],
                 "title": updated_row[1],
                 "stage": updated_row[2],
