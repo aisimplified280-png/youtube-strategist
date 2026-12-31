@@ -53,6 +53,8 @@ def _now() -> str:
 
 def _text(value: Any, field: str, *, required: bool = False) -> str | None:
     if value is None:
+        if required:
+            raise ContentFactoryValidationError(f"{field} is required.")
         return None
     if not isinstance(value, str):
         raise ContentFactoryValidationError(f"{field} must be text.")
@@ -67,7 +69,7 @@ def _text(value: Any, field: str, *, required: bool = False) -> str | None:
 
 def _https_url(value: Any, field: str) -> str | None:
     if value is None or value == "":
-        return None
+        raise ContentFactoryValidationError(f"{field} is required.")
     if not isinstance(value, str) or len(value) > 2048:
         raise ContentFactoryValidationError(f"{field} must be an HTTPS URL under 2048 characters.")
     parsed = urlsplit(value.strip())
@@ -83,6 +85,8 @@ def _bounded_json(value: Any, field: str, expected_type: type, max_items: int) -
         raise ContentFactoryValidationError(f"{field} must be a {expected_type.__name__}.")
     if expected_type is list and len(value) > max_items:
         raise ContentFactoryValidationError(f"{field} cannot contain more than {max_items} items.")
+    if expected_type is list and any(not isinstance(item, dict) for item in value):
+        raise ContentFactoryValidationError(f"Every item in {field} must be an object.")
     if expected_type is dict and len(value) > 80:
         raise ContentFactoryValidationError(f"{field} contains too many top-level fields.")
     return value
@@ -205,12 +209,19 @@ def list_content_plans(store, *, limit: int = 50, stage: str | None = None) -> d
 
 
 def save_content_plan(store, fields: dict[str, Any], *, plan_id: str | None = None) -> dict:
-    normalized = normalize_plan_fields(fields, creating=not bool(plan_id))
     key = str(plan_id or f"gemini-{uuid.uuid4().hex}")
     if len(key) > 100 or not all(ch.isalnum() or ch in "-_." for ch in key):
         raise ContentFactoryValidationError("plan_id must contain only letters, numbers, dots, dashes or underscores.")
     existing = _owner_record(store, PIPELINE_TYPE, key)
+    normalized = normalize_plan_fields(fields, creating=not bool(existing))
     prior = existing.get("payload") if existing and isinstance(existing.get("payload"), dict) else {}
+    if existing and (
+        str(prior.get("owner_review_status") or "not_reviewed") != "not_reviewed"
+        or str(prior.get("stage") or "") in {"approved_to_upload", "uploaded", "published"}
+    ) and "stage" in normalized:
+        raise ContentFactoryValidationError(
+            "Gemini cannot change the workflow stage after an owner approval or upload milestone."
+        )
     now = _now()
     payload = {
         **prior,
