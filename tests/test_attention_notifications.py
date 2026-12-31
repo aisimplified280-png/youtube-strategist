@@ -273,7 +273,7 @@ class DiscordAttentionNotificationTests(unittest.TestCase):
                 row,
             )
         self.assertTrue(marked)
-        params = request.call_args.kwargs["params"]
+        params = request.call_args.args[3]
         self.assertEqual(params["updated_at"], "eq.2026-12-31T10:00:00+00:00")
         payload = request.call_args.kwargs["payload"]["payload"]
         self.assertEqual(payload["script"], "Keep this script")
